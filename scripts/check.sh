@@ -1,7 +1,7 @@
 #!/bin/bash
 # Runs what CI runs, from any folder.
 #
-#   scripts/check.sh          fmt, clippy, and all tests
+#   scripts/check.sh          fmt, clippy, all tests and the live test
 #   scripts/check.sh --quick  skip tests that start a lock
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -27,4 +27,7 @@ if [ "$quick" = true ]; then
     cargo test --locked -- --skip needs_lock
 else
     cargo test --locked
+    # The built program, used like a new user would.
+    cargo build --locked
+    scripts/live-test.sh target/debug/conyard
 fi
