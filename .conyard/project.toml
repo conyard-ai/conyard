@@ -25,6 +25,7 @@ protected = [
     "src/router.rs",
     "src/settings.default.toml",
     "src/settings.rs",
+    "src/setup.rs",
     "src/verify.rs",
     "src/workspace.rs",
 ]

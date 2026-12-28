@@ -10,6 +10,7 @@ mod router;
 mod run;
 mod runner;
 mod settings;
+mod setup;
 mod verify;
 mod web;
 mod work;
@@ -43,6 +44,12 @@ enum Command {
         /// Call only this worker, by its name or model
         #[arg(long)]
         worker: Option<String>,
+    },
+    /// Choose which models may do your tasks
+    Setup {
+        /// Approve this model without asking; can be repeated
+        #[arg(long)]
+        model: Vec<String>,
     },
     /// Create the project's .conyard/ folder, without using a model
     Init {
@@ -126,6 +133,7 @@ fn main() -> ExitCode {
     }
     let result = match Cli::parse().command {
         Command::Doctor { offline, worker } => doctor::run(offline, worker.as_deref()),
+        Command::Setup { model } => setup::run(&model).map(|()| true),
         Command::Init { project, dry_run } => project::init(&project, dry_run).map(|()| true),
         Command::Enable { project, yes } => enable(&project, yes),
         Command::Check { project } => run::check(&project),

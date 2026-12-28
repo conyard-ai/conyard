@@ -51,10 +51,11 @@ You need macOS or Linux, Rust 1.101 and the [OpenCode](https://opencode.ai) CLI,
 ```sh
 git clone https://github.com/masteroi/conyard && cd conyard
 cargo install --path .
-conyard doctor --offline       # are the tools and locks fine?
+conyard setup                  # choose which of your models may do tasks
+conyard doctor                 # tries the tools, the locks and one tiny call per model
 ```
 
-`conyard doctor` without `--offline` also makes one tiny call to each approved model. The approved models are in `~/.conyard/settings.toml`, created on the first run. Change the list to the ones you use: a model that is not listed cannot run. The first OpenCode worker in the list does the work, unless you add `--worker NAME`. A model on your own machine (`local = true`) is skipped while it does not answer.
+Only the models you chose can run. They are in `~/.conyard/settings.toml`, and the first one that can work gets the task, unless you add `--worker NAME`. A model on your own machine or in your network (`local = true`) is skipped while it does not answer. `conyard doctor --offline` makes no model calls.
 
 Then, in a project of yours:
 

@@ -35,6 +35,9 @@ pub fn run(offline: bool, only: Option<&str>) -> Result<bool, String> {
         None => settings.workers.iter().collect(),
     };
     let scratch = Scratch::new(&conyard_home)?;
+    if settings.workers.is_empty() {
+        println!("No model is approved yet. Choose with: conyard setup\n");
+    }
     let mut ok = true;
     let mut report = |name: &str, outcome: Outcome| {
         let (mark, text) = match outcome {
