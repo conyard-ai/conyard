@@ -41,11 +41,16 @@ impl Setup {
         s.write("agent/fake", &script.replace("RECORDED = None", &recorded));
         let fake = s.dir.path().join("agent/fake");
         fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        // Slow CI machines need several seconds just to start the agent.
+        let silence = match behaviour {
+            "hang" | "orphan" => 10,
+            _ => 60,
+        };
         s.write(
             "home/settings.toml",
             &format!(
                 "[[workers]]\nname='fake'\ncli='opencode'\nmodel='fake/{behaviour}'\n\
-                 program='{}'\ntime_limit_s=30\nsilence_s=4\n",
+                 program='{}'\ntime_limit_s=120\nsilence_s={silence}\n",
                 fake.display()
             ),
         );
