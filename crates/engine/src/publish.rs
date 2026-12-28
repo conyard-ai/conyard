@@ -55,12 +55,7 @@ fn parse_issue(json: &str, me: &str) -> Result<Issue, String> {
     if v["state"].as_str() != Some("OPEN") {
         return Err("it is not open".into());
     }
-    let body = v["body"].as_str().unwrap_or("").replace("\r\n", "\n");
-    let block = body
-        .split_once("```toml\n")
-        .and_then(|(_, rest)| rest.split_once("\n```"))
-        .map(|(block, _)| block)
-        .ok_or("it has no task in a ```toml block")?;
+    let block = task_block(v["body"].as_str().unwrap_or(""))?;
     let labels = v["labels"].as_array().into_iter().flatten();
     let priority = labels
         .filter_map(|l| l["name"].as_str())
@@ -72,9 +67,19 @@ fn parse_issue(json: &str, me: &str) -> Result<Issue, String> {
             _ => None,
         });
     Ok(Issue {
-        contract: Contract::parse(block)?,
+        contract: Contract::parse(&block)?,
         priority: priority.unwrap_or(2),
     })
+}
+
+/// Reads the ```toml contract block from an issue body. Only this block is used;
+/// the rest of the text never reaches an agent. Shared with `sources`.
+pub(crate) fn task_block(body: &str) -> Result<String, String> {
+    let body = body.replace("\r\n", "\n");
+    body.split_once("```toml\n")
+        .and_then(|(_, rest)| rest.split_once("\n```"))
+        .map(|(block, _)| block.to_string())
+        .ok_or_else(|| "it has no task in a ```toml block".into())
 }
 
 /// Opens a pull request for a proven task. Each step can be repeated after a crash.
