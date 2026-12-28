@@ -1,54 +1,49 @@
 //! The local web server: one loopback listener, shared state and request guards.
 
 pub mod auth;
+mod stream;
 
+use crate::view;
 use auth::{Auth, Sources};
 use axum::{
     Router,
-    extract::{Request, State},
+    extract::{Path as UrlPath, Request, State},
     http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
 };
-use std::{net::SocketAddr, path::Path};
+use conyard_engine::overview;
+use std::{
+    net::SocketAddr,
+    path::{Path, PathBuf},
+};
 
-const TOKENS_CSS: &str = include_str!("../assets/tokens.css");
-const PARTS_CSS: &str = include_str!("../assets/parts.css");
+/// Built into the program, so nothing on disk can change them.
+const CSS: [(&str, &str); 5] = [
+    ("tokens.css", include_str!("../assets/tokens.css")),
+    ("parts.css", include_str!("../assets/parts.css")),
+    ("layout.css", include_str!("../assets/layout.css")),
+    ("strip.css", include_str!("../assets/strip.css")),
+    ("board.css", include_str!("../assets/board.css")),
+];
+const BOARD_JS: &str = include_str!("../assets/board.js");
 const CSP: &str = "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
-
-const HOME: &str = r##"<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Conyard</title>
-<link rel="stylesheet" href="/assets/tokens.css">
-<link rel="stylesheet" href="/assets/parts.css">
-</head>
-<body>
-<a class="skip" href="#main">Skip to content</a>
-<main id="main">
-  <h1>Conyard</h1>
-  <p>You are signed in. The board comes later.</p>
-  <form method="post" action="/logout">
-    <button type="submit" class="btn btn--secondary">Sign out</button>
-  </form>
-</main>
-</body>
-</html>"##;
 
 /// Shared state for the router. Never derive Debug: it holds the login token.
 #[derive(Clone)]
 pub struct AppState {
     pub port: u16,
+    /// Where Conyard keeps its tasks. The web part only reads there.
+    pub home: PathBuf,
     pub auth: Auth,
 }
 
 impl AppState {
-    pub fn new(port: u16, token: String, sources: Sources) -> Self {
+    pub fn new(home: &Path, port: u16, token: String, sources: Sources) -> Self {
         Self {
             port,
+            home: home.into(),
             auth: Auth::new(token, sources),
         }
     }
@@ -68,7 +63,7 @@ pub fn token(home: &Path) -> Result<String, String> {
 pub async fn start(home: &Path, port: u16) -> Result<(), String> {
     let sources = Sources::real();
     let token = auth::token(home, &sources)?;
-    let state = AppState::new(port, token, sources);
+    let state = AppState::new(home, port, token, sources);
     let addr = address(port);
     let listener = tokio::net::TcpListener::bind(addr)
         .await
@@ -85,11 +80,11 @@ async fn shutdown() {
 
 pub fn router(state: AppState) -> Router {
     Router::new()
-        .route("/", get(home))
+        .route("/", get(board))
         .route("/login", get(auth::login_page).post(auth::login))
         .route("/logout", post(auth::logout))
-        .route("/assets/tokens.css", get(tokens_css))
-        .route("/assets/parts.css", get(parts_css))
+        .route("/events", get(stream::events))
+        .route("/assets/{name}", get(asset))
         .layer(middleware::from_fn_with_state(state.clone(), guard))
         .with_state(state)
 }
@@ -153,7 +148,7 @@ fn origin_ok(request: &Request, port: u16) -> bool {
 
 fn is_public(method: &Method, path: &str) -> bool {
     if method == Method::GET {
-        path == "/login" || path == "/assets/tokens.css" || path == "/assets/parts.css"
+        path == "/login" || path.starts_with("/assets/")
     } else {
         method == Method::POST && path == "/login"
     }
@@ -187,23 +182,27 @@ fn set_security_headers(headers: &mut HeaderMap) {
     headers.insert("cache-control", HeaderValue::from_static("no-store"));
 }
 
-async fn home() -> Html<&'static str> {
-    Html(HOME)
+/// The board as it is now. Reading files must not hold up other requests.
+async fn board(State(state): State<AppState>) -> Response {
+    let made =
+        tokio::task::spawn_blocking(move || view::board::page(&overview::read(&state.home)?));
+    match made.await {
+        Ok(Ok(html)) => Html(html).into_response(),
+        _ => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "The board cannot be read.",
+        )
+            .into_response(),
+    }
 }
 
-async fn tokens_css() -> Response {
-    css(TOKENS_CSS)
-}
-
-async fn parts_css() -> Response {
-    css(PARTS_CSS)
-}
-
-fn css(body: &'static str) -> Response {
-    (
-        StatusCode::OK,
-        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
-        body,
-    )
-        .into_response()
+async fn asset(UrlPath(name): UrlPath<String>) -> Response {
+    let (kind, body) = if name == "board.js" {
+        ("text/javascript; charset=utf-8", BOARD_JS)
+    } else if let Some((_, css)) = CSS.iter().find(|(n, _)| *n == name) {
+        ("text/css; charset=utf-8", *css)
+    } else {
+        return (StatusCode::NOT_FOUND, "Not found.").into_response();
+    };
+    ([(header::CONTENT_TYPE, kind)], body).into_response()
 }

@@ -50,7 +50,12 @@ impl Harness {
     fn new() -> Self {
         let (src, seconds, _) = sources();
         Self {
-            state: AppState::new(PORT, TOKEN.to_string(), src),
+            state: AppState::new(
+                std::path::Path::new("/nonexistent-conyard"),
+                PORT,
+                TOKEN.to_string(),
+                src,
+            ),
             seconds,
         }
     }
@@ -407,7 +412,7 @@ async fn without_a_session_pages_redirect_and_other_requests_are_unauthorized() 
     let paths: [(Method, &str); 3] = [
         (Method::POST, "/logout"),
         (Method::GET, "/events"),
-        (Method::GET, "/assets/other.css"),
+        (Method::GET, "/nothing-here"),
     ];
     for (method, path) in paths {
         let mut req = h.request(method.clone(), path);
@@ -420,14 +425,18 @@ async fn without_a_session_pages_redirect_and_other_requests_are_unauthorized() 
     }
     let cookie = h.signed_in().await;
     assert_eq!(
-        h.get("/assets/other.css", Some(&cookie)).await.status(),
+        h.get("/events", Some(&cookie)).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        h.get("/nothing-here", Some(&cookie)).await.status(),
         StatusCode::NOT_FOUND
     );
-    assert_headers(&h.get("/assets/other.css", Some(&cookie)).await);
+    assert_headers(&h.get("/events", Some(&cookie)).await);
     let home = h.get("/", Some(&cookie)).await;
     assert_headers(&home);
     let html = text(home).await;
-    assert!(html.contains("You are signed in"), "{html}");
+    assert!(html.contains("Sign out"), "{html}");
     assert!(html.contains("action=\"/logout\""), "{html}");
 }
 

@@ -123,6 +123,14 @@ impl Auth {
         }
     }
 
+    /// Whether a session that was accepted before still counts.
+    pub fn is_valid(&self, id: &str) -> bool {
+        let now = (self.sources.now)();
+        lock(&self.sessions)
+            .get(id)
+            .is_some_and(|until| *until > now)
+    }
+
     pub fn logout(&self, id: &str) {
         lock(&self.sessions).remove(id);
     }

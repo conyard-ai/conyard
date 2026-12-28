@@ -2,7 +2,9 @@
 //! Every change of state is one transaction that also writes an event.
 
 use crate::intake::Contract;
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+};
 use std::{
     fs,
     os::unix::fs::PermissionsExt,
@@ -207,6 +209,28 @@ pub struct Publication {
     pub url: Option<String>,
 }
 
+/// Read-only task fields for the board.
+#[derive(Debug, Clone)]
+pub struct Summary {
+    pub id: i64,
+    pub goal: String,
+    pub project: String,
+    pub worker: Option<String>,
+    pub state: State,
+    pub reason: Option<String>,
+    pub priority: i64,
+    /// Time of the newest event, or when the task was added.
+    pub changed_at: i64,
+}
+
+/// The attempt that currently holds a running or checking task.
+#[derive(Debug, Clone)]
+pub struct Active {
+    pub n: i64,
+    pub worker: String,
+    pub started_at: i64,
+}
+
 pub struct Queue {
     db: Connection,
 }
@@ -233,6 +257,70 @@ impl Queue {
         db.pragma_update(None, "foreign_keys", true).map_err(text)?;
         migrate(&mut db, &MIGRATIONS, conyard_home)?;
         Ok(Queue { db })
+    }
+
+    /// Opens an existing database without creating, writing or migrating it.
+    pub fn open_read_only(conyard_home: &Path) -> Result<Self, String> {
+        let path = conyard_home.join("conyard.db");
+        let db = Connection::open_with_flags(
+            &path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(|e| format!("cannot read the task database: {e}"))?;
+        Ok(Queue { db })
+    }
+
+    /// Every task with its goal and the time it last changed.
+    pub fn summaries(&self) -> Result<Vec<Summary>, String> {
+        let mut q = self
+            .db
+            .prepare(
+                "SELECT t.id, t.contract_json, p.path, t.worker, t.state, t.reason, t.priority,
+                        COALESCE((SELECT MAX(e.at) FROM events e WHERE e.task_id = t.id), t.created_at)
+                 FROM tasks t JOIN projects p ON p.id = t.project_id
+                 ORDER BY t.priority, t.id",
+            )
+            .map_err(text)?;
+        let mut rows = q.query([]).map_err(text)?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next().map_err(text)? {
+            let contract: String = r.get(1).map_err(text)?;
+            let goal = serde_json::from_str::<serde_json::Value>(&contract)
+                .ok()
+                .and_then(|v| v["goal"].as_str().map(String::from))
+                .unwrap_or_default();
+            let state: String = r.get(4).map_err(text)?;
+            out.push(Summary {
+                id: r.get(0).map_err(text)?,
+                goal,
+                project: r.get(2).map_err(text)?,
+                worker: r.get(3).map_err(text)?,
+                state: State::parse(&state)?,
+                reason: r.get(5).map_err(text)?,
+                priority: r.get(6).map_err(text)?,
+                changed_at: r.get(7).map_err(text)?,
+            });
+        }
+        Ok(out)
+    }
+
+    /// The attempt that currently holds `task`, if any.
+    pub fn active(&self, task: i64) -> Result<Option<Active>, String> {
+        self.db
+            .query_row(
+                "SELECT n, worker, started_at FROM attempts
+                 WHERE task_id = ?1 AND state = 'running' ORDER BY n DESC LIMIT 1",
+                [task],
+                |r| {
+                    Ok(Active {
+                        n: r.get(0)?,
+                        worker: r.get(1)?,
+                        started_at: r.get(2)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(text)
     }
 
     /// Adds a task, or returns the existing one with the same source. True when new.

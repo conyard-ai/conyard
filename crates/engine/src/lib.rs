@@ -6,6 +6,7 @@ pub mod doctor;
 pub mod intake;
 pub mod lock;
 pub mod login;
+pub mod overview;
 pub mod process;
 pub mod project;
 pub mod publish;

@@ -1,0 +1,4 @@
+{% include "parts/strip.html" %}
+<div class="board" id="board" aria-label="Task board">
+{% for col in board.columns %}{% include "parts/column.html" %}{% endfor %}
+</div>
