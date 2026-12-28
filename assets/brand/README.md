@@ -17,4 +17,6 @@ An open hexagon: a "C" and a yard with one gate. Only proven work, the check mar
 | Amber | `#F59E0B` |
 | Night | `#0B1220` |
 
+These four colours become CSS custom properties in `assets/web/tokens.css`: `--ink`, `--paper`, `--amber` and `--night`. `:root` is the light theme and `[data-theme="dark"]` is the dark one; both declare the same tokens. Amber marks active or needs-you items and is never used as text: `--amber-text` carries amber words so every text and background pair reaches at least 4.5:1 contrast, which `tests/ui_tokens.rs` checks.
+
 Keep free space around the logo of at least a quarter of its height. Do not stretch it, recolour it or put it on a busy picture.
