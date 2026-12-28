@@ -207,6 +207,14 @@ The first screen answers three questions: what is running, what needs me, what d
 - **Live test:** `scripts/live-test.sh` installs the built program in an empty home, sets up a new project and runs whole tasks with the fake agent. CI does this on a fresh Linux machine for every change, and on a Mac after a merge, before anything is released.
 - Conyard may open pull requests on itself. Changes to `verify`, `router`, the sandbox or CI are always `hard` and flagged.
 
+### Testing only what changed
+
+- A pull request with documents only builds nothing. Anything not on that short list counts as code.
+- Libraries come compiled from the last merge. Only merged code may fill this cache.
+- A new push stops the run of the old one.
+- For code, all tests run. They take well under a minute, and a wrong guess about which tests matter would let a bug through. When that gets slow, split the crate, and test the changed parts and everything that depends on them.
+- The same idea belongs in Conyard: while an agent works, `conyard-check` may run only the affected checks, but the final verdict always comes from all of them on a clean copy.
+
 ## 13. Milestones
 
 Each ends with something usable and a check that proves it.
