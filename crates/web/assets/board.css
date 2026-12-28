@@ -1,4 +1,4 @@
-/* Worker strip, six columns and task cards (docs/UI.md, docs/ui/mockup.html).
+/* Worker strip, seven columns and task cards (docs/UI.md, docs/ui/mockup.html).
    Colours only from tokens.css; amber marks active work and what needs a person. */
 
 .tier { font: 600 10px/1 var(--sans); color: var(--muted); border: 1px solid var(--line);
@@ -8,7 +8,7 @@
 .s-working { color: var(--ok); }
 .s-idle { color: var(--muted); }
 .board { flex: 1; min-height: 0; display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; padding-bottom: 12px; }
+  grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 10px; padding-bottom: 12px; }
 .col { display: flex; flex-direction: column; min-height: 0; min-width: 0;
   background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; }
 .col.locked { border-style: dashed; }
@@ -60,6 +60,8 @@
   border-color: var(--amber); font-weight: 600; }
 .link-btn { font: 600 10px var(--mono); color: var(--text); text-decoration: underline;
   text-underline-offset: 2px; }
+.review-line { margin-top: 5px; font-size: 10px; font-weight: 600; color: var(--text);
+  word-break: break-word; }
 .preview-pop { position: fixed; z-index: 50; width: min(340px, calc(100vw - 16px));
   background: var(--surface); border: 1px solid var(--line); border-radius: 7px;
   box-shadow: var(--shadow); padding: 8px 10px; font-size: 11px; line-height: 1.4;
@@ -70,13 +72,16 @@
 .card--changed { background: var(--amber-soft); border-color: var(--amber); }
 .card--new { animation: card-in .25s ease-out; }
 @keyframes card-in { from { opacity: 0; } to { opacity: 1; } }
+/* Seven columns fit at 1440 px; below 1280 px they keep their width and scroll sideways. */
+@media (max-width: 1279px) {
+  .board { display: flex; flex: 1; overflow-x: auto; overflow-y: hidden; }
+  .col { flex: 0 0 200px; }
+}
 @media (max-width: 1000px) {
   .worker-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .board { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-auto-rows: minmax(300px, auto); flex: none; }
 }
 @media (max-width: 640px) {
-  .worker-strip, .board { grid-template-columns: 1fr; }
-  .board { grid-auto-rows: auto; }
+  .worker-strip { grid-template-columns: 1fr; }
   .col { max-height: 320px; }
 }
 @media (prefers-reduced-motion: reduce) {

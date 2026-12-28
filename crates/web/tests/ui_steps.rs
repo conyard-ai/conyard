@@ -23,7 +23,7 @@ struct StepsView {
 }
 
 /// One fixture per known event kind, in the order of `steps::KNOWN_KINDS`.
-const FIXTURES: [(&str, &str); 12] = [
+const FIXTURES: [(&str, &str); 13] = [
     ("added", "issue #124"),
     ("proposed", "suggested from an open issue"),
     ("queued", "waiting for a slot"),
@@ -36,6 +36,7 @@ const FIXTURES: [(&str, &str); 12] = [
     ("cancelled", "stopped by you"),
     ("publishing", "branch conyard/311"),
     ("pull_request", "pull request #404 opened"),
+    ("reviewed", "changes asked by bob"),
 ];
 
 const UNKNOWN_KIND: &str = "future_event";

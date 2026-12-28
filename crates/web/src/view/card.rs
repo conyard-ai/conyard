@@ -26,6 +26,8 @@ pub struct CardView {
     pub show_question: bool,
     pub show_review: bool,
     pub show_done: bool,
+    /// Plain review sentence: "changes asked by NAME", "commented by NAME" or "approved by NAME".
+    pub review_line: Option<String>,
     pub checks_label: Option<String>,
     pub took_label: Option<String>,
     /// Full contract and recent history for the hidden hover preview.
@@ -121,6 +123,7 @@ pub fn from_card(card: &overview::Card) -> CardView {
         show_question: card.state == NeedsYou,
         show_review: card.state == Review,
         show_done: card.state == Merged,
+        review_line: review_line(card),
         checks_label: card.checks.map(|n| format!("{n} tests passed")),
         took_label,
         done_when: card.done_when.clone(),
@@ -134,6 +137,27 @@ pub fn from_card(card: &overview::Card) -> CardView {
         changed_at: card.changed_at,
         pull_request_url: github(&card.pull_request),
     }
+}
+
+/// Names the reviewer in words so the review never depends on colour alone.
+fn review_line(card: &overview::Card) -> Option<String> {
+    if card.state != queue::State::Review {
+        return None;
+    }
+    let review = card.review?;
+    let said = review.name();
+    let phrase = match review {
+        queue::Review::Changes => "changes asked by",
+        queue::Review::Commented => "commented by",
+        queue::Review::Approved => "approved by",
+    };
+    let login = card
+        .reviewers
+        .iter()
+        .find(|r| r.said == said && !r.login.trim().is_empty())?
+        .login
+        .as_str();
+    Some(format!("{phrase} {login}"))
 }
 
 /// The only outside address a page may link to. Nothing is loaded from it.
@@ -179,6 +203,8 @@ mod tests {
             flags: Vec::new(),
             pull_request: None,
             changed_at: 100,
+            review: None,
+            reviewers: Vec::new(),
         }
     }
 
@@ -258,5 +284,41 @@ mod tests {
         let mut running = card(queue::State::Running);
         running.took = Some(250);
         assert_eq!(from_card(&running).took_label, None);
+    }
+
+    #[test]
+    fn a_review_card_names_who_said_what_in_plain_words() {
+        let mut c = card(queue::State::Review);
+        c.reviewers = vec![
+            queue::Reviewer {
+                login: "<b>bob</b>".into(),
+                said: "changes".into(),
+            },
+            queue::Reviewer {
+                login: "alice".into(),
+                said: "approved".into(),
+            },
+        ];
+        c.review = Some(queue::Review::Changes);
+        assert_eq!(
+            from_card(&c).review_line.as_deref(),
+            Some("changes asked by <b>bob</b>")
+        );
+        c.review = Some(queue::Review::Approved);
+        assert_eq!(
+            from_card(&c).review_line.as_deref(),
+            Some("approved by alice")
+        );
+        c.review = Some(queue::Review::Commented);
+        c.reviewers = vec![queue::Reviewer {
+            login: "carol".into(),
+            said: "commented".into(),
+        }];
+        assert_eq!(
+            from_card(&c).review_line.as_deref(),
+            Some("commented by carol")
+        );
+        assert_eq!(from_card(&card(queue::State::Review)).review_line, None);
+        assert_eq!(from_card(&card(queue::State::Merged)).review_line, None);
     }
 }
