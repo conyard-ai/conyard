@@ -13,5 +13,5 @@
 # cli = "opencode"
 # model = "my-server/my-model"         # a provider in ~/opencode.json
 # local = true                         # your own machine; skipped while it does not answer
-# time_limit_s = 2400
-# silence_s = 600
+# time_limit_s = 2400                  # these two are the usual limits for it
+# silence_s = 900

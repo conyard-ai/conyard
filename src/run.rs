@@ -104,7 +104,7 @@ pub fn agent<'a>(
             .map_err(|e| format!("{}: {e}", p.display()))?,
         None => runner::find_program("opencode")?,
     };
-    let time_limit = Duration::from_secs(worker.time_limit_s);
+    let time_limit = worker.time_limit();
     // In the agent's private folder, the one place both sides can reach in every lock.
     let socket = ws.private.join("s");
     let mut env = runner::private_env(&ws.private)?;
@@ -144,7 +144,7 @@ pub fn agent<'a>(
             program,
         },
         time_limit,
-        silence: Duration::from_secs(worker.silence_s),
+        silence: worker.silence(),
         env,
         log_dir: run_dir.into(),
         told_to_stop,
