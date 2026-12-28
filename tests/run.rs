@@ -131,6 +131,8 @@ fn init_detects_and_never_overwrites() {
     let s = Setup::new("fix");
     fs::remove_dir_all(s.dir.path().join("project/.conyard")).unwrap();
     s.commit();
+    // A new test file that is not committed yet must be found too.
+    s.git(&["rm", "-q", "--cached", "-r", "tests"]);
     assert!(s.conyard(&["init"]).status.success());
     let file = s.dir.path().join("project/.conyard/project.toml");
     let text = fs::read_to_string(&file).unwrap();

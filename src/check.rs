@@ -68,7 +68,12 @@ pub fn run(config: &Config, home: &Path, files: &Path, tmp: &Path) -> Result<Rep
             lock::SANDBOX,
             &args,
             files,
-            &[("TMPDIR", tmp.as_os_str()), ("CI", OsStr::new("1"))],
+            &[
+                ("TMPDIR", tmp.as_os_str()),
+                ("CI", OsStr::new("1")),
+                // The lock hides the user's git settings, and git stops when it cannot read them.
+                ("GIT_CONFIG_GLOBAL", OsStr::new("/dev/null")),
+            ],
             Duration::from_secs(config.timeout_s),
         )
         .map_err(|e| format!("cannot start a check: {e}"))?;
