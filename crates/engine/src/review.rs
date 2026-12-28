@@ -2,7 +2,7 @@
 //! It never runs the code, never approves, and its text decides nothing.
 
 use crate::{
-    publish::tool,
+    publish::{self, tool},
     run::{self, Place},
     runner::{self, LocalProvider, OpenCode, Progress, Stop},
     settings::Worker,
@@ -272,7 +272,7 @@ fn review(
         dropped,
         skipped: &skipped,
         unread,
-        model: &worker.model,
+        model: publish::kind(worker.local),
         commit: &commit,
     });
     let seconds = start.elapsed().as_secs();
@@ -489,7 +489,7 @@ fn describe(r: &Review) -> String {
     }
     let short: String = r.commit.chars().take(7).collect();
     text += &format!(
-        "\n---\nRead by `{}` through Conyard, at {short}. It can be wrong: it did not run the \
+        "\n---\nRead by {} through Conyard, at {short}. It can be wrong: it did not run the \
          code, and it does not approve. A person decides.\n\n{}\n",
         r.model,
         marker(r.commit)

@@ -17,7 +17,7 @@ Measured on 20 real tasks from the user's own projects, against plain Claude Cod
 
 The benchmark's tasks and patches stay outside this public repository; only totals are published. Before it runs, write down what counts as a rewrite and how user time is measured, and charge planning to both sides.
 
-**All four must hold at the end of M3.** If not, stop and keep the simpler setup (Claude plus Haiku agents plus `dell-task`). Claude usage means the dollar value Claude Code reports, failed attempts and planning included. In M3 "merged" means the user accepted the diff.
+**All four must hold at the end of M3.** If not, stop and keep the simpler setup (one strong model with cheap helpers). Claude usage means the dollar value Claude Code reports, failed attempts and planning included. In M3 "merged" means the user accepted the diff.
 
 Expect the saving to come from cheaper workers and lean launches, not from escalation alone: a published cascade saved 16% of compute at equal quality and took 1.6 to 2 times longer (arXiv 2611.24324).
 
@@ -26,9 +26,9 @@ Expect the saving to come from cheaper workers and lean launches, not from escal
 One Rust binary, one SQLite file, one home folder (`~/.conyard`) for this Mac, and one `.conyard/` folder inside each project (section 5). No Docker, Postgres, Redis or Node build.
 
 ```text
- CLI  ─┐                         ┌─ claude  (Haiku, Opus)
- MCP  ─┤→ intake → queue → router ┼─ opencode (Hy4 Flash)
- Web  ─┤             ▲            └─ opencode → Dell Qwen4
+ CLI  ─┐                         ┌─ claude   (small and strong hosted)
+ MCP  ─┤→ intake → queue → router ┼─ opencode (cheap hosted)
+ Web  ─┤             ▲            └─ opencode → own machine
  Issues┘             │                    │ diff only
         dashboard ← events ← verifier ← clean checkout → pull request
 ```
@@ -52,7 +52,7 @@ A task is a contract. Small models do better with one, and it makes checking pos
 | bug | Yes for a bug fix: it must add a test that fails on the old code |
 | break | For `tests` tasks: the mistake the new tests must catch |
 | hard | Yes for design, security, concurrency, unclear bugs |
-| can_wait | Yes if hours do not matter: it waits for the Dell or a fresh usage window instead of moving to a paid worker |
+| can_wait | Yes if hours do not matter: it waits for the local machine or a fresh usage window instead of moving to a paid worker |
 
 Claude writes contracts from a loose request. A task touching more than about 5 files is split first. Missing `goal` or `done_when` means the task does not start.
 
@@ -126,27 +126,27 @@ Plain rules in one table, evaluated top to bottom. No model chooses the model.
 
 First, who is allowed. These always win:
 
-1. Remove every model not on the approved list: Opus, Haiku, Hy4 Flash (`opencode-go/hy4-flash`) and the Dell's Qwen4. An unapproved model cannot run, not even as a fallback or a live test. Only the user edits the list. It starts empty, and `conyard setup` adds what the user picks; the names here are the owner's.
-2. Private project: remove free hosted models. The Dell is the user's own machine, so it may see private code.
+1. Remove every model not on the approved list: the workers the user chose, each with a tier: local, cheap, small or strong. An unapproved model cannot run, not even as a fallback or a live test. Only the user edits the list. It starts empty, and `conyard setup` adds what the user picks.
+2. Private project: remove free hosted models. The local machine is the user's own machine, so it may see private code.
 3. Remove workers that failed their last live test, are cooling down or are full.
 4. Remove workers past their usage limit. Hosted workers start nothing new at 50% of any usage window; a run already going may finish, but is stopped at 60%.
 
 Then, who is best among those left:
 
 5. The user named a worker: use it. If rules 1 to 4 removed it, go to `needs_you` with the reason; never swap silently.
-6. `hard`: Opus. Starting cheap on hard work wastes time and money.
-7. Everything else: Dell Qwen4. If the Dell is busy or off, a `can_wait` task waits for it. Other tasks go to Hy4 Flash, then Haiku.
-8. Checks failed: one repair turn in the same session with the failing output. Still failing: a fresh start one step up (Dell, Hy4 Flash, Opus) with a short note on what failed. A task with a named worker never escalates by itself. After Opus fails, `needs_you`.
+6. `hard`: the strong hosted model. Starting cheap on hard work wastes time and money.
+7. Everything else: the local model. If the local machine is busy or off, a `can_wait` task waits for it. Other tasks go to the cheap hosted model, then the small one.
+8. Checks failed: one repair turn in the same session with the failing output. Still failing: a fresh start one step up (local, cheap, strong) with a short note on what failed. A task with a named worker never escalates by itself. After the strong hosted model fails, `needs_you`.
 
 When the limits leave no worker, `can_wait` tasks wait for the window to reset. Others go to `needs_you`, asking whether to wait or go past the limit once.
 
 - Two tasks in one project run together only if their `paths` do not overlap. A result that waits for review holds its files too, because a second change would start from old code. `conyard work --watch --publish` asks GitHub every minute and goes on after a merge.
 - Escalate only on hard signals: failed check, empty diff, timeout, loop. Never on model opinion or step count.
 - A model the CLI lists may still refuse: DeepSeek V4 Pro was listed but blocked by the account's region setting. So each approved worker must pass a tiny live test before it gets work.
-- Claude reports its 5-hour and weekly use in every run (`rate_limit_event`), so rule 4 uses real numbers. OpenCode Go reported a cost of 0 in our runs, so its percentage is an estimate: tokens we count against an allowance set in `settings.toml`, corrected when a limit error arrives.
+- Claude reports its 5-hour and weekly use in every run (`rate_limit_event`), so rule 4 uses real numbers. The hosted plan reported a cost of 0 in our runs, so its percentage is an estimate: tokens we count against an allowance set in `settings.toml`, corrected when a limit error arrives.
 - Until the router exists (M3), the first OpenCode worker in `settings.toml` does the work, and a local one that does not answer is skipped. Its address and login go into the CLI's private folder, never between the project's files.
-- The Dell counts as busy when the portal's `/live/` shows an Android build. Conyard never starts Magnitude by itself. The Dell only serves the model; the agent, the files and the checks stay on the Mac, so no Linux sandbox is needed.
-- Each worker gets a tier in `settings.toml` (local, cheap or strong), so these rules also work for people with other models. The names here are the owner's.
+- The local machine counts as busy while it does other heavy work. Conyard never starts the local model server by itself. The local machine only serves the model; the agent, the files and the checks stay on the Mac, so no Linux sandbox is needed.
+- Each worker gets a tier in `settings.toml` (local, cheap or strong), so these rules also work for people with other models.
 - Missing usage numbers count as unknown, not as zero: fall back to our own counts.
 - Rule 7 is a starting guess. The benchmark in M3 tests it, and `tuning.toml` keeps it honest per kind of task.
 
@@ -160,13 +160,13 @@ When the limits leave no worker, `can_wait` tasks wait for the window to reset. 
    - The project's own `opencode.json`, `.opencode` and `.claude` are taken out of the agent's copy and put back before the changes are collected, so they cannot load plugins or widen permissions
    - Conyard puts the project's rules (`AGENTS.md`, `CLAUDE.md`) and the task package into the prompt itself; with these options Claude ignored `CLAUDE.md` in our test
    - Never with permission checks switched off. Leaving out user settings also stops the user's own "delegate to agents" rule from starting agents inside agents.
-4. **Lock the agent process too** with its own profile: it sees only its files, its own CLI's login and the network. Tested: Haiku and Hy4 Flash both finish an edit inside it, while other projects and SSH keys stay unreadable. Pass a clean environment. The agent reaches nothing in `~/.claude`, has private folders for config, state, cache and data, and cannot change its own permissions or programs.
+4. **Lock the agent process too** with its own profile: it sees only its files, its own CLI's login and the network. Tested: the small hosted model and the hosted model both finish an edit inside it, while other projects and SSH keys stay unreadable. Pass a clean environment. The agent reaches nothing in `~/.claude`, has private folders for config, state, cache and data, and cannot change its own permissions or programs.
    - **One login, lent:** OpenCode keeps every login and every old session in one database, so the agent never sees it. Conyard copies the one login the model needs into a new database for this attempt, with OpenCode's own `auth export` and `auth import`, through pipes only. The copy has no refresh token, because a copy that renews itself would sign the user out. It is deleted with the attempt.
    - **Few programs:** when the agent is a program of its own, on macOS only the shell, OpenCode, its search tool and `conyard-check` may start. An agent that is a script needs its interpreter, so there the known risky programs and everything in writable folders are blocked instead. On Linux, risky programs and script languages are covered up, but bubblewrap cannot stop a program the agent wrote itself; it stays inside the lock and reaches nothing more than the agent does.
    - A hijacked agent could still leak its own files or the lent login over the network; that is the accepted risk, and why outside issue text is not run automatically.
-5. The only shell command allowed is `conyard-check`. It asks the service over a local socket to run the project's checks in the stricter, offline lock, because macOS does not allow one lock inside another. One fixed name avoids the denied-command loops we saw. Tested with Haiku and Hy4 Flash: the command ran; other commands, files outside the folder and `conyard-check; touch ...` were all denied.
+5. The only shell command allowed is `conyard-check`. It asks the service over a local socket to run the project's checks in the stricter, offline lock, because macOS does not allow one lock inside another. One fixed name avoids the denied-command loops we saw. Tested with the small hosted model and the hosted model: the command ran; other commands, files outside the folder and `conyard-check; touch ...` were all denied.
 6. Each worker supports `start` and `resume`. Resume is used for the one repair turn. Tested on Claude and OpenCode, inside the lock.
-7. Stop on: time limit, cost limit, the same step 3 times, or no output for 3 minutes (10 on the Dell). Interrupt, wait, terminate, kill the whole group.
+7. Stop on: time limit, cost limit, the same step 3 times, or no output for 3 minutes (10 on the local machine). Interrupt, wait, terminate, kill the whole group.
 
 ## 8. Checking the result
 
@@ -181,7 +181,7 @@ In this order, stopping at the first failure:
 
 A new kind of check starts as such a flag. It may reject work only after real results show it is right, because a hard gate that is wrong blocks good work and invites gaming. When the user keeps making the same review comment, make it a check, not a longer prompt. The agent is told to report a test that looks wrong instead of changing it.
 
-**Sandbox:** macOS `sandbox-exec`. Tested here with `docs/evidence/check-lock.sb`: writing outside, reading logins and other projects, internet and LAN were all blocked. A Python app's 103 tests passed at the same speed, and a Rust project built and passed its 6. Apple marks the tool as deprecated, so it sits behind one small interface and a startup self-test, and every system brings its own lock: `crates/engine/src/locks/macos.rs`, and `crates/engine/src/locks/linux.rs` with bubblewrap; if the self-test fails, Conyard refuses to run checks.
+**Sandbox:** macOS `sandbox-exec`. Tested here with `crates/engine/src/locks/check.sb`: writing outside, reading logins and other projects, internet and LAN were all blocked. A Python app's 103 tests passed at the same speed, and a Rust project built and passed its 6. Apple marks the tool as deprecated, so it sits behind one small interface and a startup self-test, and every system brings its own lock: `crates/engine/src/locks/macos.rs`, and `crates/engine/src/locks/linux.rs` with bubblewrap; if the self-test fails, Conyard refuses to run checks.
 
 What this cannot catch: code that passes and is still wrong. That is why the user reviews every pull request, and why `done_when` should be a test.
 
@@ -235,8 +235,8 @@ Each ends with something usable and a check that proves it.
 | | Builds | Done when |
 |---|---|---|
 | M0 | Repo, CI (fmt, clippy, tests), self-test for sandbox and CLIs | CI is green; self-test passes on this Mac |
-| M1 | `project.toml`, `conyard init` without AI, `conyard run`: one task, Hy4 Flash, isolated copy, locked checks, diff | Fixes the planted bug in a Python app; a cheating fake agent is rejected |
-| M2 | Conyard checks itself, issue to pull request (a first version, moved here from M4 so Conyard can develop itself), database, queue, attempts, recovery, Claude and Dell workers, project map and task packages | Killing Conyard mid-run loses nothing and leaves no processes |
+| M1 | `project.toml`, `conyard init` without AI, `conyard run`: one task, the hosted model, isolated copy, locked checks, diff | Fixes the planted bug in a Python app; a cheating fake agent is rejected |
+| M2 | Conyard checks itself, issue to pull request (a first version, moved here from M4 so Conyard can develop itself), database, queue, attempts, recovery, Claude and local machine workers, project map and task packages | Killing Conyard mid-run loses nothing and leaves no processes |
 | M3 | Router, usage tracking, 20-task benchmark from the command line | Numbers for section 1: **go or stop** |
 | M4 | MCP for Claude, pull requests, GitHub issues, review limit, saved knowledge, proposed tasks | Claude hands over a task, and it becomes a pull request with evidence |
 | M5 | Dashboard, task board, live view | The three questions are answered at a glance |
@@ -259,4 +259,4 @@ A fake agent (a script that replays recorded output, loops, cheats, hangs or cra
 
 ## 15. Not in version 1
 
-Automatic merging, several users, remote access, containers, plugins, model-chosen routing, own coding agent, starting self-found work without approval, Android builds and Jetson tests as checks.
+Automatic merging, several users, remote access, containers, plugins, model-chosen routing, own coding agent, starting self-found work without approval, other heavy work and special hardware tests as checks.
