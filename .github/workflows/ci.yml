@@ -48,6 +48,8 @@ jobs:
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
+      # Everything that needs no macOS lock, for a quick answer.
+      - run: cargo test --locked -- --skip needs_lock
 
   mac-tests:
     needs: lint
@@ -58,6 +60,8 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - run: cargo test --locked
+      # The built program, used like a new user would, on a fresh machine.
+      - run: scripts/live-test.sh
 
   # The one check the branch rules require.
   check:

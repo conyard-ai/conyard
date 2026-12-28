@@ -14,7 +14,7 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
 
-The tests use a fake agent and cost nothing. A bug fix needs a test that fails on the old code.
+The tests use a fake agent and cost nothing. `scripts/live-test.sh` tries the whole program in a throwaway home. Tests that start a lock belong in a module named `needs_lock`. A bug fix needs a test that fails on the old code.
 
 CI on a pull request from a fork starts after a maintainer approves it. The maintainer reviews and merges pull requests.
 
