@@ -454,6 +454,24 @@ mod tests {
     }
 
     #[test]
+    fn repeated_test_names_keep_the_worse_result() {
+        let mut tests = Tests::new();
+        add(&mut tests, "test_a".into(), Pass);
+        add(&mut tests, "test_a".into(), Fail);
+        assert_eq!(tests["test_a"], Fail);
+
+        tests.clear();
+        add(&mut tests, "test_a".into(), Fail);
+        add(&mut tests, "test_a".into(), Pass);
+        assert_eq!(tests["test_a"], Fail);
+
+        tests.clear();
+        add(&mut tests, "test_a".into(), Pass);
+        add(&mut tests, "test_a".into(), Skip);
+        assert_eq!(tests["test_a"], Skip);
+    }
+
+    #[test]
     fn tail_cuts_at_a_line_start() {
         assert_eq!(tail("short\ntext", 100), "short\ntext");
 
