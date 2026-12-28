@@ -112,10 +112,22 @@ pub fn run(file: &Path, dir: &Path, worker: Option<&str>) -> Result<bool, String
 pub fn work(watch: bool, publish: bool) -> Result<bool, String> {
     let place = Place::find()?;
     let mut queue = ready(&place)?;
+    let mut asked = Instant::now();
+    if publish {
+        publish_proven(&place, &mut queue)?;
+        sync_or_say(&mut queue);
+    }
     while !stopping() {
         match next(&place, &mut queue, None) {
             Ok(true) => println!(),
-            Ok(false) if watch => thread::sleep(Duration::from_secs(2)),
+            Ok(false) if watch => {
+                thread::sleep(Duration::from_secs(2));
+                // A merged pull request frees its files for the next task.
+                if publish && asked.elapsed() > Duration::from_secs(60) {
+                    sync_or_say(&mut queue);
+                    asked = Instant::now();
+                }
+            }
             Ok(false) => break,
             Err(why) => println!("{why}\n"),
         }
@@ -125,7 +137,17 @@ pub fn work(watch: bool, publish: bool) -> Result<bool, String> {
         }
     }
     list_from(&queue)?;
+    if queue.tasks()?.iter().any(|t| t.state == State::Queued) && !stopping() {
+        println!("\nThe queued tasks wait, because a result in review changes the same files.");
+    }
     Ok(true)
+}
+
+/// Without a connection the work goes on, and the next try learns the same.
+fn sync_or_say(queue: &mut Queue) {
+    if let Err(why) = publish::sync(queue) {
+        println!("GitHub was not asked: {why}");
+    }
 }
 
 fn publish_proven(place: &Place, queue: &mut Queue) -> Result<(), String> {

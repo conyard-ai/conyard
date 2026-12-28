@@ -336,7 +336,13 @@ impl Queue {
         base_of: impl Fn(&Task) -> Result<(String, String), String>,
     ) -> Result<Option<Claim>, String> {
         let tx = self.write()?;
-        let busy = select(&tx, "WHERE t.state IN ('running', 'checking')", [])?;
+        // A result that waits for review counts too: a second change of the same files
+        // would start from old code and conflict with it.
+        let busy = select(
+            &tx,
+            "WHERE t.state IN ('running', 'checking', 'review')",
+            [],
+        )?;
         let waiting = select(
             &tx,
             "WHERE t.state = 'queued' ORDER BY t.priority, t.id",
@@ -848,6 +854,19 @@ mod tests {
         assert_eq!(claim(&mut q).unwrap().task.id, high);
         assert_eq!(claim(&mut q).unwrap().task.id, low);
         assert!(claim(&mut q).is_none(), "{same} overlaps {high}");
+    }
+
+    #[test]
+    fn a_result_in_review_holds_its_files() {
+        let (_home, mut q) = open();
+        let first = add(&mut q, "first", "'src/a.rs'", 1);
+        let second = add(&mut q, "second", "'src/'", 1);
+        let c = claim(&mut q).unwrap();
+        q.step(&c, Checking).unwrap();
+        q.finish(&c, &ending(Review)).unwrap();
+        assert!(claim(&mut q).is_none());
+        q.decide(first, Merged, None).unwrap();
+        assert_eq!(claim(&mut q).unwrap().task.id, second);
     }
 
     #[test]

@@ -140,7 +140,7 @@ Then, who is best among those left:
 
 When the limits leave no worker, `can_wait` tasks wait for the window to reset. Others go to `needs_you`, asking whether to wait or go past the limit once.
 
-- Two tasks in one project run together only if their `paths` do not overlap.
+- Two tasks in one project run together only if their `paths` do not overlap. A result that waits for review holds its files too, because a second change would start from old code. `conyard work --watch --publish` asks GitHub every minute and goes on after a merge.
 - Escalate only on hard signals: failed check, empty diff, timeout, loop. Never on model opinion or step count.
 - A model the CLI lists may still refuse: DeepSeek V4 Pro was listed but blocked by the account's region setting. So each approved worker must pass a tiny live test before it gets work.
 - Claude reports its 5-hour and weekly use in every run (`rate_limit_event`), so rule 4 uses real numbers. OpenCode Go reported a cost of 0 in our runs, so its percentage is an estimate: tokens we count against an allowance set in `settings.toml`, corrected when a limit error arrives.

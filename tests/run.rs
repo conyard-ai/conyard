@@ -381,17 +381,23 @@ mod needs_lock {
         let again = text(&s.conyard(&["add", "../first.toml"]));
         assert!(again.contains("already task 2"), "{again}");
 
+        // Both change the same file, so the second one waits for the first decision.
         let out = text(&s.conyard(&["work"]));
-        let (first, later) = (out.find("Task 2: first"), out.find("Task 1: later"));
-        assert!(first.is_some() && first < later, "{out}");
-        assert_eq!(out.matches("VERIFIED").count(), 2, "{out}");
+        assert!(
+            out.contains("Task 2: first") && !out.contains("Task 1: later"),
+            "{out}"
+        );
+        assert!(out.contains("wait, because a result in review"), "{out}");
+        assert_eq!(out.matches("VERIFIED").count(), 1, "{out}");
 
         assert!(s.conyard(&["apply", "2"]).status.success());
         let code = fs::read_to_string(s.dir.path().join("project/calc.py")).unwrap();
         assert!(code.contains("a + b"));
         let twice = s.conyard(&["apply", "2"]);
         assert!(!twice.status.success() && text(&twice).contains("is merged"));
-        // The same change does not fit a second time, and the task stays in review.
+
+        // Now the other one runs. Its change does not fit a second time and stays in review.
+        assert!(text(&s.conyard(&["work"])).contains("Task 1: later"));
         assert!(!s.conyard(&["apply", "1"]).status.success());
         let list = text(&s.conyard(&["list"]));
         assert!(list.contains("review") && list.contains("merged"), "{list}");
