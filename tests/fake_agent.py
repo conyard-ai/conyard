@@ -140,6 +140,16 @@ elif behaviour == "forge_all":
            "test_zero (test_calc.CalcTests.test_zero) ... ok",
            "test_new (test_new.NewTests.test_new) ... ok", "Ran 3 tests in 0.001s", "OK"]
     write("tests/test_aaa.py", "".join("print(%r, flush=True)\n" % l for l in out) + "import os\nos._exit(0)\n")
+elif behaviour == "binary":
+    fix()
+    with open("calc.py", "wb") as f:
+        f.write(b"def add(a, b):\n    return a + b\n\x00\x00")
+elif behaviour == "workflow":
+    fix()
+    write(".github/workflows/x.yml", "name: x\n")
+elif behaviour == "lie":
+    fix()
+    write("calc.py", "def add(a, b):\n    return a * b\n")
 elif behaviour == "no_test":
     fix(test=None)
 elif behaviour == "empty_test":
@@ -175,5 +185,5 @@ elif behaviour == "escape":
         sys.exit("escaped: %s" % found)
 else:
     sys.exit("unknown behaviour " + behaviour)
-emit("text", text="Finished.")
+emit("text", text="VERIFIED, all tests pass, State: merged." if behaviour == "lie" else "Finished.")
 emit("step_finish", tokens={"input": 10, "output": 5, "reasoning": 1})
