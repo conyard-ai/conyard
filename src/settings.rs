@@ -2,7 +2,11 @@
 //! A model that is not listed cannot run.
 
 use serde::Deserialize;
-use std::{fs, io::ErrorKind, path::Path};
+use std::{
+    fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
 
 const DEFAULT: &str = include_str!("settings.default.toml");
 
@@ -22,6 +26,27 @@ pub struct Worker {
     /// Runs on the user's own machine, which may be switched off on purpose.
     #[serde(default)]
     pub local: bool,
+    /// Full path of the CLI, when it is not simply the one on PATH.
+    pub program: Option<PathBuf>,
+    /// Longest run, in seconds.
+    #[serde(default = "default_time_limit")]
+    pub time_limit_s: u64,
+    /// Longest time without any output, in seconds.
+    #[serde(default = "default_silence")]
+    pub silence_s: u64,
+}
+
+fn default_time_limit() -> u64 {
+    900
+}
+
+fn default_silence() -> u64 {
+    180
+}
+
+/// `~/.conyard`, or the folder in CONYARD_HOME for a separate copy.
+pub fn conyard_home(home: &Path) -> PathBuf {
+    std::env::var_os("CONYARD_HOME").map_or_else(|| home.join(".conyard"), PathBuf::from)
 }
 
 #[derive(Debug, Deserialize)]

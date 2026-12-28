@@ -1,0 +1,323 @@
+//! The agent's copy of the files. Git's own data stays outside it, because an agent
+//! that can edit git settings can make a plain `git diff` run any program.
+
+use crate::process;
+use std::{
+    ffi::OsStr,
+    fs,
+    path::{Component, Path, PathBuf},
+    sync::atomic::{AtomicU32, Ordering},
+    time::Duration,
+};
+
+const LIMIT: Duration = Duration::from_secs(120);
+
+/// Files that would change how the agent's CLI behaves. They are taken out of its copy.
+const RESERVED: [&str; 4] = [".opencode", "opencode.json", "opencode.jsonc", ".claude"];
+const AGENT_CONFIG: &str = "opencode.json";
+
+fn run_git(dir: &Path, args: &[&str], index: Option<&Path>) -> Result<String, String> {
+    let mut all = vec![
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.attributesFile=/dev/null",
+        "-c",
+        "core.excludesFile=/dev/null",
+        "-c",
+        "core.autocrlf=false",
+        "-c",
+        "core.quotePath=false",
+    ];
+    all.extend(args);
+    let null = OsStr::new("/dev/null");
+    let mut env = vec![
+        ("GIT_CONFIG_GLOBAL", null),
+        ("GIT_CONFIG_SYSTEM", null),
+        ("GIT_TERMINAL_PROMPT", OsStr::new("0")),
+    ];
+    if let Some(index) = index {
+        env.push(("GIT_INDEX_FILE", index.as_os_str()));
+    }
+    let out = process::run_env("git", &all, dir, &env, LIMIT)
+        .map_err(|e| format!("cannot start git: {e}"))?;
+    if out.code != Some(0) {
+        let name = args.iter().find(|a| !a.starts_with('-')).unwrap_or(&"");
+        return Err(format!("git {name} failed: {}", out.stderr.trim()));
+    }
+    Ok(out.stdout)
+}
+
+/// Runs git without any user settings, hooks or helper programs.
+pub fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+    run_git(dir, args, None)
+}
+
+/// The full name of the project's main branch.
+pub fn main_ref(root: &Path) -> Result<String, String> {
+    let exists = |r: &str| git(root, &["rev-parse", "--verify", "--quiet", r]).is_ok();
+    let remote = git(
+        root,
+        &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+    );
+    let mut names = vec!["main".to_string(), "master".to_string()];
+    if let Some(name) = remote
+        .ok()
+        .and_then(|r| Some(r.trim().split_once('/')?.1.to_string()))
+    {
+        names.insert(0, name);
+    }
+    for name in names {
+        for r in [
+            format!("refs/heads/{name}"),
+            format!("refs/remotes/origin/{name}"),
+        ] {
+            if exists(&r) {
+                return Ok(r);
+            }
+        }
+    }
+    Err("cannot tell which branch is the main one".into())
+}
+
+#[derive(Debug, Clone)]
+pub struct Change {
+    pub path: String,
+    pub old_mode: String,
+    pub new_mode: String,
+    pub new_blob: String,
+    pub added: u64,
+    pub removed: u64,
+    pub binary: bool,
+}
+
+impl Change {
+    pub fn is_new(&self) -> bool {
+        self.old_mode == "000000"
+    }
+}
+
+/// One attempt's folders. Removed when dropped.
+pub struct Workspace {
+    pub root: PathBuf,
+    pub files: PathBuf,
+    pub bin: PathBuf,
+    pub private: PathBuf,
+    git_dir: PathBuf,
+    pub base: String,
+    copies: AtomicU32,
+}
+
+impl Workspace {
+    pub fn new(root: &Path, project: &Path, main_ref: &str, base: &str) -> Result<Self, String> {
+        let io = |e: std::io::Error| format!("cannot prepare {}: {e}", root.display());
+        fs::create_dir_all(root).map_err(io)?;
+        let root = root.canonicalize().map_err(io)?;
+        let ws = Workspace {
+            files: root.join("files"),
+            bin: root.join("bin"),
+            private: root.join("private"),
+            git_dir: root.join("git"),
+            root,
+            base: base.to_string(),
+            copies: 0.into(),
+        };
+        for dir in [&ws.files, &ws.bin, &ws.private] {
+            fs::create_dir(dir).map_err(io)?;
+        }
+        let git_dir = ws.git_dir.display().to_string();
+        git(&ws.root, &["init", "-q", "--bare", "--template=", &git_dir])?;
+        let refspec = format!("+{main_ref}:refs/heads/base");
+        let from = project.display().to_string();
+        git(&ws.git_dir, &["fetch", "-q", "--no-tags", &from, &refspec])?;
+        ws.fill(&ws.files, "agent")?;
+        Ok(ws)
+    }
+
+    fn git_in(&self, files: &Path, index: &str, args: &[&str]) -> Result<String, String> {
+        let git_dir = format!("--git-dir={}", self.git_dir.display());
+        let tree = format!("--work-tree={}", files.display());
+        let mut all = vec![git_dir.as_str(), tree.as_str()];
+        all.extend(args);
+        run_git(files, &all, Some(&self.root.join(format!("index-{index}"))))
+    }
+
+    /// Writes the untouched base files into `dir`.
+    fn fill(&self, dir: &Path, index: &str) -> Result<(), String> {
+        self.git_in(dir, index, &["read-tree", &self.base])?;
+        self.git_in(dir, index, &["checkout-index", "-a", "-f"])?;
+        Ok(())
+    }
+
+    fn new_dir(&self) -> Result<(PathBuf, String), String> {
+        let n = self.copies.fetch_add(1, Ordering::Relaxed) + 1;
+        let name = format!("copy-{n}");
+        let dir = self.root.join(&name);
+        fs::create_dir(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        Ok((dir, name))
+    }
+
+    /// A fresh copy of the base commit, with the patch applied when given.
+    pub fn fresh(&self, patch: Option<&Path>) -> Result<PathBuf, String> {
+        let (dir, name) = self.new_dir()?;
+        self.fill(&dir, &name)?;
+        if let Some(patch) = patch {
+            let patch = patch.display().to_string();
+            self.git_in(
+                &dir,
+                &name,
+                &["apply", "--binary", "--whitespace=nowarn", &patch],
+            )?;
+        }
+        Ok(dir)
+    }
+
+    /// Swaps the project's own CLI settings for ours before the agent starts.
+    pub fn install_agent_config(&self, config: &str) -> Result<(), String> {
+        self.remove_reserved()?;
+        fs::write(self.files.join(AGENT_CONFIG), config)
+            .map_err(|e| format!("cannot write the agent's permissions: {e}"))
+    }
+
+    fn remove_reserved(&self) -> Result<(), String> {
+        for name in RESERVED {
+            remove(&self.files.join(name))?;
+        }
+        Ok(())
+    }
+
+    /// Saves everything the agent changed to `patch` and lists it.
+    pub fn collect(&self, patch: &Path) -> Result<Vec<Change>, String> {
+        // Put the project's own CLI settings back, so they never count as changes.
+        self.remove_reserved()?;
+        self.git_in(&self.files, "agent", &["read-tree", &self.base])?;
+        for name in RESERVED {
+            let kept = self.git_in(&self.files, "agent", &["ls-files", "--", name])?;
+            for path in kept.lines() {
+                self.git_in(&self.files, "agent", &["checkout-index", "-f", "--", path])?;
+            }
+        }
+        // Git would read the settings of a repository hidden inside the files.
+        if let Some(found) = find_git(&self.files)? {
+            return Err(format!("it created git data at {}", found.display()));
+        }
+        self.git_in(&self.files, "agent", &["add", "-A", "--", "."])?;
+        let diff = |more: &[&str]| {
+            let mut args = vec!["diff", "--cached", "--no-renames", "--no-ext-diff"];
+            args.extend(["--no-textconv"]);
+            args.extend(more);
+            args.push(&self.base);
+            self.git_in(&self.files, "agent", &args)
+        };
+        diff(&["--binary", &format!("--output={}", patch.display())])?;
+        let raw = diff(&["--raw", "-z", "--no-abbrev"])?;
+        let counts = diff(&["--numstat", "-z"])?;
+        let mut changes = Vec::new();
+        let mut parts = raw.split('\0');
+        while let (Some(info), Some(path)) = (parts.next(), parts.next()) {
+            let f: Vec<&str> = info.trim_start_matches(':').split(' ').collect();
+            if f.len() < 5 {
+                return Err("cannot read git's list of changes".into());
+            }
+            let count = counts
+                .split('\0')
+                .map(|l| l.splitn(3, '\t').collect::<Vec<_>>())
+                .find(|l| l.get(2) == Some(&path))
+                .ok_or("cannot read git's line counts")?;
+            changes.push(Change {
+                path: path.to_string(),
+                old_mode: f[0].into(),
+                new_mode: f[1].into(),
+                new_blob: f[3].into(),
+                added: count[0].parse().unwrap_or(0),
+                removed: count[1].parse().unwrap_or(0),
+                binary: count[0] == "-",
+            });
+        }
+        Ok(changes)
+    }
+
+    pub fn blob(&self, id: &str) -> Result<String, String> {
+        git(&self.git_dir, &["cat-file", "blob", id])
+    }
+
+    /// A copy of the agent's files as they are now, for running checks on.
+    pub fn snapshot(&self, name: &str) -> Result<PathBuf, String> {
+        let to = self.root.join(name);
+        remove(&to)?;
+        let (from, dest) = (self.files.display().to_string(), to.display().to_string());
+        let out = process::run("/bin/cp", &["-cRP", &from, &dest], &self.root, LIMIT)
+            .map_err(|e| e.to_string())?;
+        if out.code != Some(0) {
+            return Err(format!("cannot copy the files: {}", out.stderr.trim()));
+        }
+        remove(&to.join(AGENT_CONFIG))?;
+        Ok(to)
+    }
+}
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+/// Removes a file, link or folder, without following links.
+pub fn remove(path: &Path) -> Result<(), String> {
+    let result = match fs::symlink_metadata(path) {
+        Err(_) => return Ok(()),
+        Ok(m) if m.is_dir() => fs::remove_dir_all(path),
+        Ok(_) => fs::remove_file(path),
+    };
+    result.map_err(|e| format!("cannot remove {}: {e}", path.display()))
+}
+
+fn find_git(dir: &Path) -> Result<Option<PathBuf>, String> {
+    let entries = fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        if entry.file_name().eq_ignore_ascii_case(".git") {
+            return Ok(Some(path));
+        }
+        // file_type does not follow links.
+        if entry.file_type().is_ok_and(|t| t.is_dir())
+            && let Some(found) = find_git(&path)?
+        {
+            return Ok(Some(found));
+        }
+    }
+    Ok(None)
+}
+
+/// True when a link at `path` pointing to `target` stays inside the project.
+pub fn link_stays_inside(path: &str, target: &str) -> bool {
+    let mut depth = Path::new(path).components().count() as i64 - 1;
+    for part in Path::new(target).components() {
+        match part {
+            Component::Normal(_) => depth += 1,
+            Component::ParentDir => depth -= 1,
+            Component::CurDir => {}
+            _ => return false,
+        }
+        if depth < 0 {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn links_out_are_seen() {
+        assert!(link_stays_inside("a/b", "../c"));
+        assert!(!link_stays_inside("a/b", "../../c"));
+        assert!(!link_stays_inside("a", "/etc/passwd"));
+        assert!(!link_stays_inside("a", "../a"));
+    }
+}

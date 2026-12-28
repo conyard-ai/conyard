@@ -33,7 +33,7 @@ One Rust binary, one SQLite file, one home folder (`~/.conyard`) for this Mac, a
 
 - **Claude talks to Conyard through MCP** (`task_add`, `task_status`, `task_result`). This makes it the daily tool: the main session plans, Conyard does the work, and only a short result returns to Claude's context.
 - Libraries: tokio, axum, rusqlite, serde, toml, askama, tracing, clap, each added when first needed. Git and GitHub through the `git` and `gh` commands.
-- One crate with modules (`intake`, `queue`, `router`, `runner`, `verify`, `publish`, `web`), plus small shared ones: `settings`, `lock`, `process`, `doctor`. Split only when build time hurts.
+- One crate with modules (`intake`, `queue`, `router`, `runner`, `verify`, `publish`, `web`), plus small shared ones: `settings`, `lock`, `process`, `doctor`, `project`, `workspace`, `check`, `run`. Split only when build time hurts.
 - The web page is server-rendered with server-sent events and a small script.
 
 ## 3. A task
@@ -47,6 +47,8 @@ A task is a contract. Small models do better with one, and it makes checking pos
 | paths | Files it may change |
 | not | What to leave alone |
 | kind | code, tests, docs, research |
+| bug | Yes for a bug fix: it must add a test that fails on the old code |
+| break | For `tests` tasks: the mistake the new tests must catch |
 | hard | Yes for design, security, concurrency, unclear bugs |
 | can_wait | Yes if hours do not matter: it waits for the Dell or a fresh usage window instead of moving to a paid worker |
 
@@ -93,7 +95,7 @@ Every project carries its own `.conyard/` folder in its git, so the project can 
 | `tuning.toml` | Summary of results per model and kind of task, so routing experience travels too |
 | `local/` | Caches and logs that only make sense on one machine. The only part not in git |
 
-`project.toml` is always read from the project's main branch, never from the agent's copy.
+`project.toml` is always read from the project's main branch (GitHub's default branch, for Conyard itself `develop`), never from the agent's copy.
 
 ```toml
 private = true                     # missing means private; free models need an explicit false
@@ -107,7 +109,7 @@ max_diff_lines = 400
 ```
 
 - **`conyard init`** detects languages, tests and checks without AI. Then one approved cheap model drafts `map.md` and `strategy.md`, and the user approves the result.
-- **Importing:** a folder that comes with a project is untrusted, since its checks are commands and its notes go into prompts. Conyard shows the checks and privacy setting and does nothing until the user enables the project. A changed `project.toml` needs approval again.
+- **Importing:** a folder that comes with a project is untrusted, since its checks are commands and its notes go into prompts. Conyard shows the checks and privacy setting and does nothing until the user enables the project. A changed `project.toml` needs approval again (`conyard enable`).
 - **Approved models and usage limits live in `~/.conyard/settings.toml`**, on this Mac. A project may narrow them, never widen them.
 - **Task package:** each task gets only the parts that match its `paths` and `kind`, with a size limit, never the whole folder.
 - **Learning:** an agent may only suggest a finding, in its final answer. Conyard scans it for secrets, checks that the named files exist, and adds it as a suggestion. It counts only once the user accepts it.
@@ -151,9 +153,10 @@ When the limits leave no worker, `can_wait` tasks wait for the window to reset. 
 3. Launch lean, in its own process group:
    - `claude -p --output-format stream-json --verbose --model M --tools "Read,Edit,Write,Grep,Glob,Bash" --strict-mcp-config --setting-sources project --settings '{"disableAllHooks":true}' --max-budget-usd N`. Hooks must be off: in our test a project's own hook ran a command on launch.
    - `opencode run --standalone --format json -m M` with a permission file that denies everything not listed
+   - The project's own `opencode.json`, `.opencode` and `.claude` are taken out of the agent's copy and put back before the changes are collected, so they cannot load plugins or widen permissions
    - Conyard puts the project's rules (`AGENTS.md`, `CLAUDE.md`) and the task package into the prompt itself; with these options Claude ignored `CLAUDE.md` in our test
    - Never with permission checks switched off. Leaving out user settings also stops the user's own "delegate to agents" rule from starting agents inside agents.
-4. **Lock the agent process too** with its own profile: it sees only its files, its own CLI's login and the network. Tested: Haiku and Hy4 Flash both finish an edit inside it, while other projects and SSH keys stay unreadable. Pass a clean environment. **Open point for M1:** the tested profile (`docs/evidence/agent-lock.sb`) still allows writing to all of `~/.claude`, which holds the user's settings. Narrow it to what a run needs. A hijacked agent could still leak its own files or its own CLI login over the network; that is the accepted risk, and why outside issue text is not run automatically.
+4. **Lock the agent process too** with its own profile: it sees only its files, its own CLI's login and the network. Tested: Haiku and Hy4 Flash both finish an edit inside it, while other projects and SSH keys stay unreadable. Pass a clean environment. The lock for OpenCode (`src/locks/agent.sb`) reaches nothing in `~/.claude`, gives the CLI private config, state and cache folders, and stops it from changing its own permissions or programs. Claude gets its own profile in M2. **Known limit:** OpenCode keeps its login and all past sessions in one database, so the CLI process can read old sessions; its file tools are limited to the project folder. A hijacked agent could still leak its own files or its own CLI login over the network; that is the accepted risk, and why outside issue text is not run automatically.
 5. The only shell command allowed is `conyard-check`. It asks the service over a local socket to run the project's checks in the stricter, offline lock, because macOS does not allow one lock inside another. One fixed name avoids the denied-command loops we saw. Tested with Haiku and Hy4 Flash: the command ran; other commands, files outside the folder and `conyard-check; touch ...` were all denied.
 6. Each worker supports `start` and `resume`. Resume is used for the one repair turn. Tested on Claude and OpenCode, inside the lock.
 7. Stop on: time limit, cost limit, the same step 3 times, or no output for 3 minutes (10 on the Dell). Interrupt, wait, terminate, kill the whole group.
@@ -167,7 +170,9 @@ In this order, stopping at the first failure:
 3. Run `checks` in the offline lock.
 4. Compare test names and results with the baseline: every test that existed and passed must still exist and pass, and none may be newly skipped. Counting tests is not enough, since two empty tests can replace one good one.
 5. Prove new tests mean something. Bug fix: the new test must fail on the old code and pass on the new. `tests` task: it must fail when the behaviour named in `done_when` is broken, using the break given in the contract. Without one, the result says "test strength not proven".
-6. Flag for closer review: new skip markers, hard-coded expected values, deleted code, dependency changes.
+6. Flag for closer review, without rejecting: new skip markers, hard-coded expected values, deleted code, dependency changes.
+
+A new kind of check starts as such a flag. It may reject work only after real results show it is right, because a hard gate that is wrong blocks good work and invites gaming. When the user keeps making the same review comment, make it a check, not a longer prompt. The agent is told to report a test that looks wrong instead of changing it.
 
 **Sandbox:** macOS `sandbox-exec`. Tested here with `docs/evidence/check-lock.sb`: writing outside, reading logins and other projects, internet and LAN were all blocked. A Python app's 103 tests passed at the same speed, and a Rust project built and passed its 6. Apple marks the tool as deprecated, so it sits behind one small interface and a startup self-test; if the self-test fails, Conyard refuses to run checks.
 
@@ -209,7 +214,7 @@ Each ends with something usable and a check that proves it.
 | M5 | Dashboard, task board, live view | The three questions are answered at a glance |
 | M6 | Stable and dev, promote, rollback | Conyard fixes one of its own issues, and a rollback works |
 
-**After M6:** Conyard works from the board like a team member, taking tasks in priority order and starting small safe ones alone. Each step up in autonomy is a setting the user turns on, once results show it is safe.
+**After M6:** Conyard works from the board like a team member, taking tasks in priority order and starting small safe ones alone. Each step up in autonomy is a setting the user can switch per project, from "ask before every start" to "run alone and only ask to merge".
 
 A fake agent (a script that replays recorded output, loops, cheats, hangs or crashes) is built in M1, so nearly all tests run without a model or any cost.
 

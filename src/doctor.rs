@@ -2,7 +2,7 @@
 
 use crate::{
     lock, process,
-    settings::{Cli, Settings, Worker},
+    settings::{self, Cli, Settings, Worker},
 };
 use serde_json::{Value, json};
 use std::{
@@ -25,7 +25,7 @@ use Outcome::{Fail, Pass, Skip};
 /// Returns true when nothing failed.
 pub fn run(offline: bool, only: Option<&str>) -> Result<bool, String> {
     let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not set")?);
-    let conyard_home = home.join(".conyard");
+    let conyard_home = settings::conyard_home(&home);
     let settings = Settings::load(&conyard_home)?;
     // Refuse before anything runs.
     let workers: Vec<&Worker> = match only {

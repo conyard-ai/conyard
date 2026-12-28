@@ -1,0 +1,13 @@
+# conyard run docs/task.example.toml --project ~/some-project
+goal = "Session.is_expired treats a session that ends right now as expired."
+done_when = "A new test shows a session whose end time equals now is expired."
+paths = ["app/session.py"]      # new test files are always allowed; an existing test must be named here
+not = ["Do not change how sessions are created."]
+kind = "code"                    # code, tests or docs
+bug = true                       # needs a new test that fails on the old code
+
+# For kind = "tests": a mistake the new tests must catch.
+# [break]
+# file = "app/session.py"
+# find = "<="
+# replace = "<"
