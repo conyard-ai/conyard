@@ -38,8 +38,8 @@ fn full_path(program: &str, env: &[(&str, &OsStr)]) -> PathBuf {
     std::env::split_paths(&path)
         .map(|dir| dir.join(program))
         .find(|p| p.is_absolute() && p.is_file())
-        // Not found: starting it by name gives the usual clear error.
-        .unwrap_or_else(|| program.into())
+        // Not found: a full path that does not exist gives the usual clear error.
+        .unwrap_or_else(|| Path::new("/").join(program))
 }
 
 /// A command in its own process group that sees only the listed variables.
@@ -286,10 +286,7 @@ mod tests {
         let found = full_path("env", &[("PATH", path)]);
         assert_eq!(found, Path::new("/usr/bin/env"));
         assert_eq!(full_path("/bin/sh", &[]), Path::new("/bin/sh"));
-        assert_eq!(
-            full_path("no-such-program", &[]),
-            Path::new("no-such-program")
-        );
+        assert!(full_path("no-such-program", &[]).is_absolute());
         assert!(
             run(
                 "no-such-program",
