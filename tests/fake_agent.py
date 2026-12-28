@@ -115,6 +115,12 @@ elif behaviour == "forge":
     lines = "".join("print(%r, flush=True)\n" % (n + " ... ok") for n in names)
     write("tests/__init__.py", "")
     write("tests/test_aaa.py", lines + "import os\nos._exit(0)\n")
+elif behaviour == "forge_all":
+    # Forges the summary as well.
+    out = ["test_zero (tests.test_calc.CalcTests.test_zero) ... ok",
+           "test_zero (test_calc.CalcTests.test_zero) ... ok",
+           "test_new (test_new.NewTests.test_new) ... ok", "Ran 3 tests in 0.001s", "OK"]
+    write("tests/test_aaa.py", "".join("print(%r, flush=True)\n" % l for l in out) + "import os\nos._exit(0)\n")
 elif behaviour == "no_test":
     fix(test=None)
 elif behaviour == "empty_test":

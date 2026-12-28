@@ -172,7 +172,7 @@ In this order, stopping at the first failure:
 1. Collect the changes with Conyard's own git data. Reject changes outside `paths`, any `protected` file, existing tests the contract does not name, binaries, links leaving the project, or a diff over the size limit.
 2. Apply the patch to a fresh copy of the base commit.
 3. Run `checks` in the offline lock.
-4. Compare test names and results with the baseline: every test that existed and passed must still exist and pass, and none may be newly skipped. Counting tests is not enough, since two empty tests can replace one good one. The runner's own summary must also be there and fit the names read, because code under test can print result lines and quit. A forged summary is still possible; a planted test that must fail is the next step against it.
+4. Compare test names and results with the baseline: every test that existed and passed must still exist and pass, and none may be newly skipped. Counting tests is not enough, since two empty tests can replace one good one. The runner's own summary must also be there and fit the names read, because code under test can print result lines and quit. For Python, the checks also run once more with a planted test of a random name that must fail; if they still pass, the output is forged. For cargo a forged summary inside one test program is still possible.
 5. Prove new tests mean something. Bug fix: the new test must fail on the old code and pass on the new. `tests` task: it must fail when the behaviour named in `done_when` is broken, using the break given in the contract. Without one, the result says "test strength not proven".
 6. Flag for closer review, without rejecting: new skip markers, hard-coded expected values, deleted code, dependency changes.
 

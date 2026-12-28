@@ -196,6 +196,7 @@ mod needs_lock {
             ("big", 1, "the limit is 400"),
             ("hide_test", 1, "existing tests changed"),
             ("forge", 1, "stopped before its own summary"),
+            ("forge_all", 1, "planted test that must fail"),
         ]);
     }
 
