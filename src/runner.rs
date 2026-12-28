@@ -131,6 +131,16 @@ pub fn opencode_config(model: &str) -> String {
     json!({"model": model, "small_model": model, "permissions": rules}).to_string()
 }
 
+/// For a reviewer: it can look at everything and change nothing.
+pub fn reader_config(model: &str) -> String {
+    let rule =
+        |action: &str, effect: &str| json!({"action": action, "resource": "*", "effect": effect});
+    let mut rules = vec![rule("*", "deny")];
+    rules.extend(["read", "glob", "grep"].map(|a| rule(a, "allow")));
+    rules.push(rule("external_directory", "deny"));
+    json!({"model": model, "small_model": model, "permissions": rules}).to_string()
+}
+
 impl OpenCode<'_> {
     pub fn start(&self, prompt: &str, progress: &mut Progress) -> Result<Stop, String> {
         self.run(&["--title", "conyard task"], prompt, progress)

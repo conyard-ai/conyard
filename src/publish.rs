@@ -12,7 +12,7 @@ use serde_json::Value;
 use std::{ffi::OsStr, fs, path::Path, time::Duration};
 
 /// Runs `git` or `gh` with the user's own settings and login, but without git hooks.
-fn tool(program: &str, args: &[&str], dir: &Path) -> Result<String, String> {
+pub fn tool(program: &str, args: &[&str], dir: &Path) -> Result<String, String> {
     let mut all: Vec<&str> = Vec::new();
     if program == "git" {
         all.extend(["-c", "core.hooksPath=/dev/null"]);

@@ -28,6 +28,18 @@ Code written with AI is welcome. You must understand it and have tested it yours
 
 Contributions are under Apache-2.0. Do not include secrets or personal data.
 
+## Reviews
+
+Every pull request gets an assignee, and the labels and milestone of the issue it closes, so link the issue with `Closes #12`.
+
+With the label `ai-review`, a maintainer's own model reads the change and comments. It can be wrong, and it never approves: a person does. You can ask your own model before you open a pull request, or for one that is open, without posting anything:
+
+```sh
+conyard review 12 --dry-run
+```
+
+You need no access to anyone else's machine or model for any of this.
+
 ## Priorities
 
 | Label | Meaning | When |

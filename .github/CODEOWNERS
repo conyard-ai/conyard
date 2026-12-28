@@ -6,6 +6,7 @@
 /src/process.rs  @masteroi
 /src/verify.rs   @masteroi
 /src/check.rs    @masteroi
+/src/review.rs   @masteroi
 /src/router.rs   @masteroi
 /src/settings.rs @masteroi
 /src/setup.rs    @masteroi

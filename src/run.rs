@@ -90,6 +90,68 @@ impl Place {
     }
 }
 
+/// The worker's CLI, locked into this workspace, and the socket for its checks.
+pub fn agent<'a>(
+    place: &Place,
+    ws: &Workspace,
+    worker: &Worker,
+    run_dir: &Path,
+    told_to_stop: &'a (dyn Fn() -> bool + Sync),
+) -> Result<(OpenCode<'a>, PathBuf), String> {
+    let program = match &worker.program {
+        Some(p) => p
+            .canonicalize()
+            .map_err(|e| format!("{}: {e}", p.display()))?,
+        None => runner::find_program("opencode")?,
+    };
+    let time_limit = Duration::from_secs(worker.time_limit_s);
+    // In the agent's private folder, the one place both sides can reach in every lock.
+    let socket = ws.private.join("s");
+    let mut env = runner::private_env(&ws.private)?;
+    if worker.local {
+        // In the CLI's private folder, so its login never lies between the project's files.
+        let config = ws.private.join("config/opencode");
+        let providers = LocalProvider::read(&place.home, &worker.model)?.config();
+        let text = json!({ "providers": providers }).to_string();
+        fs::create_dir_all(&config)
+            .and_then(|()| fs::write(config.join("opencode.json"), text))
+            .map_err(|e| format!("cannot set up the local model: {e}"))?;
+    } else {
+        // Twice the time, because there may be a second turn.
+        login::lend(&program, &worker.model, &env, &ws.private, time_limit * 2)?;
+    }
+    let search = place.home.join(".local/share/opencode/bin/rg");
+    if search.exists() {
+        // Otherwise OpenCode would download it again for every attempt.
+        env.push(("OPENCODE_RIPGREP_PATH", search));
+    }
+    env.push(check::socket_env(&socket));
+    // The agent's one command is this same program under another name.
+    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    fs::copy(me, ws.bin.join(check::NAME)).map_err(|e| e.to_string())?;
+    let mut path = ws.bin.clone().into_os_string();
+    path.push(":/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin");
+    env.push(("PATH", path.into()));
+    let agent = OpenCode {
+        program: program.clone(),
+        model: worker.model.clone(),
+        lock: Lock {
+            kind: lock::Kind::Agent,
+            home: place.home.clone(),
+            work: ws.files.clone(),
+            tmp: ws.private.clone(),
+            bin: ws.bin.clone(),
+            program,
+        },
+        time_limit,
+        silence: Duration::from_secs(worker.silence_s),
+        env,
+        log_dir: run_dir.into(),
+        told_to_stop,
+    };
+    Ok((agent, socket))
+}
+
 /// Why an attempt ended without a proven result.
 pub enum Halt {
     /// One plain reason or question for the user.
@@ -126,33 +188,15 @@ pub fn execute(
         &project.main_ref,
         &project.base_sha,
     )?;
-    if worker.local {
-        // In the CLI's private folder, so its login never lies between the project's files.
-        let config = ws.private.join("config/opencode");
-        let providers = LocalProvider::read(&place.home, &worker.model)?.config();
-        let text = json!({ "providers": providers }).to_string();
-        fs::create_dir_all(&config)
-            .and_then(|()| fs::write(config.join("opencode.json"), text))
-            .map_err(|e| format!("cannot set up the local model: {e}"))?;
-    }
     let mut progress = Progress::default();
     let outcome = attempt(
         &Job {
             ws: &ws,
-            home: &place.home,
+            place,
+            worker,
             config: &project.config,
             contract,
             run_dir: &run_dir,
-            program: match &worker.program {
-                Some(p) => p
-                    .canonicalize()
-                    .map_err(|e| format!("{}: {e}", p.display()))?,
-                None => runner::find_program("opencode")?,
-            },
-            model: &worker.model,
-            local: worker.local,
-            time_limit: Duration::from_secs(worker.time_limit_s),
-            silence: Duration::from_secs(worker.silence_s),
             step,
             told_to_stop,
         },
@@ -236,15 +280,11 @@ pub fn open_enabled(dir: &Path, conyard_home: &Path) -> Result<Project, String> 
 
 struct Job<'a> {
     ws: &'a Workspace,
-    home: &'a Path,
+    place: &'a Place,
+    worker: &'a Worker,
     config: &'a Config,
     contract: &'a Contract,
     run_dir: &'a Path,
-    program: PathBuf,
-    model: &'a str,
-    local: bool,
-    time_limit: Duration,
-    silence: Duration,
     step: &'a dyn Fn(State) -> Result<(), String>,
     told_to_stop: &'a (dyn Fn() -> bool + Sync),
 }
@@ -267,61 +307,25 @@ fn attempt(job: &Job, progress: &mut Progress) -> Result<Result<Accepted, Halt>,
         baseline.tests.len()
     );
 
-    // In the agent's private folder, the one place both sides can reach in every lock.
-    let socket = job.ws.private.join("s");
-    let mut env = runner::private_env(&job.ws.private)?;
-    if !job.local {
-        // Twice the time, because a rejected result gets a second turn.
-        login::lend(
-            &job.program,
-            job.model,
-            &env,
-            &job.ws.private,
-            job.time_limit * 2,
-        )?;
-    }
-    let search = job.home.join(".local/share/opencode/bin/rg");
-    if search.exists() {
-        // Otherwise OpenCode would download it again for every attempt.
-        env.push(("OPENCODE_RIPGREP_PATH", search));
-    }
-    env.push(check::socket_env(&socket));
-    // The agent's one command is this same program under another name.
-    let me = std::env::current_exe().map_err(|e| e.to_string())?;
-    fs::copy(me, job.ws.bin.join(check::NAME)).map_err(|e| e.to_string())?;
-    let mut path = job.ws.bin.clone().into_os_string();
-    path.push(":/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin");
-    env.push(("PATH", path.into()));
-    let agent = OpenCode {
-        program: job.program.clone(),
-        model: job.model.to_string(),
-        lock: Lock {
-            kind: lock::Kind::Agent,
-            home: job.home.into(),
-            work: job.ws.files.clone(),
-            tmp: job.ws.private.clone(),
-            bin: job.ws.bin.clone(),
-            program: job.program.clone(),
-        },
-        time_limit: job.time_limit,
-        silence: job.silence,
-        env,
-        log_dir: job.run_dir.into(),
-        told_to_stop: job.told_to_stop,
-    };
+    let (agent, socket) = agent(job.place, job.ws, job.worker, job.run_dir, job.told_to_stop)?;
     let verifier = Verifier {
         ws: job.ws,
         config: job.config,
         contract: job.contract,
-        home: job.home,
+        home: &job.place.home,
         baseline: &baseline,
         run_dir: job.run_dir,
     };
-    let config = runner::opencode_config(job.model);
+    let config = runner::opencode_config(&job.worker.model);
     // Checks run on a copy, so what they write never lands in the result.
     let answer = || {
         let copy = job.ws.snapshot("asked")?;
-        check::run(job.config, job.home, &copy, &job.ws.root.join("asked-tmp"))
+        check::run(
+            job.config,
+            &job.place.home,
+            &copy,
+            &job.ws.root.join("asked-tmp"),
+        )
     };
 
     let mut prompt = first_prompt(job)?;
@@ -331,7 +335,7 @@ fn attempt(job: &Job, progress: &mut Progress) -> Result<Result<Accepted, Halt>,
             (job.step)(State::Running)?;
         }
         job.ws.install_agent_config(&config)?;
-        println!("{} is working (turn {}).", job.model, turn + 1);
+        println!("{} is working (turn {}).", job.worker.model, turn + 1);
         let stop = check::serve(&socket, answer, || {
             if turn == 0 {
                 agent.start(&prompt, progress)
@@ -377,7 +381,7 @@ fn attempt(job: &Job, progress: &mut Progress) -> Result<Result<Accepted, Halt>,
 fn baseline(job: &Job) -> Result<Report, String> {
     let files = job.ws.fresh(None)?;
     let tmp = job.ws.root.join("check-tmp");
-    let report = check::run(job.config, job.home, &files, &tmp)?;
+    let report = check::run(job.config, &job.place.home, &files, &tmp)?;
     let _ = fs::write(job.run_dir.join("check-baseline.log"), &report.output);
     Ok(report)
 }
@@ -443,7 +447,7 @@ fn locks_hold(home: &Path, conyard_home: &Path, id: &str) -> Result<(), String> 
     })
 }
 
-fn new_id() -> String {
+pub fn new_id() -> String {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();

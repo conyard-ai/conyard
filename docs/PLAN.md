@@ -194,6 +194,13 @@ What this cannot catch: code that passes and is still wrong. That is why the use
 - **At most 5 pull requests wait for review.** Then new tasks for that project hold. The queue module reserves the slot in the same transaction that starts publishing, so two tasks cannot both take the last one. Teams running agents report review, not coding, as the bottleneck.
 - Issues count only when the user's own account opened them and added the `conyard` label. The task is a ```toml block in the issue, the same contract as in a file. Only this block is used; the rest of the text never reaches an agent. Until the label is read automatically, `conyard add --issue N` is the user's approval.
 
+### Reviews by a model
+
+- A maintainer puts the label `ai-review` on a pull request. `conyard review --watch`, on any maintainer's computer and with their own approved model, notices it, reads the change in the agent lock and posts a comment. No machine is shared, and GitHub starts nothing on anyone's computer.
+- The model can only read and search. It gets no checks, runs no code and never sees a GitHub login.
+- A finding counts only with a real line of a changed file and an example of what goes wrong. The rest is dropped and counted.
+- **It never approves.** The text of a pull request can talk a model into anything, so its opinion must not open the gate. Approval by a model needs measured results first, and never covers the protected files.
+
 ## 10. Restart and sleep
 
 Ctrl-C stops the agent and puts the task back in the queue. On start: mark unfinished attempts `interrupted` when their Conyard is gone, kill any surviving process group even if its leader is gone (checking start times, since ids are reused), save the diff of any leftover work folder next to its log, then delete the folder and requeue. Publishing is repeatable: look for the branch and pull request first, then continue from there. An interruption does not count as a failure, but three on one task means `needs_you`. While work runs, keep the Mac awake with `caffeinate`. Back up the database before every migration.
