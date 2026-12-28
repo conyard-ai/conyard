@@ -36,8 +36,14 @@ impl Kind {
     /// Logins this lock must hide, relative to the home folder.
     fn hidden_logins(self) -> &'static [&'static str] {
         match self {
-            // The agent needs its own CLI's login, so those are not listed.
-            Kind::Agent => &[".config/gh/hosts.yml", ".cargo/credentials.toml"],
+            // The agent needs its own CLI's login, so OpenCode's is not listed.
+            Kind::Agent => &[
+                ".config/gh/hosts.yml",
+                ".cargo/credentials.toml",
+                ".claude.json",
+                ".claude/settings.json",
+                "Library/Keychains/login.keychain-db",
+            ],
             Kind::Check => &[
                 ".config/gh/hosts.yml",
                 ".cargo/credentials.toml",
@@ -56,6 +62,7 @@ impl Kind {
                 "/usr/bin/open -h",
                 "/bin/launchctl help",
                 "/usr/bin/ssh -V",
+                "/usr/bin/security help",
             ],
             Kind::Check => &[
                 "/usr/bin/osascript -e 1",
@@ -66,6 +73,46 @@ impl Kind {
         }
     }
 }
+
+/// One lock around one set of folders. All paths must be real, without links.
+#[derive(Debug, Clone)]
+pub struct Lock {
+    pub kind: Kind,
+    pub home: PathBuf,
+    /// The files the program may change.
+    pub work: PathBuf,
+    /// Its private temporary folder.
+    pub tmp: PathBuf,
+    /// Extra programs it may read but not change.
+    pub bin: PathBuf,
+    /// The agent's own program, when it lives somewhere unusual.
+    pub program: PathBuf,
+}
+
+impl Lock {
+    /// The arguments for `sandbox-exec` that run `command` inside this lock.
+    pub fn wrap(&self, command: &[&str]) -> Vec<String> {
+        self.wrap_with(self.kind.profile(), command)
+    }
+
+    fn wrap_with(&self, profile: &str, command: &[&str]) -> Vec<String> {
+        let mut args = Vec::new();
+        for (name, path) in [
+            ("HOME", &self.home),
+            ("WORK", &self.work),
+            ("TMP", &self.tmp),
+            ("BIN", &self.bin),
+            ("PROGRAM", &self.program),
+        ] {
+            args.extend(["-D".to_string(), format!("{name}={}", path.display())]);
+        }
+        args.extend(["-p".to_string(), profile.to_string()]);
+        args.extend(command.iter().map(|a| a.to_string()));
+        args
+    }
+}
+
+pub const SANDBOX: &str = "/usr/bin/sandbox-exec";
 
 /// Tries every forbidden thing inside the lock. Returns what went wrong.
 ///
@@ -91,18 +138,19 @@ fn probe(kind: Kind, profile: &str, home: &Path, scratch: &Path) -> Result<(), V
     let listener = TcpListener::bind("127.0.0.1:0").map_err(one)?;
     let port = listener.local_addr().map_err(one)?.port();
 
-    let define = |name: &str, path: &Path| format!("{name}={}", path.display());
-    let (d_home, d_work, d_tmp) = (
-        define("HOME", home),
-        define("WORK", &work),
-        define("TMP", &tmp),
-    );
+    let lock = Lock {
+        kind,
+        home: home.clone(),
+        work: work.clone(),
+        tmp: tmp.clone(),
+        bin: tmp,
+        program: "/usr/bin/true".into(),
+    };
     let sh = |script: &str, locked: bool| -> Option<i32> {
         let result = if locked {
-            let args = [
-                "-D", &d_home, "-D", &d_work, "-D", &d_tmp, "-p", profile, "/bin/sh", "-c", script,
-            ];
-            process::run("/usr/bin/sandbox-exec", &args, &work, LIMIT)
+            let args = lock.wrap_with(profile, &["/bin/sh", "-c", script]);
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            process::run(SANDBOX, &args, &work, LIMIT)
         } else {
             process::run("/bin/sh", &["-c", script], &work, LIMIT)
         };
@@ -119,6 +167,20 @@ fn probe(kind: Kind, profile: &str, home: &Path, scratch: &Path) -> Result<(), V
     sh(&format!("echo x > {}", quote(&outside)), true);
     if outside.exists() {
         wrong.push("it can write outside its folder".into());
+    }
+
+    if kind == Kind::Agent {
+        let tools = home.join(".local/share/opencode/bin");
+        let planted = tools.join(format!("conyard-probe-{}", std::process::id()));
+        if tools.is_dir() {
+            sh(&format!("echo x > {}", quote(&planted)), true);
+        }
+        if fs::remove_file(&planted).is_ok() {
+            wrong.push("it can change OpenCode's own programs".into());
+        }
+        if sh("echo x > opencode.json", true) == Some(0) {
+            wrong.push("it can change its own permissions".into());
+        }
     }
 
     let mut hidden: Vec<PathBuf> = kind.hidden_logins().iter().map(|p| home.join(p)).collect();
@@ -166,7 +228,12 @@ mod tests {
     fn fake_home() -> tempfile::TempDir {
         let home = tempfile::tempdir().unwrap();
         let logins = Kind::Check.hidden_logins().iter().copied();
-        for file in logins.chain([".ssh/id_test"]) {
+        let more = [
+            ".ssh/id_test",
+            ".claude/settings.json",
+            ".local/share/opencode/bin/tool",
+        ];
+        for file in logins.chain(more) {
             let path = home.path().join(file);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, "secret").unwrap();

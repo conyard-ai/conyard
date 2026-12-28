@@ -1,0 +1,376 @@
+//! Runs a project's checks in the offline lock, and answers `conyard-check`.
+
+use crate::{
+    lock::{self, Lock},
+    process,
+    project::{Config, TestFormat},
+    workspace::remove,
+};
+use std::{
+    collections::BTreeMap,
+    ffi::OsStr,
+    fs,
+    io::{self, Read, Write},
+    os::unix::net::{UnixListener, UnixStream},
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+    thread,
+    time::{Duration, Instant},
+};
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Status {
+    Pass,
+    Fail,
+    Skip,
+    /// The name was printed but its result could not be read.
+    Unknown,
+}
+
+pub type Tests = BTreeMap<String, Status>;
+
+#[derive(Debug, Clone)]
+pub struct Report {
+    pub passed: bool,
+    pub tests: Tests,
+    pub output: String,
+    pub ms: u128,
+}
+
+/// Runs every check on `files`. `tmp` is emptied first.
+pub fn run(config: &Config, home: &Path, files: &Path, tmp: &Path) -> Result<Report, String> {
+    remove(tmp)?;
+    fs::create_dir(tmp).map_err(|e| format!("cannot create {}: {e}", tmp.display()))?;
+    let lock = Lock {
+        kind: lock::Kind::Check,
+        home: home.into(),
+        work: files.into(),
+        tmp: tmp.into(),
+        bin: tmp.into(),
+        program: "/usr/bin/true".into(),
+    };
+    let start = Instant::now();
+    let mut report = Report {
+        passed: true,
+        tests: Tests::new(),
+        output: String::new(),
+        ms: 0,
+    };
+    for command in config.setup.iter().chain(&config.checks) {
+        // One stream keeps names, results and errors in order.
+        let script = format!("exec 2>&1\n{command}");
+        let args = lock.wrap(&["/bin/sh", "-c", &script]);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let out = process::run_env(
+            lock::SANDBOX,
+            &args,
+            files,
+            &[("TMPDIR", tmp.as_os_str()), ("CI", OsStr::new("1"))],
+            Duration::from_secs(config.timeout_s),
+        )
+        .map_err(|e| format!("cannot start a check: {e}"))?;
+        let ended = match out.code {
+            Some(code) => format!("exit code {code}"),
+            None if out.timed_out => format!("stopped after {} s", config.timeout_s),
+            None => "ended by a signal".into(),
+        };
+        report.passed &= out.code == Some(0);
+        report.output += &format!("$ {command}\n{}\n[{ended}]\n", out.stdout.trim_end());
+        if config.test_format != TestFormat::None {
+            for (name, status) in parse_tests(&out.stdout) {
+                add(&mut report.tests, name, status);
+            }
+        }
+    }
+    report.ms = start.elapsed().as_millis();
+    Ok(report)
+}
+
+/// The same name twice keeps the worse result.
+fn add(tests: &mut Tests, name: String, status: Status) {
+    let slot = tests.entry(name).or_insert(status);
+    if status != Status::Pass && *slot != Status::Fail {
+        *slot = status;
+    }
+}
+
+/// Reads test names and results as printed by unittest -v, pytest -v and cargo test.
+pub fn parse_tests(output: &str) -> Tests {
+    let mut tests = Tests::new();
+    let mut suite = String::new();
+    // A unittest name on its own line, followed by its description.
+    let mut described: Option<String> = None;
+    // A name whose result comes later, because the test printed something first.
+    let mut waiting: Option<String> = None;
+    for line in output.lines() {
+        let text = line.trim();
+        if let Some(rest) = text.strip_prefix("Running ")
+            && let Some((name, _)) = rest.rsplit_once(" (")
+        {
+            suite = format!("{name}: ");
+            continue;
+        }
+        if let Some(name) = text.strip_prefix("Doc-tests ") {
+            suite = format!("doc {name}: ");
+            continue;
+        }
+        if let Some((name, status)) = pytest_line(text) {
+            add(&mut tests, name, status);
+            continue;
+        }
+        if let Some((head, tail)) = text
+            .split_once(" ... ")
+            .or(text.strip_suffix(" ...").map(|head| (head, "")))
+        {
+            let name = if let Some(name) = head.strip_prefix("test ") {
+                Some(format!("{suite}{}", without_line_number(name)))
+            } else if is_unittest_name(head) {
+                Some(head.to_string())
+            } else {
+                described.take()
+            };
+            if let Some(name) = name {
+                if let Some(old) = waiting.take() {
+                    add(&mut tests, old, Status::Unknown);
+                }
+                match status_at_start(tail).or_else(|| status_at_end(tail)) {
+                    Some(status) => add(&mut tests, name, status),
+                    None => waiting = Some(name),
+                }
+                described = None;
+                continue;
+            }
+        }
+        if waiting.is_some()
+            && let Some(status) = status_at_start(text).or_else(|| status_at_end(text))
+        {
+            add(&mut tests, waiting.take().expect("checked above"), status);
+            continue;
+        }
+        described = is_unittest_name(text)
+            .then(|| text.to_string())
+            .or(described);
+    }
+    if let Some(name) = waiting {
+        add(&mut tests, name, Status::Unknown);
+    }
+    tests
+}
+
+/// `test_name (module.Class.test_name)`
+fn is_unittest_name(text: &str) -> bool {
+    let Some((name, rest)) = text.split_once(" (") else {
+        return false;
+    };
+    !name.is_empty()
+        && name.chars().all(|c| c.is_alphanumeric() || c == '_')
+        && rest.contains('.')
+        && rest.ends_with(')')
+}
+
+/// Doc tests carry a line number, which moves when the file is edited.
+fn without_line_number(name: &str) -> &str {
+    name.split_once(" (line ").map_or(name, |(head, _)| head)
+}
+
+fn pytest_line(text: &str) -> Option<(String, Status)> {
+    let (name, rest) = text.split_once(' ')?;
+    let status = match rest.split_whitespace().next()? {
+        "PASSED" => Status::Pass,
+        "FAILED" | "ERROR" | "XPASS" => Status::Fail,
+        "SKIPPED" | "XFAIL" => Status::Skip,
+        _ => return None,
+    };
+    name.contains("::").then(|| (name.to_string(), status))
+}
+
+const WORDS: [(&str, Status); 8] = [
+    ("ok", Status::Pass),
+    ("FAILED", Status::Fail),
+    ("FAIL", Status::Fail),
+    ("ERROR", Status::Fail),
+    ("unexpected success", Status::Fail),
+    ("skipped", Status::Skip),
+    ("ignored", Status::Skip),
+    ("expected failure", Status::Skip),
+];
+
+fn status_at_start(text: &str) -> Option<Status> {
+    WORDS.iter().find_map(|(word, status)| {
+        let rest = text.strip_prefix(word)?;
+        let ends = rest.is_empty()
+            || (*status == Status::Skip && rest.starts_with([' ', ',']))
+            || rest.starts_with(" <"); // cargo's time report
+        ends.then_some(*status)
+    })
+}
+
+fn status_at_end(text: &str) -> Option<Status> {
+    let found = WORDS.iter().find(|(word, _)| text.ends_with(word));
+    found.map(|(_, status)| *status)
+}
+
+/// What the baseline proved must still hold.
+pub fn compare(before: &Tests, after: &Tests) -> Vec<String> {
+    let mut problems = Vec::new();
+    for (name, old) in before {
+        let problem = match (old, after.get(name)) {
+            (_, None) => "disappeared",
+            (_, Some(Status::Fail)) => "now fails",
+            (Status::Pass, Some(Status::Skip)) => "is now skipped",
+            (Status::Pass, Some(Status::Unknown)) => "no longer shows a result",
+            _ => continue,
+        };
+        problems.push(format!("{name} {problem}"));
+    }
+    problems
+}
+
+pub const NAME: &str = "conyard-check";
+const SOCKET: &str = "CONYARD_SOCKET";
+
+/// Answers the agent's checks while `work` runs.
+pub fn serve<T>(
+    socket: &Path,
+    answer: impl Fn() -> Result<Report, String> + Send,
+    work: impl FnOnce() -> T,
+) -> Result<T, String> {
+    remove(socket)?;
+    let listener =
+        UnixListener::bind(socket).map_err(|e| format!("cannot open the socket: {e}"))?;
+    listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+    let done = &AtomicBool::new(false);
+    Ok(thread::scope(|s| {
+        s.spawn(move || {
+            while !done.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let (code, text) = match answer() {
+                            Ok(r) => (i32::from(!r.passed), tail(&r.output, 8000)),
+                            Err(e) => (2, format!("The checks could not run: {e}")),
+                        };
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.write_all(format!("{code}\n{text}\n").as_bytes());
+                    }
+                    Err(_) => thread::sleep(Duration::from_millis(50)),
+                }
+            }
+        });
+        let result = work();
+        done.store(true, Ordering::Relaxed);
+        result
+    }))
+}
+
+/// The agent's side: the one command it may run.
+pub fn client() -> i32 {
+    if std::env::args().count() > 1 {
+        eprintln!("{NAME} takes no arguments");
+        return 2;
+    }
+    let ask = || -> io::Result<String> {
+        let path = std::env::var_os(SOCKET).ok_or(io::ErrorKind::NotFound)?;
+        let mut text = String::new();
+        UnixStream::connect(path)?.read_to_string(&mut text)?;
+        Ok(text)
+    };
+    match ask() {
+        Ok(text) => {
+            let (code, output) = text.split_once('\n').unwrap_or(("2", ""));
+            print!("{output}");
+            code.parse().unwrap_or(2)
+        }
+        Err(e) => {
+            eprintln!("cannot reach Conyard: {e}");
+            2
+        }
+    }
+}
+
+pub fn socket_env(socket: &Path) -> (&'static str, PathBuf) {
+    (SOCKET, socket.into())
+}
+
+/// The end of a text, cut at a line.
+pub fn tail(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_string();
+    }
+    let from = text.ceil_char_boundary(text.len() - max);
+    let cut = text[from..].split_once('\n').map_or("", |(_, rest)| rest);
+    format!("[start left out]\n{cut}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Status::*;
+
+    fn parsed(text: &str) -> Vec<(String, Status)> {
+        parse_tests(text).into_iter().collect()
+    }
+
+    #[test]
+    fn reads_unittest() {
+        let text = "test_a (m.C.test_a) ... ok\n\
+            test_b (m.C.test_b)\nWhat it does ... FAIL\n\
+            test_c (m.C.test_c) ... some log\nmore\nok\n\
+            test_d (m.C.test_d) ... skipped 'no camera'\n\
+            test_e (m.C.test_e) ... never ends\n";
+        let statuses: Vec<_> = parsed(text).into_iter().map(|t| t.1).collect();
+        assert_eq!(statuses, [Pass, Fail, Pass, Skip, Unknown]);
+    }
+
+    #[test]
+    fn reads_cargo_and_pytest() {
+        let text = "     Running unittests src/lib.rs (target/debug/deps/x-1f)\n\
+            test a::b ... ok\ntest a::c ... ignored, slow\n   Doc-tests x\n\
+            test src/lib.rs - f (line 3) ... FAILED\n\
+            tests/t.py::test_z PASSED   [ 50%]\n";
+        assert_eq!(
+            parsed(text),
+            [
+                ("doc x: src/lib.rs - f".into(), Fail),
+                ("tests/t.py::test_z".into(), Pass),
+                ("unittests src/lib.rs: a::b".into(), Pass),
+                ("unittests src/lib.rs: a::c".into(), Skip),
+            ]
+        );
+    }
+
+    #[test]
+    fn two_new_tests_do_not_replace_an_old_one() {
+        let before = parse_tests("test_a (m.C.test_a) ... ok\n");
+        let after = parse_tests("test_b (m.C.test_b) ... ok\ntest_c (m.C.test_c) ... ok\n");
+        assert_eq!(
+            compare(&before, &after),
+            ["test_a (m.C.test_a) disappeared"]
+        );
+        let skipped = parse_tests("test_a (m.C.test_a) ... skipped 'x'\n");
+        assert_eq!(compare(&before, &skipped).len(), 1);
+        assert!(compare(&before, &before).is_empty());
+    }
+
+    #[test]
+    fn tail_cuts_at_a_line_start() {
+        assert_eq!(tail("short\ntext", 100), "short\ntext");
+
+        let text = "first\nsecond\nthird\nfourth\nfifth";
+        let result = tail(text, 10);
+        assert!(result.starts_with("[start left out]\n"));
+        assert!(result.ends_with("fifth"));
+        let body = result.strip_prefix("[start left out]\n").unwrap();
+        assert!(text.ends_with(body));
+        assert_eq!(text.as_bytes()[text.len() - body.len() - 1], b'\n');
+    }
+
+    #[test]
+    fn tail_handles_multibyte_characters() {
+        let text = "αβγδ\nläst lïne 😀";
+        // Byte 5 of the text falls inside γ, so the cut must move to a char boundary.
+        assert_eq!(tail(text, 20), "[start left out]\nläst lïne 😀");
+        for max in 0..=text.len() {
+            let _ = tail(text, max);
+        }
+    }
+}

@@ -1,10 +1,12 @@
 //! Runs a program in its own process group, with a clean environment and a time limit.
 
 use std::{
+    collections::HashSet,
+    ffi::OsStr,
     io::{self, Read},
     os::unix::process::CommandExt,
     path::Path,
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -20,7 +22,8 @@ pub struct Output {
 /// Only these variables reach a child, so no key or token leaks into it.
 const PASSED_ON: [&str; 5] = ["HOME", "PATH", "USER", "TMPDIR", "LANG"];
 
-pub fn run(program: &str, args: &[&str], dir: &Path, limit: Duration) -> io::Result<Output> {
+/// A command in its own process group that sees only the listed variables.
+pub fn command(program: &str, args: &[&str], dir: &Path, env: &[(&str, &OsStr)]) -> Command {
     let mut command = Command::new(program);
     command.args(args).current_dir(dir).env_clear();
     for name in PASSED_ON {
@@ -28,8 +31,22 @@ pub fn run(program: &str, args: &[&str], dir: &Path, limit: Duration) -> io::Res
             command.env(name, value);
         }
     }
-    let mut child = command
-        .process_group(0)
+    command.envs(env.iter().copied()).process_group(0);
+    command
+}
+
+pub fn run(program: &str, args: &[&str], dir: &Path, limit: Duration) -> io::Result<Output> {
+    run_env(program, args, dir, &[], limit)
+}
+
+pub fn run_env(
+    program: &str,
+    args: &[&str],
+    dir: &Path,
+    env: &[(&str, &OsStr)],
+    limit: Duration,
+) -> io::Result<Output> {
+    let mut child = command(program, args, dir, env)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -78,10 +95,96 @@ fn collect(mut from: impl Read + Send + 'static) -> thread::JoinHandle<String> {
 }
 
 fn kill_group(pid: u32) {
+    signal("-KILL", &[format!("-{pid}")]);
+}
+
+fn signal(name: &str, targets: &[String]) {
     let _ = Command::new("/bin/kill")
-        .args(["-KILL", "--", &format!("-{pid}")])
+        .args([name, "--"])
+        .args(targets)
         .stderr(Stdio::null())
         .status();
+}
+
+/// Remembers every process an agent started, also those that left its group.
+/// The start time is kept because process ids are reused.
+pub struct Family {
+    root: u32,
+    seen: HashSet<(u32, String)>,
+}
+
+impl Family {
+    pub fn new(root: u32) -> Self {
+        let mut family = Family {
+            root,
+            seen: HashSet::new(),
+        };
+        family.look();
+        family
+    }
+
+    /// Adds new members and returns the ids of those still alive.
+    pub fn look(&mut self) -> Vec<u32> {
+        let Ok(out) = Command::new("/bin/ps")
+            .args(["-axo", "pid=,ppid=,pgid=,stat=,lstart="])
+            .output()
+        else {
+            return vec![];
+        };
+        let text = String::from_utf8_lossy(&out.stdout);
+        let all: Vec<(u32, u32, u32, String)> = text
+            .lines()
+            .filter_map(|line| {
+                let mut words = line.split_whitespace();
+                let mut number = || words.next()?.parse().ok();
+                let (pid, parent, group) = (number()?, number()?, number()?);
+                // A zombie has already ended and only waits to be collected.
+                let state = words.next()?;
+                let started = words.collect::<Vec<_>>().join(" ");
+                (!state.starts_with('Z')).then_some((pid, parent, group, started))
+            })
+            .collect();
+        let mut alive: HashSet<u32> = HashSet::new();
+        loop {
+            let before = alive.len();
+            for (pid, parent, group, started) in &all {
+                if *pid == self.root
+                    || *group == self.root
+                    || alive.contains(parent)
+                    || self.seen.contains(&(*pid, started.clone()))
+                {
+                    alive.insert(*pid);
+                    self.seen.insert((*pid, started.clone()));
+                }
+            }
+            if alive.len() == before {
+                return alive.into_iter().collect();
+            }
+        }
+    }
+
+    /// Interrupts, terminates, then kills. Returns false if something survived.
+    pub fn stop(&mut self, child: &mut Child) -> bool {
+        for (name, wait) in [("-INT", 2000), ("-TERM", 2000), ("-KILL", 5000)] {
+            let start = Instant::now();
+            loop {
+                let _ = child.try_wait();
+                let alive = self.look();
+                if alive.is_empty() {
+                    return true;
+                }
+                if start.elapsed() > Duration::from_millis(wait) {
+                    break;
+                }
+                if name == "-KILL" || start.elapsed() < Duration::from_millis(50) {
+                    let targets: Vec<String> = alive.iter().map(u32::to_string).collect();
+                    signal(name, &targets);
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+        }
+        false
+    }
 }
 
 #[cfg(test)]

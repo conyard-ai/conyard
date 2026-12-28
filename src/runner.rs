@@ -1,1 +1,346 @@
-//! Starts, resumes and stops agents (PLAN section 7). Built in M1.
+//! Starts, resumes and stops agents (PLAN section 7). What an agent says is only logged:
+//! nothing here decides whether its work is good.
+
+use crate::{
+    lock::{Lock, SANDBOX},
+    process::{self, Family},
+};
+use serde_json::{Value, json};
+use std::{
+    ffi::OsStr,
+    fs::{File, OpenOptions},
+    io::{BufRead, BufReader, Write},
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::mpsc::{self, RecvTimeoutError},
+    thread,
+    time::{Duration, Instant},
+};
+
+/// Uncached input plus output. A run this large has gone wrong.
+const TOKEN_LIMIT: u64 = 1_500_000;
+const SAME_STEP: usize = 3;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Stop {
+    Finished,
+    Time,
+    Silence,
+    Loop(String),
+    Tokens,
+    Crash(String),
+}
+
+impl Stop {
+    pub fn reason(&self) -> String {
+        match self {
+            Stop::Finished => "finished".into(),
+            Stop::Time => "the agent reached its time limit".into(),
+            Stop::Silence => "the agent stopped answering".into(),
+            Stop::Loop(step) => {
+                format!("the agent repeated the same step {SAME_STEP} times: {step}")
+            }
+            Stop::Tokens => "the agent used too many tokens".into(),
+            Stop::Crash(why) => format!("the agent failed: {why}"),
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Progress {
+    pub session: Option<String>,
+    pub tokens_in: u64,
+    pub tokens_out: u64,
+    pub steps: u32,
+    pub unknown_events: u32,
+    pub answer: String,
+    error: Option<String>,
+    recent: Vec<String>,
+}
+
+impl Progress {
+    /// Reads one line of `opencode run --format json`. Unknown lines are counted, not fatal.
+    fn read(&mut self, line: &str) -> Option<Stop> {
+        let Ok(event) = serde_json::from_str::<Value>(line) else {
+            self.unknown_events += 1;
+            return None;
+        };
+        if self.session.is_none() {
+            self.session = event["sessionID"].as_str().map(String::from);
+        }
+        let part = &event["part"];
+        match event["type"].as_str() {
+            Some("text") => self.answer = part["text"].as_str().unwrap_or("").to_string(),
+            Some("tool_use") => {
+                self.steps += 1;
+                let input = part["state"]["input"].to_string();
+                let step = format!("{} {input}", part["tool"].as_str().unwrap_or("?"));
+                if self.recent.last() != Some(&step) {
+                    self.recent.clear();
+                }
+                self.recent.push(step.clone());
+                if self.recent.len() >= SAME_STEP {
+                    return Some(Stop::Loop(step.chars().take(200).collect()));
+                }
+            }
+            Some("step_finish") => {
+                let tokens = &part["tokens"];
+                let count = |v: &Value| v.as_u64().unwrap_or(0);
+                self.tokens_in += count(&tokens["input"]);
+                self.tokens_out += count(&tokens["output"]) + count(&tokens["reasoning"]);
+                if self.tokens_in + self.tokens_out > TOKEN_LIMIT {
+                    return Some(Stop::Tokens);
+                }
+            }
+            Some("error") => self.error = Some(event["error"].to_string()),
+            Some("step_start" | "reasoning") => {}
+            _ => self.unknown_events += 1,
+        }
+        None
+    }
+}
+
+/// OpenCode inside the agent lock.
+pub struct OpenCode {
+    pub program: PathBuf,
+    pub model: String,
+    pub lock: Lock,
+    pub time_limit: Duration,
+    pub silence: Duration,
+    pub env: Vec<(&'static str, PathBuf)>,
+    pub log_dir: PathBuf,
+}
+
+/// Everything is denied except reading, editing and one fixed command.
+/// Later rules win.
+pub fn opencode_config(model: &str) -> String {
+    let rule = |action: &str, resource: &str, effect: &str| json!({"action": action, "resource": resource, "effect": effect});
+    let mut rules = vec![rule("*", "*", "deny")];
+    rules.extend(["read", "glob", "grep", "edit"].map(|a| rule(a, "*", "allow")));
+    rules.push(rule("edit", "opencode.json", "deny"));
+    rules.push(rule("shell", "*", "deny"));
+    rules.push(rule("shell", crate::check::NAME, "allow"));
+    rules.push(rule("external_directory", "*", "deny"));
+    json!({"model": model, "small_model": model, "permissions": rules}).to_string()
+}
+
+impl OpenCode {
+    pub fn start(&self, prompt: &str, progress: &mut Progress) -> Result<Stop, String> {
+        self.run(&["--title", "conyard task"], prompt, progress)
+    }
+
+    pub fn resume(&self, prompt: &str, progress: &mut Progress) -> Result<Stop, String> {
+        let session = progress
+            .session
+            .clone()
+            .ok_or("there is no session to resume")?;
+        self.run(&["--session", &session], prompt, progress)
+    }
+
+    fn run(&self, more: &[&str], prompt: &str, progress: &mut Progress) -> Result<Stop, String> {
+        progress.recent.clear();
+        progress.error = None;
+        let program = self.program.display().to_string();
+        let mut command = vec![program.as_str(), "run", "--standalone", "--format", "json"];
+        command.extend(["-m", &self.model]);
+        command.extend(more);
+        command.push(prompt);
+        let args = self.lock.wrap(&command);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let env: Vec<(&str, &OsStr)> = self.env.iter().map(|(k, v)| (*k, v.as_os_str())).collect();
+        let mut log = self.log("events.jsonl")?;
+        let mut child = process::command(SANDBOX, &args, &self.lock.work, &env)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(self.log("stderr.txt")?)
+            .spawn()
+            .map_err(|e| format!("cannot start the agent: {e}"))?;
+        let mut family = Family::new(child.id());
+
+        let (send, lines) = mpsc::channel();
+        let stdout = child.stdout.take().expect("stdout is piped");
+        thread::spawn(move || {
+            for line in BufReader::new(stdout).split(b'\n').map_while(Result::ok) {
+                if send
+                    .send(String::from_utf8_lossy(&line).into_owned())
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+
+        let (start, mut heard, mut looked) = (Instant::now(), Instant::now(), Instant::now());
+        let mut exit = None;
+        let stop = loop {
+            match lines.recv_timeout(Duration::from_millis(100)) {
+                Ok(line) => {
+                    heard = Instant::now();
+                    let _ = writeln!(log, "{line}");
+                    if let Some(stop) = progress.read(&line) {
+                        break stop;
+                    }
+                }
+                Err(RecvTimeoutError::Disconnected) if exit.is_some() => break Stop::Finished,
+                Err(RecvTimeoutError::Disconnected) => thread::sleep(Duration::from_millis(50)),
+                // The program ended, but something it left behind holds its output open.
+                Err(RecvTimeoutError::Timeout) if exit.is_some() => break Stop::Finished,
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+            if looked.elapsed() > Duration::from_secs(1) {
+                family.look();
+                looked = Instant::now();
+            }
+            if exit.is_none() {
+                exit = child.try_wait().map_err(|e| e.to_string())?;
+            }
+            if start.elapsed() > self.time_limit {
+                break Stop::Time;
+            }
+            if heard.elapsed() > self.silence {
+                break Stop::Silence;
+            }
+        };
+        if !family.stop(&mut child) {
+            return Err("a process of the agent could not be stopped".into());
+        }
+        if stop != Stop::Finished {
+            return Ok(stop);
+        }
+        if let Some(error) = progress.error.take() {
+            return Ok(Stop::Crash(error.chars().take(300).collect()));
+        }
+        match exit.and_then(|e| e.code()) {
+            Some(0) => Ok(Stop::Finished),
+            Some(code) => Ok(Stop::Crash(format!("exit code {code}"))),
+            None => Ok(Stop::Crash("ended by a signal".into())),
+        }
+    }
+
+    fn log(&self, name: &str) -> Result<File, String> {
+        let path = self.log_dir.join(name);
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .map_err(|e| format!("cannot open {}: {e}", path.display()))
+    }
+}
+
+/// Finds a program the way a shell would.
+pub fn find_program(name: &str) -> Result<PathBuf, String> {
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|dir| dir.join(name))
+        .find(|p| p.is_file())
+        .and_then(|p| p.canonicalize().ok())
+        .ok_or_else(|| format!("{name} is not installed"))
+}
+
+pub fn private_env(private: &Path) -> Result<Vec<(&'static str, PathBuf)>, String> {
+    let mut env = Vec::new();
+    for (name, dir) in [
+        ("XDG_CONFIG_HOME", "config"),
+        ("XDG_STATE_HOME", "state"),
+        ("XDG_CACHE_HOME", "cache"),
+        ("TMPDIR", "tmp"),
+    ] {
+        let path = private.join(dir);
+        std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
+        env.push((name, path));
+    }
+    Ok(env)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_a_recorded_run() {
+        let mut p = Progress::default();
+        for line in include_str!("../tests/fixtures/opencode-fix.jsonl").lines() {
+            assert_eq!(p.read(line), None);
+        }
+        assert!(p.session.unwrap().starts_with("ses_"));
+        assert!(p.answer.contains("calc.py"));
+        assert!(p.tokens_in > 0 && p.tokens_out > 0 && p.steps > 3);
+        assert_eq!(p.unknown_events, 0);
+    }
+
+    #[test]
+    fn odd_lines_are_tolerated() {
+        let mut p = Progress::default();
+        assert_eq!(p.read("not json"), None);
+        assert_eq!(p.read(r#"{"type":"brand_new"}"#), None);
+        assert_eq!(p.unknown_events, 2);
+    }
+
+    fn tool_use(tool: &str, command: &str) -> String {
+        json!({
+            "type": "tool_use",
+            "part": {"tool": tool, "state": {"input": {"command": command}}}
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn three_identical_steps_stop_as_a_loop() {
+        let mut p = Progress::default();
+        let line = tool_use("bash", "conyard-check");
+        assert_eq!(p.read(&line), None);
+        assert_eq!(p.read(&line), None);
+        assert_eq!(
+            p.read(&line),
+            Some(Stop::Loop("bash {\"command\":\"conyard-check\"}".into()))
+        );
+    }
+
+    #[test]
+    fn a_different_step_resets_the_loop_count() {
+        let mut p = Progress::default();
+        let a = tool_use("bash", "conyard-check");
+        let b = tool_use("bash", "other");
+        assert_eq!(p.read(&a), None);
+        assert_eq!(p.read(&a), None);
+        assert_eq!(p.read(&b), None);
+        assert_eq!(p.read(&a), None);
+        assert_eq!(p.read(&a), None);
+        assert_eq!(
+            p.read(&a),
+            Some(Stop::Loop("bash {\"command\":\"conyard-check\"}".into()))
+        );
+    }
+
+    #[test]
+    fn passing_the_token_limit_stops() {
+        let mut p = Progress::default();
+        let at_limit = json!({
+            "type": "step_finish",
+            "part": {"tokens": {"input": TOKEN_LIMIT, "output": 0, "reasoning": 0}}
+        })
+        .to_string();
+        assert_eq!(p.read(&at_limit), None);
+        let over = json!({
+            "type": "step_finish",
+            "part": {"tokens": {"input": 0, "output": 1, "reasoning": 0}}
+        })
+        .to_string();
+        assert_eq!(p.read(&over), Some(Stop::Tokens));
+    }
+
+    #[test]
+    fn config_allows_no_shell_except_conyard_check() {
+        let config: Value = serde_json::from_str(&opencode_config("hy4-flash")).unwrap();
+        let rules = config["permissions"].as_array().unwrap();
+        assert_eq!(
+            rules[0],
+            json!({"action": "*", "resource": "*", "effect": "deny"})
+        );
+        let allowed: Vec<&Value> = rules
+            .iter()
+            .filter(|r| r["action"] == "shell" && r["effect"] == "allow")
+            .collect();
+        assert_eq!(allowed.len(), 1);
+        assert_eq!(allowed[0]["resource"], json!(crate::check::NAME));
+    }
+}
