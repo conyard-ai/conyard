@@ -1,0 +1,365 @@
+//! Works through the queue, and puts things right after a crash (PLAN section 10).
+
+use crate::{
+    intake::Contract,
+    process::{self, Family},
+    project::Project,
+    queue::{Claim, Ending, New, Owner, Queue, RENEW, State, Task},
+    run::{self, Halt, Place},
+    runner,
+    workspace::{Workspace, git},
+};
+use std::{
+    cell::RefCell,
+    fs,
+    path::Path,
+    process::{Child, Command, Stdio},
+    sync::atomic::{AtomicBool, AtomicU32, Ordering},
+    thread,
+    time::{Duration, Instant},
+};
+
+/// How often the user pressed Ctrl-C.
+static PRESSED: AtomicU32 = AtomicU32::new(0);
+
+fn stopping() -> bool {
+    PRESSED.load(Ordering::Relaxed) > 0
+}
+
+/// `conyard add`
+pub fn add(file: &Path, dir: &Path, worker: Option<&str>, priority: i64) -> Result<(), String> {
+    let place = Place::find()?;
+    let mut queue = Queue::open(&place.conyard_home)?;
+    let (contract, project) = read(&place, file, dir, worker)?;
+    let key = serde_json::to_string(&contract).map_err(|e| e.to_string())?;
+    let (id, new) = queue.add(&New {
+        project: &project.root,
+        source: "file",
+        source_key: &key,
+        contract: &contract,
+        worker,
+        priority,
+    })?;
+    let state = queue.task(id)?.state.name();
+    if new {
+        println!("Task {id} is {state}. Start the queue with: conyard work");
+    } else {
+        println!("This is already task {id}, and it is {state}.");
+    }
+    Ok(())
+}
+
+/// `conyard run`: adds a task and works on it right away. True when it is proven.
+pub fn run(file: &Path, dir: &Path, worker: Option<&str>) -> Result<bool, String> {
+    let place = Place::find()?;
+    let (contract, project) = read(&place, file, dir, worker)?;
+    let mut queue = ready(&place)?;
+    let (id, _) = queue.add(&New {
+        project: &project.root,
+        source: "run",
+        source_key: &format!("{:?}-{}", std::time::SystemTime::now(), std::process::id()),
+        contract: &contract,
+        worker,
+        priority: 0,
+    })?;
+    if !next(&place, &mut queue, Some(id))? {
+        println!("Task {id} waits, because another task is changing the same files.");
+    }
+    Ok(queue.task(id)?.state == State::Review)
+}
+
+/// `conyard work`: takes tasks by priority until none is left, or for ever.
+pub fn work(watch: bool) -> Result<bool, String> {
+    let place = Place::find()?;
+    let mut queue = ready(&place)?;
+    while !stopping() {
+        match next(&place, &mut queue, None) {
+            Ok(true) => println!(),
+            Ok(false) if watch => thread::sleep(Duration::from_secs(2)),
+            Ok(false) => break,
+            Err(why) => println!("{why}\n"),
+        }
+        recover(&place, &mut queue)?;
+    }
+    list_from(&queue)?;
+    Ok(true)
+}
+
+fn read(
+    place: &Place,
+    file: &Path,
+    dir: &Path,
+    worker: Option<&str>,
+) -> Result<(Contract, Project), String> {
+    place.worker(worker)?;
+    let text =
+        fs::read_to_string(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+    let contract = Contract::parse(&text)?;
+    let project = run::open_enabled(dir, &place.conyard_home)?;
+    Ok((contract, project))
+}
+
+/// Everything that must be true before an agent may start.
+fn ready(place: &Place) -> Result<Queue, String> {
+    // The first Ctrl-C stops cleanly and puts the task back. The second one leaves at once;
+    // the next start then cleans up.
+    ctrlc::set_handler(|| {
+        if PRESSED.fetch_add(1, Ordering::Relaxed) > 0 {
+            std::process::exit(130);
+        }
+        eprintln!("\nStopping. Press Ctrl-C again to leave at once.");
+    })
+    .map_err(|e| format!("cannot listen for Ctrl-C: {e}"))?;
+    place.locks_hold()?;
+    let mut queue = Queue::open(&place.conyard_home)?;
+    recover(place, &mut queue)?;
+    Ok(queue)
+}
+
+/// Runs the next task. False when none may run now.
+fn next(place: &Place, queue: &mut Queue, only: Option<i64>) -> Result<bool, String> {
+    let pid = std::process::id();
+    let owner = Owner {
+        pid,
+        started: process::started(pid).ok_or("cannot read when Conyard started")?,
+    };
+    let chosen = RefCell::new(None);
+    let claim = queue.claim(only, &owner, |task| {
+        let project = run::open_enabled(Path::new(&task.project), &place.conyard_home)?;
+        let worker = place.worker(task.worker.as_deref())?;
+        let found = (worker.name.clone(), project.base_sha.clone());
+        *chosen.borrow_mut() = Some((project, worker));
+        Ok(found)
+    })?;
+    let (Some(claim), Some((project, worker))) = (claim, chosen.into_inner()) else {
+        return Ok(false);
+    };
+    let _awake = Awake::start();
+
+    let (lost, done) = (&AtomicBool::new(false), &AtomicBool::new(false));
+    let told = move || stopping() || lost.load(Ordering::Relaxed);
+    let result = thread::scope(|s| {
+        s.spawn(|| keep_alive(place, &claim, lost, done));
+        let result = {
+            let steps = RefCell::new(&mut *queue);
+            let step = |to: State| steps.borrow_mut().step(&claim, to);
+            run::execute(place, &project, &claim, worker, &step, &told)
+        };
+        done.store(true, Ordering::Relaxed);
+        result
+    });
+
+    let run_dir = place.run_dir(claim.task.id, claim.n);
+    let patch = run_dir.join(run::PATCH);
+    let patch = fs::metadata(&patch)
+        .is_ok_and(|m| m.len() > 0)
+        .then(|| patch.display().to_string());
+    let (state, reason, progress) = match &result {
+        Ok(d) => match &d.outcome {
+            Ok(_) => (State::Review, None, Some(&d.progress)),
+            Err(Halt::Ask(why)) => (State::NeedsYou, Some(why.as_str()), Some(&d.progress)),
+            Err(Halt::Told) => (State::Queued, None, Some(&d.progress)),
+        },
+        Err(why) => (State::NeedsYou, Some(why.as_str()), None),
+    };
+    let ended = queue.renew(&claim).and_then(|()| {
+        queue.finish(
+            &claim,
+            &Ending {
+                state,
+                reason,
+                session: progress.and_then(|p| p.session.as_deref()),
+                patch: patch.as_deref(),
+                tokens_in: progress.map_or(0, |p| p.tokens_in),
+                tokens_out: progress.map_or(0, |p| p.tokens_out),
+            },
+        )
+    });
+    if let Err(why) = ended {
+        // Cancelled, or taken over after a long sleep. The database already knows better.
+        println!("The result is dropped: {why}.");
+        return Ok(true);
+    }
+    result
+        .map(|_| true)
+        .map_err(|why| format!("NEEDS YOU: {why}"))
+}
+
+fn keep_alive(place: &Place, claim: &Claim, lost: &AtomicBool, done: &AtomicBool) {
+    let mut queue = None;
+    let mut last = Instant::now();
+    while !done.load(Ordering::Relaxed) {
+        thread::sleep(Duration::from_millis(100));
+        // Looking more often than renewing makes `conyard cancel` quick.
+        if last.elapsed() < RENEW / 5 {
+            continue;
+        }
+        last = Instant::now();
+        if queue.is_none() {
+            queue = Queue::open(&place.conyard_home).ok();
+        }
+        if let Some(q) = &mut queue
+            && q.renew(claim).is_err()
+            && !done.load(Ordering::Relaxed)
+        {
+            lost.store(true, Ordering::Relaxed);
+            return;
+        }
+    }
+}
+
+/// Finds attempts whose Conyard is gone, and makes their tasks ready to run again.
+fn recover(place: &Place, queue: &mut Queue) -> Result<(), String> {
+    for u in queue.unfinished()? {
+        let alive = process::started(u.owner.pid).as_ref() == Some(&u.owner.started);
+        if !u.marked && alive && !(u.lease_over && u.owner.pid != std::process::id()) {
+            continue;
+        }
+        // First the database, so that a late result cannot count any more.
+        if !u.marked && !queue.mark_interrupted(u.attempt)? {
+            continue;
+        }
+        let run_dir = place.run_dir(u.task, u.n);
+        let list = run_dir.join(runner::FAMILY);
+        if let Ok(mut family) = Family::load(&list) {
+            if !family.stop(None) {
+                return Err(format!(
+                    "a process of task {} could not be stopped. See {}",
+                    u.task,
+                    list.display()
+                ));
+            }
+            let _ = fs::remove_file(&list);
+        }
+        let work = place.work_dir(u.task, u.n);
+        let patch = run_dir.join(run::PATCH);
+        if work.join("files").is_dir() {
+            // Unfinished work is kept for the user, but it never counts as a result.
+            let _ = Workspace::reopen(&work, &u.base_sha).collect(&patch);
+        }
+        let saved = fs::metadata(&patch).is_ok_and(|m| m.len() > 0);
+        let patch = saved.then(|| patch.display().to_string());
+        queue.after_interruption(u.task, u.attempt, patch.as_deref())?;
+        println!(
+            "Task {} was interrupted and is now {}.",
+            u.task,
+            queue.task(u.task)?.state.name()
+        );
+    }
+    Ok(())
+}
+
+/// Keeps the Mac awake while a task runs.
+struct Awake(Option<Child>);
+
+impl Awake {
+    fn start() -> Self {
+        let pid = std::process::id().to_string();
+        let child = Command::new("/usr/bin/caffeinate")
+            .args(["-i", "-w", &pid])
+            .stdin(Stdio::null())
+            .spawn();
+        Awake(child.ok())
+    }
+}
+
+impl Drop for Awake {
+    fn drop(&mut self) {
+        if let Some(child) = &mut self.0 {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn open() -> Result<Queue, String> {
+    Queue::open(&Place::find()?.conyard_home)
+}
+
+/// `conyard list`
+pub fn list() -> Result<(), String> {
+    list_from(&open()?)
+}
+
+fn list_from(queue: &Queue) -> Result<(), String> {
+    let tasks = queue.tasks()?;
+    if tasks.is_empty() {
+        println!("No tasks yet. Add one with: conyard add task.toml");
+        return Ok(());
+    }
+    println!("{:>4}  {:<2}  {:<9}  GOAL", "ID", "P", "STATE");
+    for t in tasks {
+        let goal: String = one_line(&t.contract.goal).chars().take(58).collect();
+        println!(
+            "{:>4}  P{}  {:<9}  {goal}",
+            t.id,
+            t.priority,
+            t.state.name()
+        );
+        if let (State::NeedsYou, Some(why)) = (t.state, &t.reason) {
+            let why: String = one_line(why).chars().take(58).collect();
+            println!("{:>21}  {why}", "");
+        }
+    }
+    Ok(())
+}
+
+fn one_line(text: &str) -> &str {
+    text.trim().lines().next().unwrap_or("")
+}
+
+/// `conyard show`
+pub fn show(id: i64) -> Result<(), String> {
+    let queue = open()?;
+    let t = queue.task(id)?;
+    println!("Task {id} · P{} · {}", t.priority, t.state.name());
+    println!("Project    {}", t.project);
+    println!("Goal       {}", t.contract.goal);
+    println!("Done when  {}", t.contract.done_when);
+    println!("Paths      {}", t.contract.paths.join(", "));
+    if let Some(why) = &t.reason {
+        println!("\n{why}");
+    }
+    println!();
+    let events = queue.events(id)?;
+    let first = events.first().map_or(0, |e| e.0);
+    for (at, kind, data) in &events {
+        println!("{:>7} s  {kind:<10} {}", at - first, one_line(data));
+    }
+    if let Some(patch) = queue.patch(id)? {
+        println!("\nPatch: {patch}");
+    }
+    match t.state {
+        State::Review => println!("Next: conyard apply {id}, or conyard reject {id}"),
+        State::NeedsYou => println!("Next: conyard retry {id}, or conyard cancel {id}"),
+        _ => {}
+    }
+    Ok(())
+}
+
+/// `conyard apply`: puts a proven patch into the project's files, without a commit.
+pub fn apply(id: i64) -> Result<(), String> {
+    let mut queue = open()?;
+    let task: Task = queue.task(id)?;
+    if task.state != State::Review {
+        return Err(format!("task {id} is {}, not proven", task.state.name()));
+    }
+    let patch = queue.patch(id)?.ok_or("the patch is gone")?;
+    let root = Path::new(&task.project);
+    git(root, &["apply", "--binary", "--whitespace=nowarn", &patch]).map_err(|e| {
+        format!("the patch does not fit your files any more. Nothing was changed.\n{e}")
+    })?;
+    queue.decide(id, State::Merged, Some("applied by the user"))?;
+    println!(
+        "Applied to {}. Look at it with git diff, then commit it.",
+        task.project
+    );
+    Ok(())
+}
+
+/// `conyard reject`, `retry` and `cancel`
+pub fn decide(id: i64, to: State, why: Option<&str>) -> Result<(), String> {
+    open()?.decide(id, to, why)?;
+    println!("Task {id} is now {}.", to.name());
+    Ok(())
+}

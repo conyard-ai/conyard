@@ -2,7 +2,7 @@
 (allow default)
 (deny network*)
 (deny file-write*)
-(deny file-read* (subpath (param "HOME")) (subpath "/Volumes") (subpath "/private/tmp") (subpath "/private/var/folders"))
+(deny file-read* (subpath (param "HOME")) (subpath "/Users") (subpath "/Volumes") (subpath "/private/tmp") (subpath "/private/var/folders"))
 (deny process-exec (literal "/usr/bin/security") (literal "/usr/bin/osascript") (literal "/usr/bin/open") (literal "/bin/launchctl"))
 (allow file-read-metadata)
 (allow file-read* (subpath (param "WORK")) (subpath (param "TMP")) (subpath (string-append (param "HOME") "/.cargo")) (subpath (string-append (param "HOME") "/.rustup")) (subpath (string-append (param "HOME") "/.nvm")))

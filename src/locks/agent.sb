@@ -1,6 +1,6 @@
 (version 1)
 (allow default)
-(deny file-read* (subpath (param "HOME")) (subpath "/Volumes") (subpath "/private/tmp") (subpath "/private/var/folders"))
+(deny file-read* (subpath (param "HOME")) (subpath "/Users") (subpath "/Volumes") (subpath "/private/tmp") (subpath "/private/var/folders"))
 (allow file-read-metadata)
 (deny file-write*)
 (deny process-exec (literal "/usr/bin/osascript") (literal "/usr/bin/open") (literal "/bin/launchctl") (literal "/usr/bin/ssh") (literal "/usr/bin/security"))

@@ -1,8 +1,8 @@
 //! Turns requests into task contracts (PLAN section 3).
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TaskKind {
     Code,
@@ -12,7 +12,7 @@ pub enum TaskKind {
 }
 
 /// A deliberate mistake that new tests must catch.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Break {
     pub file: String,
@@ -20,7 +20,7 @@ pub struct Break {
     pub replace: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Contract {
     #[serde(default)]
@@ -39,7 +39,6 @@ pub struct Contract {
     #[serde(default)]
     pub hard: bool,
     #[serde(default)]
-    #[expect(dead_code, reason = "read by the router in M3")]
     pub can_wait: bool,
     #[serde(rename = "break")]
     pub break_with: Option<Break>,

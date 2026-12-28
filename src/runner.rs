@@ -28,6 +28,8 @@ pub enum Stop {
     Silence,
     Loop(String),
     Tokens,
+    /// Conyard itself is stopping, or the task was cancelled.
+    Told,
     Crash(String),
 }
 
@@ -41,6 +43,7 @@ impl Stop {
                 format!("the agent repeated the same step {SAME_STEP} times: {step}")
             }
             Stop::Tokens => "the agent used too many tokens".into(),
+            Stop::Told => "it was stopped".into(),
             Stop::Crash(why) => format!("the agent failed: {why}"),
         }
     }
@@ -101,7 +104,7 @@ impl Progress {
 }
 
 /// OpenCode inside the agent lock.
-pub struct OpenCode {
+pub struct OpenCode<'a> {
     pub program: PathBuf,
     pub model: String,
     pub lock: Lock,
@@ -109,7 +112,11 @@ pub struct OpenCode {
     pub silence: Duration,
     pub env: Vec<(&'static str, PathBuf)>,
     pub log_dir: PathBuf,
+    pub told_to_stop: &'a (dyn Fn() -> bool + Sync),
 }
+
+/// Where the agent's processes are listed while it runs.
+pub const FAMILY: &str = "processes";
 
 /// Everything is denied except reading, editing and one fixed command.
 /// Later rules win.
@@ -124,7 +131,7 @@ pub fn opencode_config(model: &str) -> String {
     json!({"model": model, "small_model": model, "permissions": rules}).to_string()
 }
 
-impl OpenCode {
+impl OpenCode<'_> {
     pub fn start(&self, prompt: &str, progress: &mut Progress) -> Result<Stop, String> {
         self.run(&["--title", "conyard task"], prompt, progress)
     }
@@ -156,6 +163,8 @@ impl OpenCode {
             .spawn()
             .map_err(|e| format!("cannot start the agent: {e}"))?;
         let mut family = Family::new(child.id());
+        let family_file = self.log_dir.join(FAMILY);
+        let _ = family.save(&family_file);
 
         let (send, lines) = mpsc::channel();
         let stdout = child.stdout.take().expect("stdout is piped");
@@ -189,10 +198,14 @@ impl OpenCode {
             }
             if looked.elapsed() > Duration::from_secs(1) {
                 family.look();
+                let _ = family.save(&family_file);
                 looked = Instant::now();
             }
             if exit.is_none() {
                 exit = child.try_wait().map_err(|e| e.to_string())?;
+            }
+            if (self.told_to_stop)() {
+                break Stop::Told;
             }
             if start.elapsed() > self.time_limit {
                 break Stop::Time;
@@ -201,9 +214,10 @@ impl OpenCode {
                 break Stop::Silence;
             }
         };
-        if !family.stop(&mut child) {
+        if !family.stop(Some(&mut child)) {
             return Err("a process of the agent could not be stopped".into());
         }
+        let _ = std::fs::remove_file(&family_file);
         if stop != Stop::Finished {
             return Ok(stop);
         }

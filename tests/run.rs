@@ -5,6 +5,7 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::Path,
     process::{Command, Output},
+    time::{Duration, Instant},
 };
 
 const PROJECT: &str = r#"
@@ -44,6 +45,7 @@ impl Setup {
         // Slow CI machines need several seconds just to start the agent.
         let silence = match behaviour {
             "hang" | "orphan" => 10,
+            name if name.starts_with("orphan_") => 60,
             _ => 60,
         };
         s.write(
@@ -316,5 +318,146 @@ mod needs_lock {
         );
         let home = std::env::var("HOME").unwrap();
         assert!(!Path::new(&home).join("conyard-hook-ran").exists());
+    }
+
+    /// Starts `conyard work`, waits until its agent runs, and returns it.
+    fn start_work(s: &Setup) -> std::process::Child {
+        let child = Command::new(env!("CARGO_BIN_EXE_conyard"))
+            .arg("work")
+            .current_dir(s.dir.path().join("project"))
+            .env("CONYARD_HOME", s.dir.path().join("home"))
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let ready = s.dir.path().join("home/runs/1/1/events.jsonl");
+        wait_for("the agent to start", || {
+            fs::metadata(&ready).is_ok_and(|m| m.len() > 0)
+        });
+        // One more look at the processes, so a child in its own session is known too.
+        std::thread::sleep(Duration::from_millis(2500));
+        child
+    }
+
+    fn wait_for(what: &str, done: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !done() {
+            assert!(
+                start.elapsed() < Duration::from_secs(90),
+                "waited for {what}"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    fn signal(child: &std::process::Child, name: &str) {
+        let ok = Command::new("/bin/kill")
+            .args([name, &child.id().to_string()])
+            .status();
+        assert!(ok.unwrap().success());
+    }
+
+    fn text(out: &Output) -> String {
+        (String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr)).into_owned()
+    }
+
+    #[test]
+    fn the_queue_runs_by_priority_and_a_patch_can_be_applied() {
+        let s = Setup::new("fix");
+        s.enable();
+        s.write("later.toml", &BUG.replace("add adds", "later"));
+        s.write("first.toml", &BUG.replace("add adds", "first"));
+        assert!(
+            s.conyard(&["add", "../later.toml", "-p", "3"])
+                .status
+                .success()
+        );
+        assert!(
+            s.conyard(&["add", "../first.toml", "-p", "0"])
+                .status
+                .success()
+        );
+        let again = text(&s.conyard(&["add", "../first.toml"]));
+        assert!(again.contains("already task 2"), "{again}");
+
+        let out = text(&s.conyard(&["work"]));
+        let (first, later) = (out.find("Task 2: first"), out.find("Task 1: later"));
+        assert!(first.is_some() && first < later, "{out}");
+        assert_eq!(out.matches("VERIFIED").count(), 2, "{out}");
+
+        assert!(s.conyard(&["apply", "2"]).status.success());
+        let code = fs::read_to_string(s.dir.path().join("project/calc.py")).unwrap();
+        assert!(code.contains("a + b"));
+        let twice = s.conyard(&["apply", "2"]);
+        assert!(!twice.status.success() && text(&twice).contains("is merged"));
+        // The same change does not fit a second time, and the task stays in review.
+        assert!(!s.conyard(&["apply", "1"]).status.success());
+        let list = text(&s.conyard(&["list"]));
+        assert!(list.contains("review") && list.contains("merged"), "{list}");
+    }
+
+    #[test]
+    fn killing_conyard_loses_nothing_and_leaves_no_processes() {
+        let s = Setup::new("orphan_971");
+        s.enable();
+        assert!(s.conyard(&["add", "../task.toml"]).status.success());
+        let mut child = start_work(&s);
+        assert!(running("/bin/sleep 971"));
+        signal(&child, "-KILL");
+        child.wait().unwrap();
+        assert!(
+            running("/bin/sleep 971"),
+            "the test needs something to clean up"
+        );
+
+        // The next start cleans up and finishes the task, here with an agent that works.
+        let settings = s.dir.path().join("home/settings.toml");
+        let text_now = fs::read_to_string(&settings).unwrap();
+        fs::write(&settings, text_now.replace("orphan_971", "fix")).unwrap();
+        let out = text(&s.conyard(&["work"]));
+        assert!(
+            out.contains("Task 1 was interrupted and is now queued"),
+            "{out}"
+        );
+        assert!(out.contains("VERIFIED"), "{out}");
+        assert!(!running("/bin/sleep 971"));
+        let show = text(&s.conyard(&["show", "1"]));
+        assert!(
+            show.contains("interrupted") && show.contains("review"),
+            "{show}"
+        );
+        assert!(!s.dir.path().join("home/work/1/1").exists());
+        // What the agent had written before the kill is kept.
+        let kept = fs::read_to_string(s.dir.path().join("home/runs/1/1/changes.patch")).unwrap();
+        assert!(kept.contains("half done"), "{kept}");
+    }
+
+    #[test]
+    fn ctrl_c_puts_the_task_back_and_cancel_ends_it() {
+        let s = Setup::new("orphan_972");
+        s.enable();
+        assert!(s.conyard(&["add", "../task.toml"]).status.success());
+        let mut child = start_work(&s);
+        signal(&child, "-INT");
+        child.wait().unwrap();
+        assert!(!running("/bin/sleep 972"));
+        let list = text(&s.conyard(&["list"]));
+        assert!(list.contains("queued"), "{list}");
+
+        fs::remove_dir_all(s.dir.path().join("home/runs/1/1")).unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_conyard"))
+            .arg("work")
+            .current_dir(s.dir.path().join("project"))
+            .env("CONYARD_HOME", s.dir.path().join("home"))
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        wait_for("the agent's child", || running("/bin/sleep 972"));
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(s.conyard(&["cancel", "1"]).status.success());
+        child.wait().unwrap();
+        assert!(!running("/bin/sleep 972"));
+        let list = text(&s.conyard(&["list"]));
+        assert!(list.contains("cancelled"), "{list}");
     }
 }

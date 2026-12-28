@@ -12,9 +12,11 @@ mod runner;
 mod settings;
 mod verify;
 mod web;
+mod work;
 mod workspace;
 
 use clap::{Parser, Subcommand};
+use queue::State;
 use std::{
     io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
@@ -73,6 +75,37 @@ enum Command {
         #[arg(long)]
         worker: Option<String>,
     },
+    /// Put a task in the queue
+    Add {
+        /// The task file, see docs/task.example.toml
+        task: PathBuf,
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        /// An approved worker
+        #[arg(long)]
+        worker: Option<String>,
+        /// 0 is the most urgent, 3 can wait
+        #[arg(long, short, default_value_t = 2, value_parser = clap::value_parser!(i64).range(0..=3))]
+        priority: i64,
+    },
+    /// Work through the queue, most urgent first
+    Work {
+        /// Keep waiting for new tasks
+        #[arg(long)]
+        watch: bool,
+    },
+    /// List all tasks
+    List,
+    /// Show one task and what happened to it
+    Show { id: i64 },
+    /// Put a proven patch into the project's files
+    Apply { id: i64 },
+    /// Turn a proven patch down
+    Reject { id: i64, why: Option<String> },
+    /// Let a task that needs you run again
+    Retry { id: i64 },
+    /// Cancel a task, also while it runs
+    Cancel { id: i64 },
 }
 
 fn main() -> ExitCode {
@@ -89,7 +122,22 @@ fn main() -> ExitCode {
             task,
             project,
             worker,
-        } => run::run(&task, &project, worker.as_deref()),
+        } => work::run(&task, &project, worker.as_deref()),
+        Command::Add {
+            task,
+            project,
+            worker,
+            priority,
+        } => work::add(&task, &project, worker.as_deref(), priority).map(|()| true),
+        Command::Work { watch } => work::work(watch),
+        Command::List => work::list().map(|()| true),
+        Command::Show { id } => work::show(id).map(|()| true),
+        Command::Apply { id } => work::apply(id).map(|()| true),
+        Command::Reject { id, why } => {
+            work::decide(id, State::Rejected, why.as_deref()).map(|()| true)
+        }
+        Command::Retry { id } => work::decide(id, State::Queued, None).map(|()| true),
+        Command::Cancel { id } => work::decide(id, State::Cancelled, None).map(|()| true),
     };
     match result {
         Ok(true) => ExitCode::SUCCESS,

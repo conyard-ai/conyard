@@ -136,6 +136,19 @@ impl Workspace {
         Ok(ws)
     }
 
+    /// The folders of an attempt that a stopped Conyard left behind.
+    pub fn reopen(root: &Path, base: &str) -> Self {
+        Workspace {
+            files: root.join("files"),
+            bin: root.join("bin"),
+            private: root.join("private"),
+            git_dir: root.join("git"),
+            root: root.into(),
+            base: base.to_string(),
+            copies: AtomicU32::new(0),
+        }
+    }
+
     fn git_in(&self, files: &Path, index: &str, args: &[&str]) -> Result<String, String> {
         let git_dir = format!("--git-dir={}", self.git_dir.display());
         let tree = format!("--work-tree={}", files.display());

@@ -73,12 +73,11 @@ any → needs_you   any → cancelled
 
 ## 4. Data
 
-- `projects(id, path, config_hash, enabled)`
-- `tasks(id, project_id, source, source_key, contract_json, state, priority, created_at)`, unique `(project_id, source, source_key)`. Adding the same task again returns the existing one.
-- `attempts(id, task_id, n, worker, base_sha, state, lease_until, pid, pgid, pid_started, session_id, lease_token, patch_path, patch_sha, stop_reason, tokens_in, tokens_out, cost_usd, started_at, ended_at)`
-- `checks(id, attempt_id, name, phase, exit_code, ms, tests_json, log_path)`; phase is baseline or result
-- `publications(task_id unique, branch, pushed_sha, pr_url, state)`
-- `events(id, task_id, attempt_id, at, kind, data_json)`: append only, feeds the live view
+- `projects(id, path)`; approvals are in `enabled.json`, tied to the exact project file
+- `tasks(id, project_id, source, source_key, contract_json, worker, state, reason, priority, created_at)`, unique `(project_id, source, source_key)`. Adding the same task again returns the existing one. Priority 0 runs first.
+- `attempts(id, task_id, n, worker, base_sha, state, lease_token, lease_until, owner_pid, owner_started, session_id, patch_path, stop_reason, tokens_in, tokens_out, cost_usd, started_at, ended_at)`. The agent's processes are listed in a file beside its log, because they change every second.
+- `events(id, task_id, attempt_id, at, kind, data)`: append only, feeds the live view
+- Later, each when first needed: `checks` (until then in `result.json` and the check logs), `publications(task_id unique, branch, pushed_sha, pr_url, state)`
 - `workers(id, cli, model, tier, private_ok, slots, cooling_until, used_json)`
 
 Raw agent output is a file per attempt, `runs/<task>/<n>/events.jsonl`. Keep 30 days.
@@ -192,7 +191,7 @@ What this cannot catch: code that passes and is still wrong. That is why the use
 
 ## 10. Restart and sleep
 
-On start: mark unfinished attempts `interrupted`, kill any surviving process group even if its leader is gone (checking start times, since ids are reused), save the diff of any leftover work folder next to its log, then delete the folder and requeue. Publishing is repeatable: look for the branch and pull request first, then continue from there. An interruption does not count as a failure, but three on one task means `needs_you`. While work runs, keep the Mac awake with `caffeinate`. Back up the database before every migration.
+Ctrl-C stops the agent and puts the task back in the queue. On start: mark unfinished attempts `interrupted` when their Conyard is gone, kill any surviving process group even if its leader is gone (checking start times, since ids are reused), save the diff of any leftover work folder next to its log, then delete the folder and requeue. Publishing is repeatable: look for the branch and pull request first, then continue from there. An interruption does not count as a failure, but three on one task means `needs_you`. While work runs, keep the Mac awake with `caffeinate`. Back up the database before every migration.
 
 ## 11. Dashboard
 

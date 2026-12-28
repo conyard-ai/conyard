@@ -54,7 +54,7 @@ cargo install --path .
 conyard doctor --offline       # are the tools and locks fine?
 ```
 
-`conyard doctor` without `--offline` also makes one tiny call to each approved model. The approved models are in `~/.conyard/settings.toml`, created on the first run. Change the list to the ones you use: a model that is not listed cannot run. `conyard run` uses the worker named `hy4-flash` unless you add `--worker NAME`.
+`conyard doctor` without `--offline` also makes one tiny call to each approved model. The approved models are in `~/.conyard/settings.toml`, created on the first run. Change the list to the ones you use: a model that is not listed cannot run. The first OpenCode worker in the list that is not `local` does the work, unless you add `--worker NAME`.
 
 Then, in a project of yours:
 
@@ -64,6 +64,18 @@ git add .conyard && git commit -m "Add Conyard checks"   # on the main branch
 conyard enable                                # shows the checks and asks for approval
 conyard run task.toml
 ```
+
+Or let it work through a list, most urgent first:
+
+```sh
+conyard add task.toml -p 1     # 0 is the most urgent, 3 can wait
+conyard work                   # until nothing is left; --watch keeps waiting
+conyard list
+conyard show 1
+conyard apply 1                # puts the proven patch into your files, without a commit
+```
+
+`reject`, `retry` and `cancel` do what they say. Ctrl-C puts the running task back in the queue, and a crash loses nothing.
 
 A task is a short contract:
 
@@ -85,13 +97,13 @@ Patches and logs are kept in `~/.conyard/runs`. More options are in [docs/task.e
 
 ## Roadmap
 
-Conyard is young. What works today is one task at a time, from the command line, with OpenCode.
+Conyard is young. What works today is a queue of tasks from the command line, one at a time, with OpenCode.
 
 | | Milestone | Status |
 |---|---|---|
 | M0 | Foundation, CI, self-test | ✅ Done |
 | M1 | One task from start to finish | ✅ Done |
-| M2 | Queue, recovery, more workers, project map | ⏭️ Next |
+| M2 | Queue, recovery, more workers, project map | 🔨 In progress |
 | M3 | Router and a 20-task benchmark: go or stop | Planned |
 | M4 | Claude through MCP, pull requests, GitHub issues | Planned |
 | M5 | Dashboard, task board, live view | Planned |

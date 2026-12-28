@@ -40,7 +40,7 @@ fn no(reason: impl Into<String>) -> Result<Verdict, String> {
 
 impl Verifier<'_> {
     pub fn patch(&self) -> PathBuf {
-        self.run_dir.join("changes.patch")
+        self.run_dir.join(crate::run::PATCH)
     }
 
     /// An error means Conyard itself could not check, not that the work is bad.

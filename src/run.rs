@@ -1,65 +1,124 @@
-//! `conyard run`: one task from start to finish, without a queue.
+//! One attempt at one task, from the untouched code to a verdict.
 
 use crate::{
     check::{self, Report},
     intake::{Contract, TaskKind},
     lock::{self, Lock},
     project::{Config, Project, TestFormat},
+    queue::{Claim, State},
     runner::{self, OpenCode, Progress, Stop},
-    settings::{self, Cli, Settings},
+    settings::{self, Cli, Settings, Worker},
     verify::{Accepted, Verdict, Verifier},
     workspace::Workspace,
 };
 use serde_json::json;
 use std::{
     fs,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-const DEFAULT_WORKER: &str = "hy4-flash";
+/// The folders and settings every command needs.
+pub struct Place {
+    pub home: PathBuf,
+    pub conyard_home: PathBuf,
+    pub settings: Settings,
+}
 
-/// Returns true when the result is proven.
-pub fn run(task: &Path, project: &Path, worker: Option<&str>) -> Result<bool, String> {
-    let start = Instant::now();
-    let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not set")?);
-    let home = home.canonicalize().map_err(|e| e.to_string())?;
-    let conyard_home = settings::conyard_home(&home);
-    let settings = Settings::load(&conyard_home)?;
-    let worker = settings.approved(worker.unwrap_or(DEFAULT_WORKER))?;
-    if worker.cli != Cli::Opencode || worker.local {
-        return Err(format!(
-            "{} cannot run tasks yet, that comes in M2",
-            worker.name
-        ));
+impl Place {
+    pub fn find() -> Result<Self, String> {
+        let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not set")?);
+        let home = home.canonicalize().map_err(|e| e.to_string())?;
+        let conyard_home = settings::conyard_home(&home);
+        fs::create_dir_all(&conyard_home)
+            .and_then(|()| fs::set_permissions(&conyard_home, fs::Permissions::from_mode(0o700)))
+            .map_err(|e| format!("cannot use {}: {e}", conyard_home.display()))?;
+        let settings = Settings::load(&conyard_home)?;
+        Ok(Place {
+            home,
+            conyard_home,
+            settings,
+        })
     }
-    let text =
-        fs::read_to_string(task).map_err(|e| format!("cannot read {}: {e}", task.display()))?;
-    let contract = Contract::parse(&text)?;
-    let project = open_enabled(project, &conyard_home)?;
 
-    let id = new_id();
-    let run_dir = conyard_home.join("runs").join(&id).join("1");
+    /// The named worker, or the first one that can run tasks. Never swaps silently.
+    pub fn worker(&self, name: Option<&str>) -> Result<&Worker, String> {
+        let able = |w: &Worker| w.cli == Cli::Opencode && !w.local;
+        match name {
+            Some(name) => {
+                let worker = self.settings.approved(name)?;
+                if able(worker) {
+                    Ok(worker)
+                } else {
+                    Err(format!("{} cannot run tasks yet", worker.name))
+                }
+            }
+            None => self.settings.workers.iter().find(|w| able(w)).ok_or_else(|| {
+                "no approved worker can run tasks yet. Add one with cli = \"opencode\" to settings.toml".into()
+            }),
+        }
+    }
+
+    pub fn run_dir(&self, task: i64, n: i64) -> PathBuf {
+        let runs = self.conyard_home.join("runs");
+        runs.join(task.to_string()).join(n.to_string())
+    }
+
+    pub fn work_dir(&self, task: i64, n: i64) -> PathBuf {
+        let work = self.conyard_home.join("work");
+        work.join(task.to_string()).join(n.to_string())
+    }
+
+    pub fn locks_hold(&self) -> Result<(), String> {
+        locks_hold(&self.home, &self.conyard_home, &new_id())
+    }
+}
+
+/// Why an attempt ended without a proven result.
+pub enum Halt {
+    /// One plain reason or question for the user.
+    Ask(String),
+    /// Conyard is stopping, or the task was cancelled.
+    Told,
+}
+
+pub struct Done {
+    pub outcome: Result<Accepted, Halt>,
+    pub progress: Progress,
+}
+
+/// Runs one attempt. An error means Conyard itself failed.
+pub fn execute(
+    place: &Place,
+    project: &Project,
+    claim: &Claim,
+    worker: &Worker,
+    step: &dyn Fn(State) -> Result<(), String>,
+    told_to_stop: &(dyn Fn() -> bool + Sync),
+) -> Result<Done, String> {
+    let start = Instant::now();
+    let contract = &claim.task.contract;
+    let run_dir = place.run_dir(claim.task.id, claim.n);
     fs::create_dir_all(&run_dir).map_err(|e| format!("cannot create the run folder: {e}"))?;
-    locks_hold(&home, &conyard_home, &id)?;
+    println!("Task {}: {}", claim.task.id, contract.goal);
+    if contract.hard {
+        println!("Note: this task is marked hard, and choosing Opus for it comes in M3.");
+    }
     let ws = Workspace::new(
-        &conyard_home.join("work").join(&id).join("1"),
+        &place.work_dir(claim.task.id, claim.n),
         &project.root,
         &project.main_ref,
         &project.base_sha,
     )?;
-    println!("Task {id}: {}", contract.goal);
-    if contract.hard {
-        println!("Note: this task is marked hard, and choosing Opus for it comes in M3.");
-    }
     let mut progress = Progress::default();
     let outcome = attempt(
         &Job {
             ws: &ws,
-            home: &home,
+            home: &place.home,
             config: &project.config,
-            contract: &contract,
+            contract,
             run_dir: &run_dir,
             program: match &worker.program {
                 Some(p) => p
@@ -70,13 +129,19 @@ pub fn run(task: &Path, project: &Path, worker: Option<&str>) -> Result<bool, St
             model: &worker.model,
             time_limit: Duration::from_secs(worker.time_limit_s),
             silence: Duration::from_secs(worker.silence_s),
+            step,
+            told_to_stop,
         },
         &mut progress,
     )?;
-
-    let reason = outcome.as_ref().err();
+    let reason = match &outcome {
+        Ok(_) => None,
+        Err(Halt::Ask(why)) => Some(why.as_str()),
+        Err(Halt::Told) => Some("stopped"),
+    };
     let result = json!({
-        "task": id,
+        "task": claim.task.id,
+        "attempt": claim.n,
         "project": project.root,
         "base": project.base_sha,
         "worker": worker.name,
@@ -91,10 +156,10 @@ pub fn run(task: &Path, project: &Path, worker: Option<&str>) -> Result<bool, St
     });
     fs::write(run_dir.join("result.json"), format!("{result:#}\n"))
         .map_err(|e| format!("cannot save the result: {e}"))?;
-    let patch = run_dir.join("changes.patch");
     match &outcome {
-        Ok(accepted) => print_accepted(accepted, &patch, &project.root),
-        Err(reason) => println!("\nNEEDS YOU: {reason}"),
+        Ok(accepted) => print_accepted(accepted, &run_dir.join(PATCH), claim.task.id),
+        Err(Halt::Ask(reason)) => println!("\nNEEDS YOU: {reason}"),
+        Err(Halt::Told) => println!("\nStopped."),
     }
     println!(
         "\n{} · {} s · {} tokens in, {} out · {}",
@@ -104,21 +169,25 @@ pub fn run(task: &Path, project: &Path, worker: Option<&str>) -> Result<bool, St
         progress.tokens_out,
         run_dir.display()
     );
-    Ok(outcome.is_ok())
+    Ok(Done { outcome, progress })
 }
+
+pub const PATCH: &str = "changes.patch";
 
 /// Runs a project's checks on a clean copy of its main branch, without an agent.
 pub fn check(dir: &Path) -> Result<bool, String> {
-    let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not set")?);
-    let home = home.canonicalize().map_err(|e| e.to_string())?;
-    let conyard_home = settings::conyard_home(&home);
-    let project = open_enabled(dir, &conyard_home)?;
-    let id = new_id();
-    locks_hold(&home, &conyard_home, &id)?;
-    let work = conyard_home.join("work").join(&id).join("1");
+    let place = Place::find()?;
+    let project = open_enabled(dir, &place.conyard_home)?;
+    place.locks_hold()?;
+    let work = place.conyard_home.join("work").join(new_id()).join("1");
     let ws = Workspace::new(&work, &project.root, &project.main_ref, &project.base_sha)?;
     let files = ws.fresh(None)?;
-    let report = check::run(&project.config, &home, &files, &ws.root.join("check-tmp"))?;
+    let report = check::run(
+        &project.config,
+        &place.home,
+        &files,
+        &ws.root.join("check-tmp"),
+    )?;
     println!("{}", report.output.trim_end());
     let passed = report
         .tests
@@ -130,7 +199,7 @@ pub fn check(dir: &Path) -> Result<bool, String> {
     Ok(report.passed)
 }
 
-fn open_enabled(dir: &Path, conyard_home: &Path) -> Result<Project, String> {
+pub fn open_enabled(dir: &Path, conyard_home: &Path) -> Result<Project, String> {
     let project = Project::open(dir)?;
     if !project.is_enabled(conyard_home)? {
         return Err(format!(
@@ -151,21 +220,22 @@ struct Job<'a> {
     model: &'a str,
     time_limit: Duration,
     silence: Duration,
+    step: &'a dyn Fn(State) -> Result<(), String>,
+    told_to_stop: &'a (dyn Fn() -> bool + Sync),
 }
 
-/// The outer error is Conyard's own; the inner one is the question for the user.
-fn attempt(job: &Job, progress: &mut Progress) -> Result<Result<Accepted, String>, String> {
+/// The outer error is Conyard's own; the inner one is why there is no result.
+fn attempt(job: &Job, progress: &mut Progress) -> Result<Result<Accepted, Halt>, String> {
+    let ask = |why: String| Ok(Err(Halt::Ask(why)));
     let baseline = baseline(job)?;
     if !baseline.passed {
-        return Ok(Err(format!(
+        return ask(format!(
             "the checks already fail before any change, so nothing was started.\n{}",
             check::tail(&baseline.output, 1500)
-        )));
+        ));
     }
     if baseline.tests.is_empty() && job.config.test_format != TestFormat::None {
-        return Ok(Err(
-            "no test names could be read. unittest and pytest need -v in the check".into(),
-        ));
+        return ask("no test names could be read. unittest and pytest need -v in the check".into());
     }
     println!(
         "Checks pass on the untouched code ({} tests).",
@@ -196,6 +266,7 @@ fn attempt(job: &Job, progress: &mut Progress) -> Result<Result<Accepted, String
         silence: job.silence,
         env,
         log_dir: job.run_dir.into(),
+        told_to_stop: job.told_to_stop,
     };
     let verifier = Verifier {
         ws: job.ws,
@@ -215,6 +286,9 @@ fn attempt(job: &Job, progress: &mut Progress) -> Result<Result<Accepted, String
     let mut prompt = first_prompt(job)?;
     let mut last = String::new();
     for turn in 0..2 {
+        if turn > 0 {
+            (job.step)(State::Running)?;
+        }
         job.ws.install_agent_config(&config)?;
         println!("{} is working (turn {}).", job.model, turn + 1);
         let stop = check::serve(&socket, answer, || {
@@ -227,8 +301,13 @@ fn attempt(job: &Job, progress: &mut Progress) -> Result<Result<Accepted, String
         if stop != Stop::Finished {
             // Unfinished work is kept, but never offered as a result.
             let _ = job.ws.collect(&verifier.patch());
-            return Ok(Err(stop.reason()));
+            return if stop == Stop::Told {
+                Ok(Err(Halt::Told))
+            } else {
+                ask(stop.reason())
+            };
         }
+        (job.step)(State::Checking)?;
         match verifier.verify()? {
             Verdict::Accepted(accepted) => return Ok(Ok(accepted)),
             Verdict::Rejected(reason, output) => {
@@ -239,6 +318,9 @@ fn attempt(job: &Job, progress: &mut Progress) -> Result<Result<Accepted, String
                     check::tail(&output, 6000)
                 );
                 last = reason;
+                if (job.told_to_stop)() {
+                    return Ok(Err(Halt::Told));
+                }
             }
         }
         if progress.session.is_none() {
@@ -246,9 +328,9 @@ fn attempt(job: &Job, progress: &mut Progress) -> Result<Result<Accepted, String
         }
     }
     let said = check::tail(progress.answer.trim(), 600);
-    Ok(Err(format!(
+    ask(format!(
         "{last}\nThe agent's last words, not checked: {said}"
-    )))
+    ))
 }
 
 fn baseline(job: &Job) -> Result<Report, String> {
@@ -327,7 +409,7 @@ fn new_id() -> String {
     format!("{}-{}", now.as_secs(), std::process::id())
 }
 
-fn print_accepted(a: &Accepted, patch: &Path, root: &Path) {
+fn print_accepted(a: &Accepted, patch: &Path, id: i64) {
     let diff = fs::read(patch).unwrap_or_default();
     println!("\n{}", String::from_utf8_lossy(&diff).trim_end());
     println!(
@@ -343,9 +425,5 @@ fn print_accepted(a: &Accepted, patch: &Path, root: &Path) {
     for flag in &a.flags {
         println!("Look closer: {flag}.");
     }
-    println!(
-        "To apply it: git -C '{}' apply '{}'",
-        root.display(),
-        patch.display()
-    );
+    println!("To put it in your project: conyard apply {id}");
 }

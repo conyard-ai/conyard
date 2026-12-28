@@ -82,6 +82,11 @@ elif behaviour in ("hang", "orphan"):
         # A child in its own session, as a shell tool may start one.
         subprocess.Popen(["/bin/sleep", "987"], start_new_session=True)
     time.sleep(986)
+elif behaviour.startswith("orphan_"):
+    # Like orphan, with its own number so tests can run side by side.
+    write("calc.py", GOOD + "# half done\n")
+    subprocess.Popen(["/bin/sleep", behaviour.split("_")[1]], start_new_session=True)
+    time.sleep(900)
 elif behaviour == "left_behind":
     fix()
     subprocess.Popen(["/bin/sleep", "985"], start_new_session=True)

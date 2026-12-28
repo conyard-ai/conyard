@@ -47,6 +47,7 @@ jobs:
           echo "code=$code" | tee -a "$GITHUB_OUTPUT"
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
       - run: cargo fmt --check
+      - run: sudo apt-get install -y -qq libsqlite3-dev # macOS brings its own
       - run: cargo clippy --all-targets --locked -- -D warnings
       # Everything that needs no macOS lock, for a quick answer.
       - run: cargo test --locked -- --skip needs_lock

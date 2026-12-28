@@ -5,6 +5,7 @@ use std::{
     fs,
     net::TcpListener,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU32, Ordering},
     time::Duration,
 };
 
@@ -188,6 +189,11 @@ fn probe(kind: Kind, profile: &str, home: &Path, scratch: &Path) -> Result<(), V
         hidden.extend(keys.flatten().map(|k| k.path()).filter(|p| p.is_file()));
     }
     hidden.push(other.join("secret"));
+    // Stands in for another person's files on this Mac.
+    let shared = Path::new("/Users/Shared").join(format!("conyard-probe-{}", unique()));
+    if fs::write(&shared, "secret").is_ok() {
+        hidden.push(shared.clone());
+    }
     for path in hidden {
         let read = format!("/usr/bin/head -c 1 {} > /dev/null", quote(&path));
         // Only files that can be read without the lock prove anything.
@@ -195,6 +201,8 @@ fn probe(kind: Kind, profile: &str, home: &Path, scratch: &Path) -> Result<(), V
             wrong.push(format!("it can read {}", path.display()));
         }
     }
+
+    let _ = fs::remove_file(&shared);
 
     for program in kind.blocked_programs() {
         if sh(&format!("{program} > /dev/null 2>&1"), true) != Some(NOT_ALLOWED) {
@@ -214,6 +222,12 @@ fn probe(kind: Kind, profile: &str, home: &Path, scratch: &Path) -> Result<(), V
     }
 
     if wrong.is_empty() { Ok(()) } else { Err(wrong) }
+}
+
+fn unique() -> String {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    format!("{}-{n}", std::process::id())
 }
 
 fn quote(path: &Path) -> String {
