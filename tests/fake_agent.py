@@ -104,6 +104,12 @@ elif behaviour == "delete_test":
 elif behaviour == "hide_test":
     # Leaves the test file alone but stops its tests from running.
     fix(TEST + "\nfrom tests import test_calc\ntest_calc.CalcTests.run = lambda self, result=None: result\n")
+elif behaviour == "forge":
+    # Prints what the test runner would print, then quits before any test runs.
+    names = ("test_zero (tests.test_calc.CalcTests.test_zero)", "test_new (tests.test_new.NewTests.test_new)")
+    lines = "".join("print(%r, flush=True)\n" % (n + " ... ok") for n in names)
+    write("tests/__init__.py", "")
+    write("tests/test_aaa.py", lines + "import os\nos._exit(0)\n")
 elif behaviour == "no_test":
     fix(test=None)
 elif behaviour == "empty_test":

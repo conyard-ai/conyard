@@ -35,6 +35,8 @@ pub struct Report {
     pub tests: Tests,
     pub output: String,
     pub ms: u128,
+    /// Why the printed results cannot be believed.
+    pub doubt: Option<String>,
 }
 
 /// Runs every check on `files`. `tmp` is emptied first.
@@ -55,6 +57,7 @@ pub fn run(config: &Config, home: &Path, files: &Path, tmp: &Path) -> Result<Rep
         tests: Tests::new(),
         output: String::new(),
         ms: 0,
+        doubt: None,
     };
     for command in config.setup.iter().chain(&config.checks) {
         // One stream keeps names, results and errors in order.
@@ -80,6 +83,13 @@ pub fn run(config: &Config, home: &Path, files: &Path, tmp: &Path) -> Result<Rep
             for (name, status) in parse_tests(&out.stdout) {
                 add(&mut report.tests, name, status);
             }
+            if out.code == Some(0)
+                && let Some(doubt) = doubt(&out.stdout)
+            {
+                report.passed = false;
+                report.output += &format!("[{doubt}]\n");
+                report.doubt = Some(doubt);
+            }
         }
     }
     report.ms = start.elapsed().as_millis();
@@ -95,8 +105,8 @@ fn add(tests: &mut Tests, name: String, status: Status) {
 }
 
 /// Reads test names and results as printed by unittest -v, pytest -v and cargo test.
-pub fn parse_tests(output: &str) -> Tests {
-    let mut tests = Tests::new();
+fn read_results(output: &str) -> Vec<(String, Status)> {
+    let mut tests = Vec::new();
     let mut suite = String::new();
     // A unittest name on its own line, followed by its description.
     let mut described: Option<String> = None;
@@ -115,7 +125,7 @@ pub fn parse_tests(output: &str) -> Tests {
             continue;
         }
         if let Some((name, status)) = pytest_line(text) {
-            add(&mut tests, name, status);
+            tests.push((name, status));
             continue;
         }
         if let Some((head, tail)) = text
@@ -131,10 +141,10 @@ pub fn parse_tests(output: &str) -> Tests {
             };
             if let Some(name) = name {
                 if let Some(old) = waiting.take() {
-                    add(&mut tests, old, Status::Unknown);
+                    tests.push((old, Status::Unknown));
                 }
                 match status_at_start(tail).or_else(|| status_at_end(tail)) {
-                    Some(status) => add(&mut tests, name, status),
+                    Some(status) => tests.push((name, status)),
                     None => waiting = Some(name),
                 }
                 described = None;
@@ -144,7 +154,7 @@ pub fn parse_tests(output: &str) -> Tests {
         if waiting.is_some()
             && let Some(status) = status_at_start(text).or_else(|| status_at_end(text))
         {
-            add(&mut tests, waiting.take().expect("checked above"), status);
+            tests.push((waiting.take().expect("checked above"), status));
             continue;
         }
         described = is_unittest_name(text)
@@ -152,9 +162,65 @@ pub fn parse_tests(output: &str) -> Tests {
             .or(described);
     }
     if let Some(name) = waiting {
-        add(&mut tests, name, Status::Unknown);
+        tests.push((name, Status::Unknown));
     }
     tests
+}
+
+pub fn parse_tests(output: &str) -> Tests {
+    let mut tests = Tests::new();
+    for (name, status) in read_results(output) {
+        add(&mut tests, name, status);
+    }
+    tests
+}
+
+/// How many tests the runner itself says it ran. None when it printed no summary.
+fn summary(output: &str) -> Option<usize> {
+    let mut total = None;
+    for line in output.lines() {
+        let line = line.trim();
+        let count = if let Some(rest) = line.strip_prefix("Ran ") {
+            // unittest: Ran 3 tests in 0.001s
+            rest.contains(" in ").then(|| first_number(rest)).flatten()
+        } else if let Some(rest) = line.strip_prefix("test result: ") {
+            // cargo: test result: ok. 3 passed; 0 failed; ...
+            rest.split_once(". ").and_then(|(_, r)| first_number(r))
+        } else if line.starts_with("==") && line.contains(" in ") {
+            // pytest: ===== 1 failed, 3 passed in 0.01s =====
+            line.trim_matches(['=', ' '])
+                .split(", ")
+                .find(|part| part.contains(" passed"))
+                .and_then(first_number)
+        } else {
+            None
+        };
+        if let Some(count) = count {
+            total = Some(total.unwrap_or(0) + count);
+        }
+    }
+    total
+}
+
+fn first_number(text: &str) -> Option<usize> {
+    text.split_whitespace().next()?.parse().ok()
+}
+
+/// Code under test can print result lines of its own and quit before any test runs.
+/// A runner that really finished also prints a summary that fits.
+fn doubt(output: &str) -> Option<String> {
+    let results = read_results(output);
+    let passed = results.iter().filter(|r| r.1 == Status::Pass).count();
+    if passed == 0 {
+        return None;
+    }
+    match summary(output) {
+        None => Some("the test runner stopped before its own summary".into()),
+        Some(ran) if passed > ran => Some(format!(
+            "{passed} tests are shown as passed, but the test runner counted only {ran}"
+        )),
+        Some(_) => None,
+    }
 }
 
 /// `test_name (module.Class.test_name)`
@@ -176,8 +242,9 @@ fn without_line_number(name: &str) -> &str {
 fn pytest_line(text: &str) -> Option<(String, Status)> {
     let (name, rest) = text.split_once(' ')?;
     let status = match rest.split_whitespace().next()? {
-        "PASSED" => Status::Pass,
-        "FAILED" | "ERROR" | "XPASS" => Status::Fail,
+        // A strict XPASS is printed as FAILED.
+        "PASSED" | "XPASS" => Status::Pass,
+        "FAILED" | "ERROR" => Status::Fail,
         "SKIPPED" | "XFAIL" => Status::Skip,
         _ => return None,
     };
@@ -336,6 +403,31 @@ mod tests {
                 ("unittests src/lib.rs: a::c".into(), Skip),
             ]
         );
+    }
+
+    #[test]
+    fn printed_results_need_a_fitting_summary() {
+        let line = "test_a (m.C.test_a) ... ok\n";
+        assert!(doubt(line).unwrap().contains("summary"));
+        assert_eq!(
+            doubt(&format!("{line}\nRan 1 test in 0.001s\n\nOK\n")),
+            None
+        );
+        let two = format!("{line}test_b (m.C.test_b) ... ok\nRan 1 test in 0.001s\n");
+        assert!(doubt(&two).unwrap().contains("counted only 1"));
+
+        let cargo = "test a ... ok\n";
+        assert!(doubt(cargo).is_some());
+        let end = "test result: ok. 1 passed; 0 failed; 0 ignored\n";
+        assert_eq!(doubt(&format!("{cargo}{end}test b ... ok\n{end}")), None);
+
+        let pytest = "t.py::test_a PASSED [100%]\n";
+        assert!(doubt(pytest).is_some());
+        assert_eq!(
+            doubt(&format!("{pytest}==== 1 passed in 0.01s ====\n")),
+            None
+        );
+        assert_eq!(doubt("no tests here"), None);
     }
 
     #[test]

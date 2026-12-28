@@ -58,6 +58,9 @@ impl Verifier<'_> {
 
         let files = self.ws.fresh(Some(&self.patch()))?;
         let report = self.check(&files, "result")?;
+        if let Some(doubt) = report.doubt {
+            return Ok(Verdict::Rejected(doubt, report.output));
+        }
         if !report.passed {
             return Ok(Verdict::Rejected("the checks fail".into(), report.output));
         }
@@ -284,6 +287,7 @@ mod tests {
                 .collect::<BTreeMap<_, _>>(),
             output: String::new(),
             ms: 0,
+            doubt: None,
         }
     }
 

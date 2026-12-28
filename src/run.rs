@@ -37,13 +37,7 @@ pub fn run(task: &Path, project: &Path, worker: Option<&str>) -> Result<bool, St
     let text =
         fs::read_to_string(task).map_err(|e| format!("cannot read {}: {e}", task.display()))?;
     let contract = Contract::parse(&text)?;
-    let project = Project::open(project)?;
-    if !project.is_enabled(&conyard_home)? {
-        return Err(format!(
-            "this project is new or its {} changed. Run `conyard enable` to see and approve its checks",
-            crate::project::FILE
-        ));
-    }
+    let project = open_enabled(project, &conyard_home)?;
 
     let id = new_id();
     let run_dir = conyard_home.join("runs").join(&id).join("1");
@@ -111,6 +105,40 @@ pub fn run(task: &Path, project: &Path, worker: Option<&str>) -> Result<bool, St
         run_dir.display()
     );
     Ok(outcome.is_ok())
+}
+
+/// Runs a project's checks on a clean copy of its main branch, without an agent.
+pub fn check(dir: &Path) -> Result<bool, String> {
+    let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not set")?);
+    let home = home.canonicalize().map_err(|e| e.to_string())?;
+    let conyard_home = settings::conyard_home(&home);
+    let project = open_enabled(dir, &conyard_home)?;
+    let id = new_id();
+    locks_hold(&home, &conyard_home, &id)?;
+    let work = conyard_home.join("work").join(&id).join("1");
+    let ws = Workspace::new(&work, &project.root, &project.main_ref, &project.base_sha)?;
+    let files = ws.fresh(None)?;
+    let report = check::run(&project.config, &home, &files, &ws.root.join("check-tmp"))?;
+    println!("{}", report.output.trim_end());
+    let passed = report
+        .tests
+        .values()
+        .filter(|s| **s == check::Status::Pass)
+        .count();
+    let verdict = if report.passed { "OK" } else { "FAILED" };
+    println!("\n{verdict}: {passed} tests pass, {} s.", report.ms / 1000);
+    Ok(report.passed)
+}
+
+fn open_enabled(dir: &Path, conyard_home: &Path) -> Result<Project, String> {
+    let project = Project::open(dir)?;
+    if !project.is_enabled(conyard_home)? {
+        return Err(format!(
+            "this project is new or its {} changed. Run `conyard enable` to see and approve its checks",
+            crate::project::FILE
+        ));
+    }
+    Ok(project)
 }
 
 struct Job<'a> {

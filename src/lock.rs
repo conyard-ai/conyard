@@ -220,8 +220,9 @@ fn quote(path: &Path) -> String {
     format!("'{}'", path.display().to_string().replace('\'', r"'\''"))
 }
 
+/// macOS allows no lock inside a lock, so Conyard skips these when it checks itself.
 #[cfg(test)]
-mod tests {
+mod needs_lock {
     use super::*;
 
     /// A made-up home folder with every login the locks must hide.

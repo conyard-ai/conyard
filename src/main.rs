@@ -58,6 +58,11 @@ enum Command {
         #[arg(long)]
         yes: bool,
     },
+    /// Run a project's checks in the lock, without an agent
+    Check {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+    },
     /// Run one task and prove the result
     Run {
         /// The task file, see docs/task.example.toml
@@ -79,6 +84,7 @@ fn main() -> ExitCode {
         Command::Doctor { offline, worker } => doctor::run(offline, worker.as_deref()),
         Command::Init { project, dry_run } => project::init(&project, dry_run).map(|()| true),
         Command::Enable { project, yes } => enable(&project, yes),
+        Command::Check { project } => run::check(&project),
         Command::Run {
             task,
             project,
