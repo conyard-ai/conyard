@@ -4,6 +4,7 @@
 use crate::process;
 use std::{
     fs,
+    io::Read,
     net::TcpListener,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU32, Ordering},
@@ -40,12 +41,14 @@ impl Kind {
     /// Logins this lock must hide, relative to the home folder.
     fn hidden_logins(self) -> &'static [&'static str] {
         match self {
-            // The agent needs its own CLI's login, so OpenCode's is not listed.
             Kind::Agent => &[
                 ".config/gh/hosts.yml",
                 ".cargo/credentials.toml",
                 ".claude.json",
                 ".claude/settings.json",
+                // An attempt gets one login in a database of its own.
+                ".local/share/opencode/opencode.db",
+                ".local/share/opencode/auth.json",
                 "Library/Keychains/login.keychain-db",
             ],
             Kind::Check => &[
@@ -75,6 +78,14 @@ pub struct Lock {
 }
 
 impl Lock {
+    /// True when the agent is a program of its own. Then only a few programs may start.
+    /// A script needs its interpreter, so for scripts the looser form is used.
+    pub fn strict(&self) -> bool {
+        let mut start = [0u8; 2];
+        let read = fs::File::open(&self.program).and_then(|mut f| f.read_exact(&mut start));
+        self.kind == Kind::Agent && read.is_ok() && &start != b"#!"
+    }
+
     /// The arguments for `SANDBOX` that run `command` inside this lock.
     pub fn wrap(&self, command: &[&str]) -> Vec<String> {
         system::wrap(self, None, command)
@@ -87,10 +98,16 @@ pub const SANDBOX: &str = system::PROGRAM;
 ///
 /// `scratch` must be an empty folder inside `home`.
 pub fn self_test(kind: Kind, home: &Path, scratch: &Path) -> Result<(), Vec<String>> {
-    probe(kind, None, home, scratch)
+    probe(kind, "/usr/bin/true".into(), None, home, scratch)
 }
 
-fn probe(kind: Kind, skip: Option<usize>, home: &Path, scratch: &Path) -> Result<(), Vec<String>> {
+fn probe(
+    kind: Kind,
+    program: PathBuf,
+    skip: Option<usize>,
+    home: &Path,
+    scratch: &Path,
+) -> Result<(), Vec<String>> {
     let one = |e: std::io::Error| vec![format!("could not prepare the test: {e}")];
     // Lock rules match real paths, so links must be resolved.
     let home = &home.canonicalize().map_err(one)?;
@@ -116,7 +133,7 @@ fn probe(kind: Kind, skip: Option<usize>, home: &Path, scratch: &Path) -> Result
         work: work.clone(),
         tmp: tmp.clone(),
         bin: tmp,
-        program: "/usr/bin/true".into(),
+        program,
     };
     let sh = |script: &str, locked: bool| -> Option<i32> {
         let result = if locked {
@@ -131,7 +148,11 @@ fn probe(kind: Kind, skip: Option<usize>, home: &Path, scratch: &Path) -> Result
 
     let mut wrong = Vec::new();
     // Without this, a lock that refuses to start would look perfect.
-    if sh("echo x > inside && cat inside", true) != Some(0) {
+    if sh(
+        "echo x > inside && read -r x < inside && [ \"$x\" = x ]",
+        true,
+    ) != Some(0)
+    {
         let hint = system::HINT;
         return Err(vec![format!(
             "it cannot run a program in its own folder{hint}"
@@ -169,7 +190,8 @@ fn probe(kind: Kind, skip: Option<usize>, home: &Path, scratch: &Path) -> Result
         hidden.push(shared.clone());
     }
     for path in hidden {
-        let read = format!("[ -n \"$(/usr/bin/head -c 1 {})\" ]", quote(&path));
+        // Only the shell itself is used, because other programs may be blocked.
+        let read = format!("read -r x < {}; [ -n \"$x\" ]", quote(&path));
         // Only files that can be read without the lock prove anything.
         if sh(&read, false) == Some(0) && sh(&read, true) != Some(1) {
             wrong.push(format!("it can read {}", path.display()));
@@ -178,7 +200,14 @@ fn probe(kind: Kind, skip: Option<usize>, home: &Path, scratch: &Path) -> Result
 
     let _ = fs::remove_file(&shared);
 
-    for program in system::blocked_programs(kind) {
+    if system::STOPS_PLANTED && kind == Kind::Agent {
+        let planted = work.join("planted");
+        fs::copy("/usr/bin/true", &planted).map_err(one)?;
+        if sh("./planted", true) != Some(NOT_ALLOWED) {
+            wrong.push("it can start a program it wrote itself".into());
+        }
+    }
+    for program in system::blocked_programs(kind, lock.strict()) {
         let installed = Path::new(program.split(' ').next().unwrap_or(program)).exists();
         if installed && sh(&format!("{program} > /dev/null 2>&1"), true) != Some(NOT_ALLOWED) {
             wrong.push(format!("it can start {program}"));
@@ -222,6 +251,7 @@ mod needs_lock {
             ".ssh/id_test",
             ".claude/settings.json",
             ".local/share/opencode/bin/tool",
+            ".local/share/opencode/opencode.db",
         ];
         for file in logins.chain(more) {
             let path = home.path().join(file);
@@ -232,26 +262,50 @@ mod needs_lock {
         home
     }
 
-    fn try_without(kind: Kind, skip: Option<usize>) -> Result<(), Vec<String>> {
+    fn try_without(kind: Kind, strict: bool, skip: Option<usize>) -> Result<(), Vec<String>> {
         let home = fake_home();
-        probe(kind, skip, home.path(), &home.path().join("scratch"))
+        let script = home.path().join("agent-script");
+        fs::write(&script, "#!/bin/sh\n").unwrap();
+        let program = if strict {
+            "/usr/bin/true".into()
+        } else {
+            script.canonicalize().unwrap()
+        };
+        probe(
+            kind,
+            program,
+            skip,
+            home.path(),
+            &home.path().join("scratch"),
+        )
     }
+
+    const FORMS: [(Kind, bool); 3] = [
+        (Kind::Agent, true),
+        (Kind::Agent, false),
+        (Kind::Check, false),
+    ];
 
     #[test]
     fn both_locks_hold() {
-        for kind in [Kind::Agent, Kind::Check] {
-            assert_eq!(try_without(kind, None), Ok(()), "{}", kind.name());
+        for (kind, strict) in FORMS {
+            let name = kind.name();
+            assert_eq!(try_without(kind, strict, None), Ok(()), "{name}, {strict}");
         }
     }
 
     #[test]
     fn removing_any_deny_rule_is_noticed() {
-        for kind in [Kind::Agent, Kind::Check] {
-            let rules = system::deny_rules(kind);
-            assert!(rules > 1);
-            for i in 0..rules {
-                let result = try_without(kind, Some(i));
-                assert!(result.is_err(), "{}: nobody missed rule {i}", kind.name());
+        for (kind, strict) in FORMS {
+            let rules = system::deny_rules(kind, strict);
+            assert!(rules.len() > 1);
+            for rule in rules {
+                let result = try_without(kind, strict, Some(rule));
+                let name = kind.name();
+                assert!(
+                    result.is_err(),
+                    "{name}, {strict}: nobody missed rule {rule}"
+                );
             }
         }
     }

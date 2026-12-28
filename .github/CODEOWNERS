@@ -2,6 +2,7 @@
 /.github/        @masteroi
 /src/lock.rs     @masteroi
 /src/locks/      @masteroi
+/src/login.rs    @masteroi
 /src/process.rs  @masteroi
 /src/verify.rs   @masteroi
 /src/check.rs    @masteroi

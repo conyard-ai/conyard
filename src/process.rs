@@ -3,7 +3,7 @@
 use std::{
     collections::HashSet,
     ffi::OsStr,
-    io::{self, Read},
+    io::{self, Read, Write},
     os::unix::process::CommandExt,
     path::Path,
     process::{Child, Command, Stdio},
@@ -46,11 +46,29 @@ pub fn run_env(
     env: &[(&str, &OsStr)],
     limit: Duration,
 ) -> io::Result<Output> {
+    run_input(program, args, dir, env, "", limit)
+}
+
+/// Gives the program some input, for example a secret that must not be in its arguments.
+pub fn run_input(
+    program: &str,
+    args: &[&str],
+    dir: &Path,
+    env: &[(&str, &OsStr)],
+    input: &str,
+    limit: Duration,
+) -> io::Result<Output> {
     let mut child = command(program, args, dir, env)
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
+    let mut stdin = child.stdin.take().expect("stdin is piped");
+    let input = input.to_string();
+    // On its own thread, because a program may not read until it has written.
+    thread::spawn(move || {
+        let _ = stdin.write_all(input.as_bytes());
+    });
     let stdout = collect(child.stdout.take().expect("stdout is piped"));
     let stderr = collect(child.stderr.take().expect("stderr is piped"));
 

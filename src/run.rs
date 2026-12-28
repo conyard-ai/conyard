@@ -4,6 +4,7 @@ use crate::{
     check::{self, Report},
     intake::{Contract, TaskKind},
     lock::{self, Lock},
+    login,
     project::{Config, Project, TestFormat},
     queue::{Claim, State},
     runner::{self, LocalProvider, OpenCode, Progress, Stop},
@@ -149,6 +150,7 @@ pub fn execute(
                 None => runner::find_program("opencode")?,
             },
             model: &worker.model,
+            local: worker.local,
             time_limit: Duration::from_secs(worker.time_limit_s),
             silence: Duration::from_secs(worker.silence_s),
             step,
@@ -240,6 +242,7 @@ struct Job<'a> {
     run_dir: &'a Path,
     program: PathBuf,
     model: &'a str,
+    local: bool,
     time_limit: Duration,
     silence: Duration,
     step: &'a dyn Fn(State) -> Result<(), String>,
@@ -267,6 +270,21 @@ fn attempt(job: &Job, progress: &mut Progress) -> Result<Result<Accepted, Halt>,
     // In the agent's private folder, the one place both sides can reach in every lock.
     let socket = job.ws.private.join("s");
     let mut env = runner::private_env(&job.ws.private)?;
+    if !job.local {
+        // Twice the time, because a rejected result gets a second turn.
+        login::lend(
+            &job.program,
+            job.model,
+            &env,
+            &job.ws.private,
+            job.time_limit * 2,
+        )?;
+    }
+    let search = job.home.join(".local/share/opencode/bin/rg");
+    if search.exists() {
+        // Otherwise OpenCode would download it again for every attempt.
+        env.push(("OPENCODE_RIPGREP_PATH", search));
+    }
     env.push(check::socket_env(&socket));
     // The agent's one command is this same program under another name.
     let me = std::env::current_exe().map_err(|e| e.to_string())?;

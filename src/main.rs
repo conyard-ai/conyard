@@ -2,6 +2,7 @@ mod check;
 mod doctor;
 mod intake;
 mod lock;
+mod login;
 mod process;
 mod project;
 mod publish;

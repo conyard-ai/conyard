@@ -302,6 +302,8 @@ pub fn private_env(private: &Path) -> Result<Vec<(&'static str, PathBuf)>, Strin
         ("XDG_CONFIG_HOME", "config"),
         ("XDG_STATE_HOME", "state"),
         ("XDG_CACHE_HOME", "cache"),
+        // OpenCode's own place for logins and sessions. The user's stays out of reach.
+        ("XDG_DATA_HOME", "data"),
         ("TMPDIR", "tmp"),
     ] {
         let path = private.join(dir);
