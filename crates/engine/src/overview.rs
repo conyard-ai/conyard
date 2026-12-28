@@ -33,6 +33,8 @@ pub struct Card {
     pub step: Option<String>,
     /// Tests passed by the checks of the newest attempt.
     pub checks: Option<usize>,
+    /// Seconds the newest run took, from its `result.json`.
+    pub took: Option<u64>,
     pub flags: Vec<String>,
     pub pull_request: Option<String>,
     pub changed_at: i64,
@@ -97,6 +99,7 @@ fn card(
     // Also for a finished task, whose proof is in its newest run.
     let run_dir = work::newest_run(conyard_home, s.id);
     let result = run_dir.as_deref().and_then(read_result);
+    let took = result.as_ref().and_then(|r| r["seconds"].as_u64());
     let worker = s.worker.or_else(|| active.map(|a| a.worker));
     let local = result
         .as_ref()
@@ -140,6 +143,7 @@ fn card(
         attempt: n,
         step,
         checks,
+        took,
         flags,
         pull_request,
         changed_at: s.changed_at,
@@ -366,6 +370,59 @@ mod tests {
             (view.workers[1].state, view.workers[1].task),
             ("idle", None)
         );
+    }
+
+    #[test]
+    fn reads_the_seconds_of_the_newest_result_json() {
+        let home = tempfile::tempdir().unwrap();
+        let mut q = Queue::open(home.path()).unwrap();
+        let id = add(&mut q, "rev", "Cache category counts", 1);
+        drop(q);
+
+        for (n, json) in [
+            (1, r#"{"seconds": 90}"#),
+            (2, r#"{"seconds": 250, "flags": []}"#),
+        ] {
+            let dir = home
+                .path()
+                .join("runs")
+                .join(id.to_string())
+                .join(n.to_string());
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("result.json"), json).unwrap();
+        }
+
+        let view = read(home.path()).unwrap();
+        assert_eq!(
+            view.cards.iter().find(|c| c.id == id).unwrap().took,
+            Some(250)
+        );
+    }
+
+    #[test]
+    fn missing_or_broken_result_json_has_no_duration() {
+        let home = tempfile::tempdir().unwrap();
+        let mut q = Queue::open(home.path()).unwrap();
+        let missing = add(&mut q, "one", "No run folder", 1);
+        let broken = add(&mut q, "two", "Broken result", 1);
+        let no_seconds = add(&mut q, "three", "No seconds field", 1);
+        drop(q);
+
+        let bad = home.path().join("runs").join(broken.to_string()).join("1");
+        fs::create_dir_all(&bad).unwrap();
+        fs::write(bad.join("result.json"), "{not json").unwrap();
+        let plain = home
+            .path()
+            .join("runs")
+            .join(no_seconds.to_string())
+            .join("1");
+        fs::create_dir_all(&plain).unwrap();
+        fs::write(plain.join("result.json"), r#"{"flags": []}"#).unwrap();
+
+        let view = read(home.path()).unwrap();
+        for id in [missing, broken, no_seconds] {
+            assert_eq!(view.cards.iter().find(|c| c.id == id).unwrap().took, None);
+        }
     }
 
     #[test]

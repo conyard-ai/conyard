@@ -31,7 +31,7 @@
   {% endif %}
   {% if card.show_review %}
   <div class="extra facts">
-    <div class="fact-row">{% match card.checks_label %}{% when Some with (c) %}<span class="tag ok">{{ c }}</span>{% when None %}<span class="tag ok">tests passed</span>{% endmatch %}</div>
+    <div class="fact-row">{% match card.checks_label %}{% when Some with (c) %}<span class="tag ok">{{ c }}</span>{% when None %}<span class="tag ok">tests passed</span>{% endmatch %}{% match card.took_label %}{% when Some with (t) %}<span class="tag mono">{{ t }}</span>{% when None %}{% endmatch %}</div>
     <div class="fact-row">
       <span class="tag{% if card.has_flags %} flag{% endif %}">{{ card.flag_text }}</span>
       {% match card.pull_request %}{% when Some with (pr) %}{% match card.pull_request_url %}{% when Some with (url) %}<a class="link-btn" href="{{ url }}" target="_blank" rel="noreferrer">PR #{{ pr }}</a>{% when None %}<span class="tag">PR #{{ pr }}</span>{% endmatch %}{% when None %}{% endmatch %}
@@ -39,6 +39,6 @@
   </div>
   {% endif %}
   {% if card.show_done %}
-  <div class="extra"><div class="fact-row"><span class="tag ok">merged</span>{% match card.pull_request %}{% when Some with (pr) %}{% match card.pull_request_url %}{% when Some with (url) %}<a class="link-btn" href="{{ url }}" target="_blank" rel="noreferrer">PR #{{ pr }}</a>{% when None %}<span class="tag">PR #{{ pr }}</span>{% endmatch %}{% when None %}{% endmatch %}</div></div>
+  <div class="extra"><div class="fact-row"><span class="tag ok">merged</span>{% match card.took_label %}{% when Some with (t) %}<span class="tag mono">{{ t }}</span>{% when None %}{% endmatch %}{% match card.pull_request %}{% when Some with (pr) %}{% match card.pull_request_url %}{% when Some with (url) %}<a class="link-btn" href="{{ url }}" target="_blank" rel="noreferrer">PR #{{ pr }}</a>{% when None %}<span class="tag">PR #{{ pr }}</span>{% endmatch %}{% when None %}{% endmatch %}</div></div>
   {% endif %}
 </article>
