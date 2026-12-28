@@ -40,6 +40,48 @@ pub struct Report {
     pub ms: u128,
     /// Why the printed results cannot be believed.
     pub doubt: Option<String>,
+    pub steps: Vec<Step>,
+}
+
+/// One command of the checks.
+#[derive(Debug, Clone)]
+pub struct Step {
+    pub command: String,
+    pub passed: bool,
+    pub ended: String,
+    pub output: String,
+}
+
+impl Report {
+    /// What an agent needs to repair its work: first which checks failed, then their output.
+    /// The end of the full log is not enough, because later checks may pass and hide it.
+    pub fn brief(&self, max: usize) -> String {
+        let failed: Vec<&Step> = self.steps.iter().filter(|s| !s.passed).collect();
+        let mut text = if failed.is_empty() {
+            "All checks passed.\n".to_string()
+        } else {
+            format!("{} of {} checks FAILED.\n", failed.len(), self.steps.len())
+        };
+        for step in &self.steps {
+            let word = if step.passed { "passed" } else { "FAILED" };
+            text += &format!("- {word}: {} [{}]\n", step.command, step.ended);
+        }
+        let room = max.saturating_sub(text.len()) / failed.len().max(1);
+        // When all is well, the last check shows that new tests really ran.
+        let shown = if failed.is_empty() {
+            self.steps.iter().next_back().into_iter().collect()
+        } else {
+            failed
+        };
+        for step in shown {
+            text += &format!(
+                "\n$ {}\n{}\n",
+                step.command,
+                tail(step.output.trim_end(), room)
+            );
+        }
+        text
+    }
 }
 
 /// Runs every check on `files`. `tmp` is emptied first.
@@ -61,6 +103,7 @@ pub fn run(config: &Config, home: &Path, files: &Path, tmp: &Path) -> Result<Rep
         output: String::new(),
         ms: 0,
         doubt: None,
+        steps: Vec::new(),
     };
     for command in config.setup.iter().chain(&config.checks) {
         // One stream keeps names, results and errors in order.
@@ -85,7 +128,13 @@ pub fn run(config: &Config, home: &Path, files: &Path, tmp: &Path) -> Result<Rep
             None if out.timed_out => format!("stopped after {} s", config.timeout_s),
             None => "ended by a signal".into(),
         };
-        report.passed &= out.code == Some(0);
+        let mut step = Step {
+            command: command.clone(),
+            passed: out.code == Some(0),
+            ended: ended.clone(),
+            output: out.stdout.clone(),
+        };
+        report.passed &= step.passed;
         report.output += &format!("$ {command}\n{}\n[{ended}]\n", out.stdout.trim_end());
         if config.test_format != TestFormat::None {
             for (name, status) in parse_tests(&out.stdout) {
@@ -95,10 +144,13 @@ pub fn run(config: &Config, home: &Path, files: &Path, tmp: &Path) -> Result<Rep
                 && let Some(doubt) = doubt(&out.stdout)
             {
                 report.passed = false;
+                step.passed = false;
+                step.output += &format!("\n[{doubt}]\n");
                 report.output += &format!("[{doubt}]\n");
                 report.doubt = Some(doubt);
             }
         }
+        report.steps.push(step);
     }
     report.ms = start.elapsed().as_millis();
     Ok(report)
@@ -323,7 +375,7 @@ pub fn serve<T>(
                 match listener.accept() {
                     Ok((mut stream, _)) => {
                         let (code, text) = match answer() {
-                            Ok(r) => (i32::from(!r.passed), tail(&r.output, 8000)),
+                            Ok(r) => (i32::from(!r.passed), r.brief(8000)),
                             Err(e) => (2, format!("The checks could not run: {e}")),
                         };
                         let _ = stream.set_nonblocking(false);
@@ -413,6 +465,37 @@ mod tests {
                 ("unittests src/lib.rs: a::c".into(), Skip),
             ]
         );
+    }
+
+    #[test]
+    fn an_early_failure_is_shown_first() {
+        let step = |command: &str, passed: bool, output: &str| Step {
+            command: command.into(),
+            passed,
+            ended: format!("exit code {}", i32::from(!passed)),
+            output: output.into(),
+        };
+        let mut report = Report {
+            passed: false,
+            tests: Tests::new(),
+            output: String::new(),
+            ms: 0,
+            doubt: None,
+            steps: vec![
+                step("fmt", false, "Diff in a.rs"),
+                step("test", true, &"fine\n".repeat(5000)),
+            ],
+        };
+        let text = report.brief(2000);
+        assert!(
+            text.starts_with("1 of 2 checks FAILED.\n- FAILED: fmt"),
+            "{text}"
+        );
+        assert!(text.contains("Diff in a.rs") && !text.contains("fine"));
+        report.steps[0].output = "long\n".repeat(5000);
+        assert!(report.brief(2000).len() < 2200);
+        report.steps.remove(0);
+        assert!(report.brief(2000).starts_with("All checks passed."));
     }
 
     #[test]

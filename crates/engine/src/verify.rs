@@ -59,11 +59,14 @@ impl Verifier<'_> {
 
         let files = self.ws.fresh(Some(&self.patch()))?;
         let report = self.check(&files, "result")?;
-        if let Some(doubt) = report.doubt {
-            return Ok(Verdict::Rejected(doubt, report.output));
+        if let Some(doubt) = &report.doubt {
+            return Ok(Verdict::Rejected(doubt.clone(), report.brief(6000)));
         }
         if !report.passed {
-            return Ok(Verdict::Rejected("the checks fail".into(), report.output));
+            return Ok(Verdict::Rejected(
+                "the checks fail".into(),
+                report.brief(6000),
+            ));
         }
         if let Some(reason) = self.forged()? {
             return no(reason);
@@ -348,6 +351,7 @@ mod tests {
             output: String::new(),
             ms: 0,
             doubt: None,
+            steps: Vec::new(),
         }
     }
 
