@@ -59,9 +59,14 @@ impl Place {
                 }
                 Ok(worker)
             }
-            None => self.settings.workers.iter().find(|w| able(w) && awake(w)).ok_or_else(|| {
-                "no approved worker can run tasks yet. Add one with cli = \"opencode\" to settings.toml".into()
-            }),
+            None => self
+                .settings
+                .workers
+                .iter()
+                .find(|w| able(w) && awake(w))
+                .ok_or_else(|| {
+                    "no approved model can work now. Choose one with `conyard setup`".into()
+                }),
         }
     }
 

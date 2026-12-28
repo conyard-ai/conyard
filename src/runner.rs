@@ -271,9 +271,13 @@ impl LocalProvider {
         json!({ self.name.as_str(): self.entry })
     }
 
+    pub fn address(&self) -> Option<&str> {
+        self.entry["settings"]["baseURL"].as_str()
+    }
+
     /// False when nothing answers there, for example because it was stopped on purpose.
     pub fn answers(&self, dir: &Path) -> bool {
-        let Some(base) = self.entry["settings"]["baseURL"].as_str() else {
+        let Some(base) = self.address() else {
             return false;
         };
         let models = format!("{base}/models");

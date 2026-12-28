@@ -52,6 +52,7 @@ pub fn conyard_home(home: &Path) -> PathBuf {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
+    #[serde(default)]
     pub workers: Vec<Worker>,
 }
 
@@ -92,28 +93,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_hold_exactly_the_approved_models() {
+    fn a_new_user_has_approved_nothing() {
         let home = tempfile::tempdir().unwrap();
         let settings = Settings::load(home.path()).unwrap();
-        let models: Vec<_> = settings.workers.iter().map(|w| w.model.as_str()).collect();
-        assert_eq!(
-            models,
-            [
-                "magnitude/qwen4-35b",
-                "opencode-go/hy4-flash",
-                "claude-haiku-5-5",
-                "claude-opus-5-6"
-            ]
-        );
+        assert!(settings.workers.is_empty());
         assert!(home.path().join("settings.toml").exists());
     }
 
     #[test]
     fn unapproved_model_is_refused() {
-        let settings: Settings = toml::from_str(DEFAULT).unwrap();
-        assert!(settings.approved("hy4-flash").is_ok());
-        assert!(settings.approved("opencode-go/deepseek-v4-pro").is_err());
-        assert!(settings.approved("openrouter/tencent/hy4-flash").is_err());
+        let text = "[[workers]]\nname='fast'\ncli='opencode'\nmodel='one/model'\n";
+        let settings: Settings = toml::from_str(text).unwrap();
+        assert!(settings.approved("fast").is_ok() && settings.approved("one/model").is_ok());
+        // The same model from another provider is another model.
+        assert!(settings.approved("two/model").is_err());
+        assert!(settings.approved("one/model-pro").is_err());
     }
 
     #[test]

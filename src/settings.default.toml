@@ -1,25 +1,17 @@
-# Conyard settings for this Mac.
-# Only the models listed here can run. Conyard never changes this file.
-
-[[workers]]
-name = "dell-qwen4"
-cli = "opencode"
-model = "magnitude/qwen4-35b"
-local = true          # skipped when it does not answer
-time_limit_s = 2400
-silence_s = 600
-
-[[workers]]
-name = "hy4-flash"
-cli = "opencode"
-model = "opencode-go/hy4-flash"
-
-[[workers]]
-name = "haiku"
-cli = "claude"
-model = "claude-haiku-5-5"
-
-[[workers]]
-name = "opus"
-cli = "claude"
-model = "claude-opus-5-6"
+# Conyard settings for this computer.
+# Only the models listed here can run. Conyard never approves a model by itself:
+# add one with `conyard setup`, or copy an example and remove the # signs.
+# The first worker in the list is tried first.
+#
+# [[workers]]
+# name = "fast"                        # any short name
+# cli = "opencode"
+# model = "provider/model"             # as shown by `opencode models`
+#
+# [[workers]]
+# name = "mine"
+# cli = "opencode"
+# model = "my-server/my-model"         # a provider in ~/opencode.json
+# local = true                         # your own machine; skipped while it does not answer
+# time_limit_s = 2400
+# silence_s = 600

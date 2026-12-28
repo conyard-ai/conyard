@@ -126,7 +126,7 @@ Plain rules in one table, evaluated top to bottom. No model chooses the model.
 
 First, who is allowed. These always win:
 
-1. Remove every model not on the approved list: Opus, Haiku, Hy4 Flash (`opencode-go/hy4-flash`) and the Dell's Qwen4. An unapproved model cannot run, not even as a fallback or a live test. Only the user edits the list.
+1. Remove every model not on the approved list: Opus, Haiku, Hy4 Flash (`opencode-go/hy4-flash`) and the Dell's Qwen4. An unapproved model cannot run, not even as a fallback or a live test. Only the user edits the list. It starts empty, and `conyard setup` adds what the user picks; the names here are the owner's.
 2. Private project: remove free hosted models. The Dell is the user's own machine, so it may see private code.
 3. Remove workers that failed their last live test, are cooling down or are full.
 4. Remove workers past their usage limit. Hosted workers start nothing new at 50% of any usage window; a run already going may finish, but is stopped at 60%.
