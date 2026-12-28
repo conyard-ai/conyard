@@ -7,6 +7,8 @@ This session owns Conyard. The other session covers only the user's local setup 
 - Branches: work goes to `develop` (the default branch), releases go from `develop` to `master`. See AGENTS.md.
 - `conyard` works through a queue, survives crashes, runs on macOS and Linux, checks itself, and goes from an issue to a pull request. Next: the open P1 issues of M2.
 - The agent lock is an allowlist on macOS, and each attempt gets one lent login (`src/login.rs`). Next P1 issues: 32, 33, 45, 46, 85.
+- UI: docs/UI.md is the design. Build its steps 1 to 3 from the P1 and P2 issues of M5, one story per pull request, with Hy4 Flash through Conyard.
+- The local model does small tasks but not reviews yet (#114). Use `--worker hy4-flash` for reviews.
 - Work order and priorities are in CONTRIBUTING.md. Every finding becomes an issue.
 - Routine work on Conyard goes through Conyard itself, with Hy4 Flash or the local model. Claude designs, reviews and does the protected files.
 - CI needs only Linux. A Mac is used after merges.
