@@ -22,6 +22,12 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+/// Whether a task still counts as open: not merged, rejected or cancelled.
+/// Pure: no files, no state.
+pub fn is_open(state: State) -> bool {
+    !matches!(state, State::Merged | State::Rejected | State::Cancelled)
+}
+
 /// How often the user pressed Ctrl-C.
 static PRESSED: AtomicU32 = AtomicU32::new(0);
 
@@ -87,7 +93,7 @@ pub fn publish(id: i64) -> Result<(), String> {
 pub fn sync() -> Result<(), String> {
     let mut queue = open()?;
     publish::sync(&mut queue)?;
-    list_from(&queue)
+    list_from(&queue, false)
 }
 
 /// `conyard run`: adds a task and works on it right away. True when it is proven.
@@ -137,7 +143,7 @@ pub fn work(watch: bool, publish: bool) -> Result<bool, String> {
             publish_proven(&place, &mut queue)?;
         }
     }
-    list_from(&queue)?;
+    list_from(&queue, false)?;
     if queue.tasks()?.iter().any(|t| t.state == State::Queued) && !stopping() {
         println!("\nThe queued tasks wait, because a result in review changes the same files.");
     }
@@ -210,7 +216,7 @@ fn retire_runs(place: &Place, queue: &Queue) -> Result<(), String> {
     let ended: HashSet<i64> = queue
         .tasks()?
         .into_iter()
-        .filter(|t| matches!(t.state, State::Merged | State::Rejected | State::Cancelled))
+        .filter(|t| !is_open(t.state))
         .map(|t| t.id)
         .collect();
     let Ok(entries) = fs::read_dir(place.conyard_home.join("runs")) else {
@@ -449,13 +455,26 @@ fn open() -> Result<Queue, String> {
 
 /// `conyard list`
 pub fn list() -> Result<(), String> {
-    list_from(&open()?)
+    list_from(&open()?, false)
 }
 
-fn list_from(queue: &Queue) -> Result<(), String> {
-    let tasks = queue.tasks()?;
+/// `conyard list --open`
+pub fn list_open() -> Result<(), String> {
+    list_from(&open()?, true)
+}
+
+fn list_from(queue: &Queue, open_only: bool) -> Result<(), String> {
+    let tasks: Vec<Task> = queue
+        .tasks()?
+        .into_iter()
+        .filter(|t| !open_only || is_open(t.state))
+        .collect();
     if tasks.is_empty() {
-        println!("No tasks yet. Add one with: conyard add task.toml");
+        if open_only {
+            println!("No open tasks.");
+        } else {
+            println!("No tasks yet. Add one with: conyard add task.toml");
+        }
         return Ok(());
     }
     println!("{:>4}  {:<2}  {:<9}  GOAL", "ID", "P", "STATE");
@@ -665,6 +684,25 @@ mod tests {
 
     const OLD: Duration = Duration::from_secs(31 * 24 * 60 * 60);
     const RECENT: Duration = Duration::from_secs(2 * 24 * 60 * 60);
+
+    #[test]
+    fn is_open_covers_all_nine_states() {
+        let cases = [
+            (State::Proposed, true),
+            (State::Queued, true),
+            (State::Running, true),
+            (State::Checking, true),
+            (State::Review, true),
+            (State::NeedsYou, true),
+            (State::Merged, false),
+            (State::Rejected, false),
+            (State::Cancelled, false),
+        ];
+        assert_eq!(cases.len(), 9);
+        for (state, open) in cases {
+            assert_eq!(is_open(state), open, "{} was wrong", state.name());
+        }
+    }
 
     struct Fixture {
         _home: tempfile::TempDir,

@@ -114,7 +114,11 @@ enum Command {
     /// Learn from GitHub which pull requests were merged or closed
     Sync,
     /// List all tasks
-    List,
+    List {
+        /// Show only tasks that are not merged, rejected or cancelled
+        #[arg(long)]
+        open: bool,
+    },
     /// Show one task and what happened to it
     Show { id: i64 },
     /// Put a proven patch into the project's files
@@ -174,7 +178,12 @@ fn main() -> ExitCode {
             worker,
         } => review::run(number, watch, dry_run, &project, worker.as_deref()),
         Command::Sync => work::sync().map(|()| true),
-        Command::List => work::list().map(|()| true),
+        Command::List { open } => if open {
+            work::list_open()
+        } else {
+            work::list()
+        }
+        .map(|()| true),
         Command::Show { id } => work::show(id).map(|()| true),
         Command::Apply { id } => work::apply(id).map(|()| true),
         Command::Reject { id, why } => {
