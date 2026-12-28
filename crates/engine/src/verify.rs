@@ -46,6 +46,15 @@ impl Verifier<'_> {
 
     /// An error means Conyard itself could not check, not that the work is bad.
     pub fn verify(&self) -> Result<Verdict, String> {
+        // Tidy before collecting, so its edits are part of the patch and face every rule.
+        if let Some(text) = check::tidy(
+            self.config,
+            self.home,
+            &self.ws.files,
+            &self.ws.root.join("tidy-tmp"),
+        )? {
+            return Ok(Verdict::Rejected("the tidy command failed".into(), text));
+        }
         let changes = match self.ws.collect(&self.patch()) {
             Ok(changes) => changes,
             Err(e) => return no(e),

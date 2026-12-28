@@ -321,12 +321,23 @@ fn attempt(job: &Job, progress: &mut Progress) -> Result<Result<Accepted, Halt>,
     // Checks run on a copy, so what they write never lands in the result.
     let answer = || {
         let copy = job.ws.snapshot("asked")?;
-        check::run(
-            job.config,
-            &job.place.home,
-            &copy,
-            &job.ws.root.join("asked-tmp"),
-        )
+        let tmp = job.ws.root.join("asked-tmp");
+        if let Some(text) = check::tidy(job.config, &job.place.home, &copy, &tmp)? {
+            return Ok(Report {
+                passed: false,
+                tests: check::Tests::new(),
+                output: text.clone(),
+                ms: 0,
+                doubt: None,
+                steps: vec![check::Step {
+                    command: "tidy".into(),
+                    passed: false,
+                    ended: "the tidy command failed".into(),
+                    output: text,
+                }],
+            });
+        }
+        check::run(job.config, &job.place.home, &copy, &tmp)
     };
 
     let mut prompt = first_prompt(job)?;

@@ -84,18 +84,80 @@ impl Report {
     }
 }
 
-/// Runs every check on `files`. `tmp` is emptied first.
-pub fn run(config: &Config, home: &Path, files: &Path, tmp: &Path) -> Result<Report, String> {
+/// The offline lock that checks and tidy commands share. `tmp` is emptied first.
+fn check_lock(home: &Path, files: &Path, tmp: &Path) -> Result<Lock, String> {
     remove(tmp)?;
     fs::create_dir(tmp).map_err(|e| format!("cannot create {}: {e}", tmp.display()))?;
-    let lock = Lock {
+    Ok(Lock {
         kind: lock::Kind::Check,
         home: home.into(),
         work: files.into(),
         tmp: tmp.into(),
         bin: tmp.into(),
         program: "/usr/bin/true".into(),
+    })
+}
+
+/// Runs one command in `lock` with the same clean environment and time limit as the checks.
+fn command(command: &str, lock: &Lock, timeout_s: u64) -> Result<Step, String> {
+    // One stream keeps names, results and errors in order.
+    let script = format!("exec 2>&1\n{command}");
+    let args = lock.wrap(&["/bin/sh", "-c", &script]);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = process::run_env(
+        lock::SANDBOX,
+        &args,
+        &lock.work,
+        &[
+            ("TMPDIR", lock.tmp.as_os_str()),
+            ("CI", OsStr::new("1")),
+            // The lock hides the user's git settings, and git stops when it cannot read them.
+            ("GIT_CONFIG_GLOBAL", OsStr::new("/dev/null")),
+        ],
+        Duration::from_secs(timeout_s),
+    )
+    .map_err(|e| format!("cannot start a check: {e}"))?;
+    let ended = match out.code {
+        Some(code) => format!("exit code {code}"),
+        None if out.timed_out => format!("stopped after {timeout_s} s"),
+        None => "ended by a signal".into(),
     };
+    Ok(Step {
+        command: command.to_string(),
+        passed: out.code == Some(0),
+        ended,
+        output: out.stdout,
+    })
+}
+
+/// Runs tidy commands in the offline check lock. `Ok(Some(text))` describes the failed one.
+pub fn tidy(
+    config: &Config,
+    home: &Path,
+    files: &Path,
+    tmp: &Path,
+) -> Result<Option<String>, String> {
+    if config.fix.is_empty() {
+        return Ok(None);
+    }
+    let lock = check_lock(home, files, tmp)?;
+    for name in &config.fix {
+        let step = command(name, &lock, config.timeout_s)?;
+        if !step.passed {
+            return Ok(Some(format!(
+                "$ {}\n{}\n[{}]\n",
+                step.command,
+                tail(step.output.trim_end(), 2000),
+                step.ended
+            )));
+        }
+    }
+    Ok(None)
+}
+
+/// Runs every check on `files`. `tmp` is emptied first.
+pub fn run(config: &Config, home: &Path, files: &Path, tmp: &Path) -> Result<Report, String> {
+    let lock = check_lock(home, files, tmp)?;
     let start = Instant::now();
     let mut report = Report {
         passed: true,
@@ -105,43 +167,21 @@ pub fn run(config: &Config, home: &Path, files: &Path, tmp: &Path) -> Result<Rep
         doubt: None,
         steps: Vec::new(),
     };
-    for command in config.setup.iter().chain(&config.checks) {
-        // One stream keeps names, results and errors in order.
-        let script = format!("exec 2>&1\n{command}");
-        let args = lock.wrap(&["/bin/sh", "-c", &script]);
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let out = process::run_env(
-            lock::SANDBOX,
-            &args,
-            files,
-            &[
-                ("TMPDIR", tmp.as_os_str()),
-                ("CI", OsStr::new("1")),
-                // The lock hides the user's git settings, and git stops when it cannot read them.
-                ("GIT_CONFIG_GLOBAL", OsStr::new("/dev/null")),
-            ],
-            Duration::from_secs(config.timeout_s),
-        )
-        .map_err(|e| format!("cannot start a check: {e}"))?;
-        let ended = match out.code {
-            Some(code) => format!("exit code {code}"),
-            None if out.timed_out => format!("stopped after {} s", config.timeout_s),
-            None => "ended by a signal".into(),
-        };
-        let mut step = Step {
-            command: command.clone(),
-            passed: out.code == Some(0),
-            ended: ended.clone(),
-            output: out.stdout.clone(),
-        };
+    for name in config.setup.iter().chain(&config.checks) {
+        let mut step = command(name, &lock, config.timeout_s)?;
         report.passed &= step.passed;
-        report.output += &format!("$ {command}\n{}\n[{ended}]\n", out.stdout.trim_end());
+        report.output += &format!(
+            "$ {}\n{}\n[{}]\n",
+            step.command,
+            step.output.trim_end(),
+            step.ended
+        );
         if config.test_format != TestFormat::None {
-            for (name, status) in parse_tests(&out.stdout) {
+            for (name, status) in parse_tests(&step.output) {
                 add(&mut report.tests, name, status);
             }
-            if out.code == Some(0)
-                && let Some(doubt) = doubt(&out.stdout)
+            if step.passed
+                && let Some(doubt) = doubt(&step.output)
             {
                 report.passed = false;
                 step.passed = false;
@@ -437,6 +477,13 @@ mod tests {
 
     fn parsed(text: &str) -> Vec<(String, Status)> {
         parse_tests(text).into_iter().collect()
+    }
+
+    #[test]
+    fn tidy_does_nothing_without_fix_commands() {
+        let config: Config = toml::from_str("checks=['true']\ntest_format='none'\n").unwrap();
+        let at = Path::new("/nonexistent-for-tidy");
+        assert_eq!(tidy(&config, at, at, at).unwrap(), None);
     }
 
     #[test]
