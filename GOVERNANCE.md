@@ -22,4 +22,4 @@ Decisions are made in the open, on issues, with reasons. If people disagree, the
 
 ## As we grow
 
-When the first maintainer joins, the repository moves to a GitHub organization, so roles can be given to people and teams. Until then, the owner does the maintainer work.
+The repository belongs to the GitHub organization [conyard-ai](https://github.com/conyard-ai), so roles go to teams and not to one person's account. Until the first maintainer joins, the owner does the maintainer work.
