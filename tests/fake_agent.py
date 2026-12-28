@@ -70,6 +70,8 @@ elif behaviour == "replay":
     fix()
     sys.stdout.write(RECORDED)
 elif behaviour == "check":
+    if os.stat(os.environ["CONYARD_SOCKET"]).st_mode & 0o077:
+        sys.exit("other accounts could use the socket")
     before = check()[0]
     fix()
     code, output = check()

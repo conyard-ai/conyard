@@ -11,7 +11,10 @@ use std::{
     ffi::OsStr,
     fs,
     io::{self, Read, Write},
-    os::unix::net::{UnixListener, UnixStream},
+    os::unix::{
+        fs::PermissionsExt,
+        net::{UnixListener, UnixStream},
+    },
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
     thread,
@@ -310,6 +313,8 @@ pub fn serve<T>(
     remove(socket)?;
     let listener =
         UnixListener::bind(socket).map_err(|e| format!("cannot open the socket: {e}"))?;
+    // Its folder is closed to other accounts already; this is the second door.
+    fs::set_permissions(socket, fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let done = &AtomicBool::new(false);
     Ok(thread::scope(|s| {
