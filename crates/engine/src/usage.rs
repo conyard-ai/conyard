@@ -120,6 +120,37 @@ pub fn may_start(windows: &[Window], limit: f64) -> Result<Option<String>, Strin
     )))
 }
 
+/// One short line for a window, e.g. `5-hour: 52% used, resets in 1h 05m`.
+///
+/// The percentage is a whole number. A window without a percentage reads as
+/// `usage unknown`, never as 0% (PLAN section 6), and a reset time already
+/// passed reads as `resets now`. No reset time means no reset part.
+pub fn describe(window: &Window, now: i64) -> String {
+    let used = match window.used_percent.filter(|p| p.is_finite() && *p >= 0.0) {
+        Some(used) => format!("{:.0}% used", used),
+        None => return format!("{}: usage unknown", window.name),
+    };
+    match window.resets_at {
+        Some(at) if at > now => format!(
+            "{}: {}, resets in {}",
+            window.name,
+            used,
+            format_reset_in(at - now)
+        ),
+        Some(_) => format!("{}: {}, resets now", window.name, used),
+        None => format!("{}: {}", window.name, used),
+    }
+}
+
+/// A remaining time as `1h 05m`, or `2d 3h` when a day or more is left.
+fn format_reset_in(seconds: i64) -> String {
+    let days = seconds / 86_400;
+    if days > 0 {
+        return format!("{days}d {}h", (seconds % 86_400) / 3_600);
+    }
+    format!("{}h {:02}m", seconds / 3_600, (seconds % 3_600) / 60)
+}
+
 fn window_from(info: &Value) -> Option<Window> {
     let map = info.as_object()?;
     let name = ["rateLimitType", "rate_limit_type", "window", "name"]
@@ -306,5 +337,89 @@ mod tests {
         assert!(note.contains("weekly"), "{note}");
         assert!(note.contains("unknown"), "{note}");
         assert!(!note.contains("five_hour"), "{note}");
+    }
+
+    #[test]
+    fn describe_shows_used_percent_and_reset_time() {
+        let window = Window {
+            name: "5-hour".into(),
+            used_percent: Some(52.0),
+            resets_at: Some(1_000_000),
+        };
+        let now = 1_000_000 - (3_600 + 5 * 60);
+        assert_eq!(describe(&window, now), "5-hour: 52% used, resets in 1h 05m");
+    }
+
+    #[test]
+    fn describe_rounds_percentages_to_whole_numbers() {
+        let window = Window {
+            name: "weekly".into(),
+            used_percent: Some(79.6),
+            resets_at: None,
+        };
+        assert_eq!(describe(&window, 0), "weekly: 80% used");
+    }
+
+    #[test]
+    fn describe_omits_reset_part_when_reset_time_unknown() {
+        let window = Window {
+            name: "weekly".into(),
+            used_percent: Some(80.0),
+            resets_at: None,
+        };
+        assert_eq!(describe(&window, 0), "weekly: 80% used");
+    }
+
+    #[test]
+    fn describe_says_usage_unknown_without_a_percentage() {
+        let window = Window {
+            name: "5-hour".into(),
+            used_percent: None,
+            resets_at: Some(1_000_000),
+        };
+        assert_eq!(describe(&window, 0), "5-hour: usage unknown");
+    }
+
+    #[test]
+    fn describe_says_resets_now_when_the_reset_time_passed() {
+        let passed = Window {
+            name: "5-hour".into(),
+            used_percent: Some(52.0),
+            resets_at: Some(900_000),
+        };
+        assert_eq!(describe(&passed, 1_000_000), "5-hour: 52% used, resets now");
+
+        let exactly_now = Window {
+            name: "weekly".into(),
+            used_percent: Some(10.0),
+            resets_at: Some(1_000_000),
+        };
+        assert_eq!(
+            describe(&exactly_now, 1_000_000),
+            "weekly: 10% used, resets now"
+        );
+    }
+
+    #[test]
+    fn describe_shows_days_when_more_than_a_day_is_left() {
+        let window = Window {
+            name: "weekly".into(),
+            used_percent: Some(15.0),
+            resets_at: Some(2 * 86_400 + 3 * 3_600 + 1_000_000),
+        };
+        assert_eq!(
+            describe(&window, 1_000_000),
+            "weekly: 15% used, resets in 2d 3h"
+        );
+    }
+
+    #[test]
+    fn describe_treats_unusable_percentages_as_unknown() {
+        let nan = Window {
+            name: "5-hour".into(),
+            used_percent: Some(f64::NAN),
+            resets_at: None,
+        };
+        assert_eq!(describe(&nan, 0), "5-hour: usage unknown");
     }
 }
