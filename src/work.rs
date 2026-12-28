@@ -10,6 +10,7 @@ use crate::{
     runner,
     workspace::{Workspace, git},
 };
+use serde_json::Value;
 use std::{
     cell::RefCell,
     collections::HashSet,
@@ -454,9 +455,85 @@ fn one_line(text: &str) -> &str {
     text.trim().lines().next().unwrap_or("")
 }
 
+/// Up to 8 newest steps from the agent's raw output, in the same shape as queue events (PLAN section 11).
+fn recent_steps(conyard_home: &Path, id: i64) -> Vec<String> {
+    let dir = conyard_home.join("runs").join(id.to_string());
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let newest = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let name = name.to_str()?;
+            let n = name.parse::<i64>().ok()?;
+            (n.to_string() == name && entry.path().is_dir()).then_some(n)
+        })
+        .max();
+    let Some(n) = newest else {
+        return Vec::new();
+    };
+    let Ok(bytes) = fs::read(dir.join(n.to_string()).join("events.jsonl")) else {
+        return Vec::new();
+    };
+    step_lines(&String::from_utf8_lossy(&bytes))
+}
+
+/// Turns the text of one `events.jsonl` into the newest step lines. Pure: no files, no state.
+/// Unknown events, lines without a timestamp and a half-written last line are skipped.
+fn step_lines(text: &str) -> Vec<String> {
+    let mut first: Option<u64> = None;
+    let mut lines = Vec::new();
+    for raw in text.lines() {
+        let Ok(event) = serde_json::from_str::<Value>(raw) else {
+            continue;
+        };
+        let at = event["timestamp"].as_u64().map(|t| {
+            // OpenCode reports epoch milliseconds; epoch seconds or plain milliseconds work too.
+            let ms = if (1_000_000_000..100_000_000_000).contains(&t) {
+                t * 1000
+            } else {
+                t
+            };
+            let base = *first.get_or_insert(ms);
+            ms.saturating_sub(base) / 1000
+        });
+        let part = &event["part"];
+        let (tool, detail) = match event["type"].as_str() {
+            Some("text") => (
+                "says",
+                part["text"]
+                    .as_str()
+                    .unwrap_or("")
+                    .lines()
+                    .next()
+                    .unwrap_or(""),
+            ),
+            Some("tool_use") => {
+                let input = &part["state"]["input"];
+                let detail = ["command", "pattern", "path"]
+                    .into_iter()
+                    .find_map(|key| input[key].as_str())
+                    .unwrap_or("");
+                (part["tool"].as_str().unwrap_or("?"), detail)
+            }
+            _ => continue,
+        };
+        lines.push(step_line(at.unwrap_or(0), tool, detail));
+    }
+    let oldest = lines.len().saturating_sub(8);
+    lines[oldest..].to_vec()
+}
+
+fn step_line(seconds: u64, tool: &str, detail: &str) -> String {
+    let text = format!("{:>7} s  {:<10} {}", seconds, tool, detail.trim());
+    text.chars().filter(|c| !c.is_control()).take(80).collect()
+}
+
 /// `conyard show`
 pub fn show(id: i64) -> Result<(), String> {
-    let queue = open()?;
+    let place = Place::find()?;
+    let queue = Queue::open(&place.conyard_home)?;
     let t = queue.task(id)?;
     println!("Task {id} · P{} · {}", t.priority, t.state.name());
     println!("Project    {}", t.project);
@@ -471,6 +548,11 @@ pub fn show(id: i64) -> Result<(), String> {
     let first = events.first().map_or(0, |e| e.0);
     for (at, kind, data) in &events {
         println!("{:>7} s  {kind:<10} {}", at - first, one_line(data));
+    }
+    if matches!(t.state, State::Running | State::Checking) {
+        for line in recent_steps(&place.conyard_home, id) {
+            println!("{line}");
+        }
     }
     if let Some(patch) = queue.patch(id)? {
         println!("\nPatch: {patch}");
@@ -741,5 +823,87 @@ mod tests {
         f.file(&f.place.run_dir(cancelled, 1).join("events.jsonl"), RECENT);
         retire_runs(&f.place, &f.queue).unwrap();
         assert!(f.folder(cancelled).exists());
+    }
+
+    #[test]
+    fn step_lines_of_the_recorded_sample() {
+        let lines = step_lines(include_str!("../tests/fixtures/opencode-fix.jsonl"));
+        assert_eq!(lines.len(), 8);
+        assert_eq!(lines[0], "      4 s  edit       calc.py");
+        assert_eq!(lines[1], "      7 s  shell      conyard-check .");
+        assert_eq!(lines[2], "     12 s  shell      conyard-check");
+        assert_eq!(lines[3], "     16 s  glob       **/*conyard*");
+        assert_eq!(lines[4], "     19 s  shell      ls .");
+        assert_eq!(lines[5], "     23 s  read       ..");
+        assert_eq!(lines[6], "     27 s  read       calc.py");
+        assert!(
+            lines[7].starts_with("     31 s  says       Fixed `calc.py`"),
+            "{}",
+            lines[7]
+        );
+        assert!(!lines.iter().any(|l| l.contains("I'll start")));
+        for line in &lines {
+            assert!(line.chars().count() <= 80, "{line}");
+            assert!(!line.chars().any(char::is_control), "{line}");
+        }
+    }
+
+    #[test]
+    fn step_lines_tolerate_odd_lines_and_cut_to_80_chars() {
+        use serde_json::json;
+        let mut text = json!({
+            "type": "step_start",
+            "timestamp": 1_798_458_375_103_u64,
+            "part": {}
+        })
+        .to_string();
+        text.push('\n');
+        text.push_str(
+            &json!({
+                "type": "tool_use",
+                "timestamp": 1_798_458_375_603_u64,
+                "part": {
+                    "tool": "shell",
+                    "state": {"input": {"command": format!("conyard-check\t{}", "x".repeat(100))}}
+                }
+            })
+            .to_string(),
+        );
+        text.push('\n');
+        text.push_str(
+            &json!({
+                "type": "text",
+                "timestamp": 1_798_458_376_103_u64,
+                "part": {"text": "hello\u{001b}[31m there\nsecond line"}
+            })
+            .to_string(),
+        );
+        text.push_str("\n{\"type\":\"tool_use\",\"timestamp\":1798458377");
+
+        let lines = step_lines(&text);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[0].chars().count(), 80);
+        assert!(
+            lines[0].starts_with("      0 s  shell      conyard-check"),
+            "{}",
+            lines[0]
+        );
+        assert_eq!(lines[1], "      1 s  says       hello[31m there");
+        assert!(!lines.iter().any(|l| l.contains("second line")));
+        assert!(!lines.iter().any(|l| l.chars().any(char::is_control)));
+    }
+
+    #[test]
+    fn recent_steps_reads_the_newest_run_folder_or_nothing() {
+        let mut f = Fixture::new();
+        let id = f.add("steps");
+        assert!(recent_steps(&f.place.conyard_home, id).is_empty());
+        fs::create_dir_all(f.place.run_dir(id, 1)).unwrap();
+        fs::write(f.place.run_dir(id, 1).join("events.jsonl"), "not json").unwrap();
+        assert!(recent_steps(&f.place.conyard_home, id).is_empty());
+        fs::create_dir_all(f.place.run_dir(id, 2)).unwrap();
+        let sample = include_str!("../tests/fixtures/opencode-fix.jsonl");
+        fs::write(f.place.run_dir(id, 2).join("events.jsonl"), sample).unwrap();
+        assert_eq!(recent_steps(&f.place.conyard_home, id), step_lines(sample));
     }
 }
