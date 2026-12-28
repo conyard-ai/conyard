@@ -60,6 +60,13 @@
   border-color: var(--amber); font-weight: 600; }
 .link-btn { font: 600 10px var(--mono); color: var(--text); text-decoration: underline;
   text-underline-offset: 2px; }
+.preview-pop { position: fixed; z-index: 50; width: min(340px, calc(100vw - 16px));
+  background: var(--surface); border: 1px solid var(--line); border-radius: 7px;
+  box-shadow: var(--shadow); padding: 8px 10px; font-size: 11px; line-height: 1.4;
+  pointer-events: none; }
+.pop-row { margin: 0 0 4px; word-break: break-word; }
+.pop-row b { color: var(--muted); font-weight: 650; }
+.pop-row:last-child { margin-bottom: 0; }
 .card--changed { background: var(--amber-soft); border-color: var(--amber); }
 .card--new { animation: card-in .25s ease-out; }
 @keyframes card-in { from { opacity: 0; } to { opacity: 1; } }

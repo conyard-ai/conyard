@@ -5,11 +5,16 @@ use axum::{
     http::{Method, Request, StatusCode, header},
     response::Response,
 };
+use conyard_engine::{
+    intake::Contract,
+    queue::{New, Queue},
+};
 use conyard_web::server::auth::{COOKIE, Sources, TOKEN_FILE};
 use conyard_web::server::{AppState, address, auth, router};
 use std::{
     fs, io,
     os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicU8, AtomicU64, Ordering},
@@ -48,14 +53,13 @@ struct Harness {
 
 impl Harness {
     fn new() -> Self {
+        Self::with_home(PathBuf::from("/nonexistent-conyard"))
+    }
+
+    fn with_home(home: PathBuf) -> Self {
         let (src, seconds, _) = sources();
         Self {
-            state: AppState::new(
-                std::path::Path::new("/nonexistent-conyard"),
-                PORT,
-                TOKEN.to_string(),
-                src,
-            ),
+            state: AppState::new(&home, PORT, TOKEN.to_string(), src),
             seconds,
         }
     }
@@ -464,4 +468,94 @@ async fn built_in_assets_are_public_and_always_have_security_headers() {
     assert!(html.contains("/assets/tokens.css"), "{html}");
     assert!(html.contains("/assets/parts.css"), "{html}");
     assert!(!html.contains(TOKEN));
+}
+
+#[tokio::test]
+async fn task_routes_need_login_and_unknown_ids_get_a_404_page() {
+    let h = Harness::new();
+    for path in [
+        "/tasks/1",
+        "/tasks/abc",
+        "/tasks/1/events",
+        "/tasks/abc/events",
+    ] {
+        let resp = h.get(path, None).await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER, "{path}");
+        assert_eq!(resp.headers().get(header::LOCATION).unwrap(), "/login");
+        assert_headers(&resp);
+        assert_no_token(resp, TOKEN).await;
+    }
+
+    let cookie = h.signed_in().await;
+    for path in ["/tasks/1", "/tasks/abc", "/tasks/-2"] {
+        let resp = h.get(path, Some(&cookie)).await;
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{path}");
+        assert_headers(&resp);
+        let html = text(resp).await;
+        assert!(html.contains("Task not found"), "{html}");
+        assert!(html.contains("Back to board"), "{html}");
+        assert!(!html.contains("<script>") && !html.contains("style="));
+    }
+    let sse = h.get("/tasks/abc/events", Some(&cookie)).await;
+    assert_eq!(sse.status(), StatusCode::NOT_FOUND);
+    assert_headers(&sse);
+}
+
+#[tokio::test]
+async fn task_panel_escapes_task_text_and_serves_its_assets_and_stream() {
+    let home = tempfile::tempdir().unwrap();
+    let mut q = Queue::open(home.path()).unwrap();
+    let contract = Contract::parse(
+        "goal='Fix <script>alert(1)</script> tax'\ndone_when='totals match'\nkind='code'\npaths=['src/tax.rs']",
+    )
+    .unwrap();
+    let (id, _) = q
+        .add(&New {
+            project: Path::new("/projects/demo"),
+            source: "github",
+            source_key: "42",
+            contract: &contract,
+            worker: Some("local-w"),
+            priority: 0,
+        })
+        .unwrap();
+    drop(q);
+
+    let h = Harness::with_home(home.path().to_path_buf());
+    let cookie = h.signed_in().await;
+    let resp = h.get(&format!("/tasks/{id}"), Some(&cookie)).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_headers(&resp);
+    let html = text(resp).await;
+    assert!(
+        html.contains("Fix &#60;script&#62;alert(1)&#60;/script&#62; tax"),
+        "{html}"
+    );
+    assert!(!html.contains("<script>alert(1)</script>"));
+    assert!(html.contains("totals match"));
+    for control in ["All", "Steps", "Checks", "Decisions", "Newest first"] {
+        assert!(html.contains(control), "missing {control}");
+    }
+    assert!(html.contains("data-events=\"/tasks/1/events\""));
+    assert!(html.contains("/assets/panel.css") && html.contains("/assets/panel.js"));
+
+    let sse = h.get(&format!("/tasks/{id}/events"), Some(&cookie)).await;
+    assert_eq!(sse.status(), StatusCode::OK);
+    assert_eq!(
+        sse.headers().get(header::CONTENT_TYPE).unwrap(),
+        "text/event-stream"
+    );
+    assert_headers(&sse);
+
+    for (path, expected) in [
+        ("/assets/panel.css", include_str!("../assets/panel.css")),
+        ("/assets/panel.js", include_str!("../assets/panel.js")),
+        ("/assets/board.css", include_str!("../assets/board.css")),
+        ("/assets/board.js", include_str!("../assets/board.js")),
+    ] {
+        let resp = h.get(path, None).await;
+        assert_eq!(resp.status(), StatusCode::OK, "{path}");
+        assert_headers(&resp);
+        assert_eq!(text(resp).await, expected, "{path}");
+    }
 }

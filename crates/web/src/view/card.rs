@@ -28,6 +28,12 @@ pub struct CardView {
     pub show_done: bool,
     pub checks_label: Option<String>,
     pub took_label: Option<String>,
+    /// Full contract and recent history for the hidden hover preview.
+    pub done_when: String,
+    pub preview_time: String,
+    pub preview_attempt: String,
+    pub tokens_label: String,
+    pub preview_steps: Vec<String>,
     pub flag_text: String,
     pub has_flags: bool,
     pub pull_request: Option<String>,
@@ -60,6 +66,29 @@ pub fn from_card(card: &overview::Card) -> CardView {
     } else {
         format!("{} flags", card.flags.len())
     };
+    let preview_time = if working {
+        match card.seconds {
+            Some(s) => format!("running {}", format_time(s)),
+            None => "running".to_string(),
+        }
+    } else {
+        match card.waiting {
+            Some(s) => format!("waiting {}", format_time(s)),
+            None => "waiting".to_string(),
+        }
+    };
+    let preview_attempt = match card.attempt {
+        Some(n) => format!("attempt {n}"),
+        None => "no attempt yet".to_string(),
+    };
+    let tokens_label = if card.tokens_in == 0 && card.tokens_out == 0 {
+        "no tokens yet".to_string()
+    } else {
+        format!(
+            "{} tokens in · {} tokens out",
+            card.tokens_in, card.tokens_out
+        )
+    };
     CardView {
         id: card.id,
         priority: card.priority,
@@ -84,6 +113,11 @@ pub fn from_card(card: &overview::Card) -> CardView {
         show_done: card.state == Merged,
         checks_label: card.checks.map(|n| format!("{n} tests passed")),
         took_label,
+        done_when: card.done_when.clone(),
+        preview_time,
+        preview_attempt,
+        tokens_label,
+        preview_steps: card.recent_steps.clone(),
         flag_text,
         has_flags: !card.flags.is_empty(),
         pull_request,
@@ -115,6 +149,7 @@ mod tests {
         overview::Card {
             id: 42,
             goal: "Fix cart tax rounding".into(),
+            done_when: "three-item totals match".into(),
             priority: 0,
             project: "demo-shop".into(),
             issue: Some(126),
@@ -123,10 +158,14 @@ mod tests {
             worker: Some("local-w".into()),
             local: Some(true),
             seconds: None,
+            waiting: Some(80),
             attempt: None,
             step: None,
+            recent_steps: Vec::new(),
             checks: None,
             took: None,
+            tokens_in: 0,
+            tokens_out: 0,
             flags: Vec::new(),
             pull_request: None,
             changed_at: 100,
@@ -146,6 +185,9 @@ mod tests {
         c.seconds = Some(134);
         c.attempt = Some(2);
         c.step = Some("edit src/work.rs".into());
+        c.recent_steps = vec!["read src/a.rs".into(), "edit src/work.rs".into()];
+        c.tokens_in = 12;
+        c.tokens_out = 34;
         let view = from_card(&c);
         assert!(view.show_progress && view.working);
         assert_eq!(view.elapsed.as_deref(), Some("2m 14s"));
@@ -155,6 +197,19 @@ mod tests {
         );
         assert_eq!(view.chip_word, "working");
         assert_eq!(view.state, "running");
+        assert_eq!(view.preview_time, "running 2m 14s");
+        assert_eq!(view.preview_attempt, "attempt 2");
+        assert_eq!(view.tokens_label, "12 tokens in · 34 tokens out");
+        assert_eq!(view.preview_steps.len(), 2);
+    }
+
+    #[test]
+    fn a_waiting_card_previews_its_waiting_time_and_contract() {
+        let view = from_card(&card(queue::State::Queued));
+        assert_eq!(view.preview_time, "waiting 1m 20s");
+        assert_eq!(view.done_when, "three-item totals match");
+        assert_eq!(view.preview_attempt, "no attempt yet");
+        assert_eq!(view.tokens_label, "no tokens yet");
     }
 
     #[test]

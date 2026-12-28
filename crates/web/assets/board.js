@@ -86,6 +86,7 @@ function highlight(old, live) {
 }
 
 function apply(html) {
+  closePreview();
   const live = document.getElementById('live');
   const old = before();
   const tpl = document.createElement('template');
@@ -95,6 +96,76 @@ function apply(html) {
   animate(old, live);
   highlight(old, live);
   loadedAt = Date.now();
+}
+
+// Hover preview: copied from the card's hidden element with textContent only.
+const touch = () => matchMedia('(hover: none), (pointer: coarse)').matches;
+let pop = null, timer = null, hovered = null;
+
+function closePreview() {
+  clearTimeout(timer);
+  timer = null;
+  hovered = null;
+  if (pop) pop.hidden = true;
+}
+
+function showPreview(card) {
+  if (touch()) return;
+  const src = card.querySelector('.preview');
+  if (!src) return;
+  if (!pop) {
+    pop = document.createElement('div');
+    pop.className = 'preview-pop';
+    pop.id = 'preview-pop';
+    pop.setAttribute('role', 'tooltip');
+    pop.hidden = true;
+    document.body.append(pop);
+  }
+  pop.replaceChildren();
+  src.querySelectorAll('.preview-row').forEach(row => {
+    const line = document.createElement('div');
+    line.className = 'pop-row';
+    const key = document.createElement('b');
+    key.textContent = `${row.dataset.field}: `;
+    line.append(key, document.createTextNode(row.textContent || ''));
+    pop.append(line);
+  });
+  pop.hidden = false;
+  const r = card.getBoundingClientRect();
+  const w = pop.offsetWidth, h = pop.offsetHeight, pad = 8;
+  let left = r.right + 10;
+  if (left + w > innerWidth - pad) left = r.left - 10 - w;
+  left = Math.max(pad, Math.min(left, innerWidth - w - pad));
+  pop.style.left = `${left}px`;
+  pop.style.top = `${Math.max(pad, Math.min(r.top, innerHeight - h - pad))}px`;
+  hovered = card;
+}
+
+function previews() {
+  const live = document.getElementById('live');
+  const cardOf = e => e.target instanceof Element ? e.target.closest('.card') : null;
+  live.addEventListener('mouseover', e => {
+    const card = cardOf(e);
+    if (!card || touch() || card === hovered) return;
+    clearTimeout(timer);
+    hovered = null;
+    timer = setTimeout(() => showPreview(card), 400);
+  });
+  live.addEventListener('mouseout', e => {
+    const card = cardOf(e);
+    if (card && !card.contains(e.relatedTarget)) closePreview();
+  });
+  live.addEventListener('focusin', e => {
+    const card = cardOf(e);
+    if (card) { clearTimeout(timer); showPreview(card); }
+  });
+  live.addEventListener('focusout', e => {
+    const card = cardOf(e);
+    if (card && !card.contains(e.relatedTarget)) closePreview();
+  });
+  addEventListener('keydown', e => { if (e.key === 'Escape') closePreview(); });
+  addEventListener('scroll', closePreview, true);
+  addEventListener('resize', closePreview);
 }
 
 function tick() {
@@ -139,5 +210,6 @@ document.getElementById('theme').addEventListener('click', () => {
   try { localStorage.setItem(KEY, dark ? 'dark' : 'light'); } catch (_) { /* private mode */ }
 });
 
+previews();
 connect();
 setInterval(tick, 1000);

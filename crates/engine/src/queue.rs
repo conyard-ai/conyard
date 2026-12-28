@@ -214,6 +214,7 @@ pub struct Publication {
 pub struct Summary {
     pub id: i64,
     pub goal: String,
+    pub done_when: String,
     pub project: String,
     pub worker: Option<String>,
     pub state: State,
@@ -223,6 +224,19 @@ pub struct Summary {
     pub changed_at: i64,
 }
 
+/// One recorded attempt, read only (for the task panel).
+#[derive(Debug, Clone)]
+pub struct AttemptRow {
+    pub id: i64,
+    pub n: i64,
+    pub worker: String,
+    pub started_at: i64,
+    pub ended_at: Option<i64>,
+    pub stop_reason: Option<String>,
+    pub tokens_in: u64,
+    pub tokens_out: u64,
+}
+
 /// The attempt that currently holds a running or checking task.
 #[derive(Debug, Clone)]
 pub struct Active {
@@ -230,6 +244,9 @@ pub struct Active {
     pub worker: String,
     pub started_at: i64,
 }
+
+/// One event of a task: when, in which attempt, its kind and its details.
+pub type Happening = (i64, Option<i64>, String, String);
 
 pub struct Queue {
     db: Connection,
@@ -285,14 +302,13 @@ impl Queue {
         let mut out = Vec::new();
         while let Some(r) = rows.next().map_err(text)? {
             let contract: String = r.get(1).map_err(text)?;
-            let goal = serde_json::from_str::<serde_json::Value>(&contract)
-                .ok()
-                .and_then(|v| v["goal"].as_str().map(String::from))
-                .unwrap_or_default();
+            let parsed = serde_json::from_str::<serde_json::Value>(&contract).unwrap_or_default();
+            let field = |name: &str| parsed[name].as_str().map(String::from).unwrap_or_default();
             let state: String = r.get(4).map_err(text)?;
             out.push(Summary {
                 id: r.get(0).map_err(text)?,
-                goal,
+                goal: field("goal"),
+                done_when: field("done_when"),
                 project: r.get(2).map_err(text)?,
                 worker: r.get(3).map_err(text)?,
                 state: State::parse(&state)?,
@@ -392,6 +408,48 @@ impl Queue {
             .map_err(text)?;
         let rows = q
             .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(text)?;
+        rows.collect::<Result<_, _>>().map_err(text)
+    }
+
+    /// Events with the attempt number they belong to, in recorded order.
+    pub fn timeline(&self, id: i64) -> Result<Vec<Happening>, String> {
+        let mut q = self
+            .db
+            .prepare(
+                "SELECT e.at, a.n, e.kind, e.data FROM events e
+                 LEFT JOIN attempts a ON a.id = e.attempt_id
+                 WHERE e.task_id = ?1 ORDER BY e.id",
+            )
+            .map_err(text)?;
+        let rows = q
+            .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .map_err(text)?;
+        rows.collect::<Result<_, _>>().map_err(text)
+    }
+
+    /// Every attempt of a task, oldest first.
+    pub fn attempts(&self, id: i64) -> Result<Vec<AttemptRow>, String> {
+        let mut q = self
+            .db
+            .prepare(
+                "SELECT id, n, worker, started_at, ended_at, stop_reason, tokens_in, tokens_out
+                 FROM attempts WHERE task_id = ?1 ORDER BY n",
+            )
+            .map_err(text)?;
+        let rows = q
+            .query_map([id], |r| {
+                Ok(AttemptRow {
+                    id: r.get(0)?,
+                    n: r.get(1)?,
+                    worker: r.get(2)?,
+                    started_at: r.get(3)?,
+                    ended_at: r.get(4)?,
+                    stop_reason: r.get(5)?,
+                    tokens_in: r.get::<_, i64>(6)? as u64,
+                    tokens_out: r.get::<_, i64>(7)? as u64,
+                })
+            })
             .map_err(text)?;
         rows.collect::<Result<_, _>>().map_err(text)
     }

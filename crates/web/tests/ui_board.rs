@@ -7,6 +7,7 @@ fn card(id: i64, state: queue::State) -> overview::Card {
     overview::Card {
         id,
         goal: format!("Goal {id}"),
+        done_when: format!("Goal {id} passes checks"),
         priority: 2,
         project: "demo-shop".into(),
         issue: Some(100 + id as u64),
@@ -15,10 +16,14 @@ fn card(id: i64, state: queue::State) -> overview::Card {
         worker: Some("local-w".into()),
         local: Some(true),
         seconds: None,
+        waiting: Some(42),
         attempt: None,
         step: None,
+        recent_steps: Vec::new(),
         checks: None,
         took: None,
+        tokens_in: 0,
+        tokens_out: 0,
         flags: Vec::new(),
         pull_request: None,
         changed_at: 1000 + id,
@@ -38,6 +43,13 @@ fn fixture() -> overview::Overview {
     running.seconds = Some(134);
     running.attempt = Some(2);
     running.step = Some("edit src/work.rs".into());
+    running.recent_steps = vec![
+        "read src/a.rs".into(),
+        "edit src/work.rs".into(),
+        "says <b>ready</b>".into(),
+    ];
+    running.tokens_in = 120;
+    running.tokens_out = 34;
     cards.push(running);
     let mut needs = card(309, queue::State::NeedsYou);
     needs.reason = Some("Create a stub order or ignore unknown refunds?".into());
@@ -64,13 +76,13 @@ fn fixture() -> overview::Overview {
                 name: "local-w".into(),
                 local: true,
                 state: "working",
-                task: Some(311),
+                tasks: vec![311],
             },
             overview::WorkerInfo {
                 name: "host-w".into(),
                 local: false,
                 state: "idle",
-                task: None,
+                tasks: Vec::new(),
             },
         ],
     }
@@ -159,6 +171,40 @@ fn the_page_has_no_external_address_or_inline_script_or_style() {
 }
 
 #[test]
+fn every_goal_links_to_its_task_and_carries_a_hidden_preview() {
+    let html = board::page(&fixture()).unwrap();
+    assert!(
+        html.contains("<a class=\"card-open\" href=\"/tasks/320\">"),
+        "{html}"
+    );
+    assert!(
+        html.contains("<a class=\"card-open\" href=\"/tasks/311\">"),
+        "{html}"
+    );
+    assert!(html.contains("<div class=\"preview\" hidden>"), "{html}");
+    assert!(
+        html.contains("data-field=\"Done when\">Goal 311 passes checks"),
+        "{html}"
+    );
+    assert!(
+        html.contains("data-field=\"Time\">running 2m 14s"),
+        "{html}"
+    );
+    assert!(html.contains("data-field=\"Attempt\">attempt 2"), "{html}");
+    assert!(
+        html.contains("data-field=\"Tokens\">120 tokens in · 34 tokens out"),
+        "{html}"
+    );
+    assert!(html.contains("data-field=\"Step\">read src/a.rs"), "{html}");
+    assert!(
+        html.contains("data-field=\"Step\">says &#60;b&#62;ready&#60;/b&#62;"),
+        "{html}"
+    );
+    assert!(!html.contains("says <b>ready</b>"));
+    assert_eq!(html.matches("data-field=\"Step\"").count(), 3);
+}
+
+#[test]
 fn live_is_only_the_strip_and_the_columns() {
     let data = fixture();
     let all = board::page(&data).unwrap();
@@ -170,4 +216,31 @@ fn live_is_only_the_strip_and_the_columns() {
         assert!(part.contains(&format!("data-column=\"{key}\"")));
     }
     assert!(all.contains(&part), "the live part does not match the page");
+}
+
+#[test]
+fn the_worker_strip_shows_every_task_a_worker_does() {
+    let html = board::page(&fixture()).unwrap();
+    assert!(
+        html.contains("<p class=\"worker-tile__now\">Task #311</p>"),
+        "{html}"
+    );
+    assert!(
+        html.contains("<p class=\"worker-tile__now\">No task</p>"),
+        "{html}"
+    );
+
+    let mut many = fixture();
+    many.workers[0].tasks = vec![8, 9];
+    many.workers[1].tasks = vec![10];
+    let html = board::page(&many).unwrap();
+    assert!(
+        html.contains("<p class=\"worker-tile__now\">Tasks #8, #9</p>"),
+        "{html}"
+    );
+    assert!(
+        html.contains("<p class=\"worker-tile__now\">Task #10</p>"),
+        "{html}"
+    );
+    assert!(!html.contains("No task"), "{html}");
 }

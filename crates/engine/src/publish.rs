@@ -236,8 +236,9 @@ fn describe(c: &Contract, result: &Value, log: &str, issue: Option<&str>) -> Str
     text
 }
 
-/// Learns which pull requests were merged or closed.
-pub fn sync(queue: &mut Queue) -> Result<(), String> {
+/// Learns which pull requests were merged or closed, and returns the changes.
+pub fn sync_changes(queue: &mut Queue) -> Result<Vec<(i64, State)>, String> {
+    let mut changes = Vec::new();
     for task in queue.tasks()? {
         let Some(url) = queue.publication(task.id)?.and_then(|p| p.url) else {
             continue;
@@ -262,7 +263,15 @@ pub fn sync(queue: &mut Queue) -> Result<(), String> {
             tool("git", &["fetch", "-q", "origin"], root)?;
         }
         queue.decide(task.id, to, Some(&url))?;
-        println!("Task {} is now {}.", task.id, to.name());
+        changes.push((task.id, to));
+    }
+    Ok(changes)
+}
+
+/// Learns which pull requests were merged or closed, and prints each change once.
+pub fn sync(queue: &mut Queue) -> Result<(), String> {
+    for (id, to) in sync_changes(queue)? {
+        println!("Task {id} is now {}.", to.name());
     }
     Ok(())
 }

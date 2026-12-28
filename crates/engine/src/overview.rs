@@ -18,6 +18,7 @@ use std::{
 pub struct Card {
     pub id: i64,
     pub goal: String,
+    pub done_when: String,
     pub priority: i64,
     /// Last folder name only, never a full path.
     pub project: String,
@@ -28,13 +29,19 @@ pub struct Card {
     pub local: Option<bool>,
     /// Seconds since the running attempt started.
     pub seconds: Option<u64>,
+    /// Seconds since the task last changed, for a card that is not running.
+    pub waiting: Option<u64>,
     pub attempt: Option<i64>,
     /// Newest step from `events.jsonl` of the running attempt, such as "edit src/work.rs".
     pub step: Option<String>,
+    /// Last three plain steps of the newest attempt, for the hover preview.
+    pub recent_steps: Vec<String>,
     /// Tests passed by the checks of the newest attempt.
     pub checks: Option<usize>,
     /// Seconds the newest run took, from its `result.json`.
     pub took: Option<u64>,
+    pub tokens_in: u64,
+    pub tokens_out: u64,
     pub flags: Vec<String>,
     pub pull_request: Option<String>,
     pub changed_at: i64,
@@ -46,7 +53,8 @@ pub struct WorkerInfo {
     pub local: bool,
     /// "working" or "idle".
     pub state: &'static str,
-    pub task: Option<i64>,
+    /// Every task this worker is running or checking now.
+    pub tasks: Vec<i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -98,6 +106,8 @@ fn card(
         .and_then(|a| u64::try_from(now.saturating_sub(a.started_at)).ok());
     // Also for a finished task, whose proof is in its newest run.
     let run_dir = work::newest_run(conyard_home, s.id);
+    // The number of the newest attempt, also for a finished task.
+    let newest = n.or_else(|| run_dir.as_ref()?.file_name()?.to_str()?.parse().ok());
     let result = run_dir.as_deref().and_then(read_result);
     let took = result.as_ref().and_then(|r| r["seconds"].as_u64());
     let worker = s.worker.or_else(|| active.map(|a| a.worker));
@@ -129,9 +139,16 @@ fn card(
         .and_then(|q| q.publication(s.id).ok().flatten())
         .and_then(|p| p.url);
     let step = run_dir.as_deref().and_then(newest_step);
+    let recent_steps = run_dir
+        .as_deref()
+        .map(recent_step_texts)
+        .unwrap_or_default();
+    let waiting = (!matches!(s.state, queue::State::Running | queue::State::Checking))
+        .then(|| u64::try_from(now.saturating_sub(s.changed_at)).unwrap_or(0));
     Card {
         id: s.id,
         goal: s.goal,
+        done_when: s.done_when,
         priority: s.priority,
         project: folder(&s.project),
         issue,
@@ -140,10 +157,20 @@ fn card(
         worker,
         local,
         seconds,
-        attempt: n,
+        waiting,
+        attempt: newest,
         step,
+        recent_steps,
         checks,
         took,
+        tokens_in: result
+            .as_ref()
+            .and_then(|r| r["tokens_in"].as_u64())
+            .unwrap_or(0),
+        tokens_out: result
+            .as_ref()
+            .and_then(|r| r["tokens_out"].as_u64())
+            .unwrap_or(0),
         flags,
         pull_request,
         changed_at: s.changed_at,
@@ -155,17 +182,22 @@ fn workers(settings: &Settings, cards: &[Card]) -> Vec<WorkerInfo> {
         .workers
         .iter()
         .map(|w| {
-            let task = cards.iter().find(|c| {
-                matches!(c.state, queue::State::Running | queue::State::Checking)
-                    && c.worker
-                        .as_deref()
-                        .is_some_and(|name| name == w.name || name == w.model)
-            });
+            let mut tasks: Vec<i64> = cards
+                .iter()
+                .filter(|c| {
+                    matches!(c.state, queue::State::Running | queue::State::Checking)
+                        && c.worker
+                            .as_deref()
+                            .is_some_and(|name| name == w.name || name == w.model)
+                })
+                .map(|c| c.id)
+                .collect();
+            tasks.sort_unstable();
             WorkerInfo {
                 name: w.name.clone(),
                 local: w.local,
-                state: if task.is_some() { "working" } else { "idle" },
-                task: task.map(|c| c.id),
+                state: if tasks.is_empty() { "idle" } else { "working" },
+                tasks,
             }
         })
         .collect()
@@ -210,6 +242,25 @@ fn newest_step(dir: &Path) -> Option<String> {
             .collect::<Vec<_>>()
             .join(" "),
     )
+}
+
+/// Last three steps of one attempt as plain text ("edit src/work.rs", "says ...").
+fn recent_step_texts(dir: &Path) -> Vec<String> {
+    let Ok(text) = fs::read_to_string(dir.join("events.jsonl")) else {
+        return Vec::new();
+    };
+    let lines = work::step_lines(&text);
+    lines
+        .iter()
+        .rev()
+        .take(3)
+        .rev()
+        .map(|line| {
+            let words: Vec<_> = line.split_whitespace().skip(2).collect();
+            words.join(" ")
+        })
+        .filter(|text| !text.is_empty())
+        .collect()
 }
 
 fn now() -> i64 {
@@ -325,9 +376,10 @@ mod tests {
         fs::create_dir_all(&review_dir).unwrap();
         fs::write(
             review_dir.join("result.json"),
-            r#"{"local": false, "flags": ["deleted lines"]}"#,
+            r#"{"local": false, "flags": ["deleted lines"], "tokens_in": 12, "tokens_out": 34}"#,
         )
         .unwrap();
+        fs::write(review_dir.join("events.jsonl"), format!("{step}\n{step}\n")).unwrap();
         fs::write(
             review_dir.join("check-result.log"),
             "test a ... ok\ntest b ... ok\ntest result: ok. 2 passed; 0 failed\n",
@@ -344,6 +396,8 @@ mod tests {
         assert_eq!(found(by_issue).project, "demo-shop");
         assert_eq!(found(by_issue).issue, Some(126));
         assert_eq!(found(by_issue).goal, "Fix the rounding");
+        assert_eq!(found(by_issue).done_when, "d");
+        assert!(found(by_issue).waiting.is_some());
         let run = found(running);
         assert_eq!(run.state, queue::State::Running);
         assert_eq!(
@@ -354,6 +408,11 @@ mod tests {
         assert_eq!(run.local, Some(true));
         let rev = found(review);
         assert_eq!(rev.checks, Some(2));
+        assert_eq!((rev.tokens_in, rev.tokens_out), (12, 34));
+        assert_eq!(
+            rev.recent_steps,
+            vec!["edit src/work.rs", "edit src/work.rs"]
+        );
         assert_eq!(rev.flags, vec!["deleted lines"]);
         assert_eq!(rev.local, Some(false));
         assert_eq!(
@@ -362,14 +421,51 @@ mod tests {
         );
 
         assert_eq!(view.workers.len(), 2);
-        assert_eq!(
-            (view.workers[0].state, view.workers[0].task),
-            ("working", Some(running))
-        );
-        assert_eq!(
-            (view.workers[1].state, view.workers[1].task),
-            ("idle", None)
-        );
+        assert_eq!(view.workers[0].state, "working");
+        assert_eq!(view.workers[0].tasks, vec![running]);
+        assert_eq!(view.workers[1].state, "idle");
+        assert!(view.workers[1].tasks.is_empty());
+    }
+
+    #[test]
+    fn a_worker_lists_every_active_task_in_order() {
+        let settings: Settings =
+            toml::from_str("[[workers]]\nname='w'\ncli='opencode'\nmodel='m'\n").unwrap();
+        let card = |id, state, worker: Option<&str>| Card {
+            id,
+            goal: format!("Goal {id}"),
+            done_when: String::new(),
+            priority: 0,
+            project: "demo-shop".into(),
+            issue: None,
+            state,
+            reason: None,
+            worker: worker.map(String::from),
+            local: Some(true),
+            seconds: None,
+            waiting: None,
+            attempt: None,
+            step: None,
+            recent_steps: Vec::new(),
+            tokens_in: 0,
+            tokens_out: 0,
+            checks: None,
+            took: None,
+            flags: Vec::new(),
+            pull_request: None,
+            changed_at: 0,
+        };
+        let cards = vec![
+            card(10, queue::State::Running, Some("w")),
+            card(8, queue::State::Checking, Some("m")),
+            card(9, queue::State::Running, Some("w")),
+            card(7, queue::State::Review, Some("w")),
+            card(11, queue::State::Running, Some("other")),
+        ];
+        let list = workers(&settings, &cards);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].state, "working");
+        assert_eq!(list[0].tasks, vec![8, 9, 10]);
     }
 
     #[test]

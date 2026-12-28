@@ -3,7 +3,15 @@
     <span class="id">#{{ card.id }}</span>
     <span class="pri p{{ card.priority }}">P{{ card.priority }}</span>
   </div>
-  <span class="card-open"><span class="goal">{{ card.goal }}</span></span>
+  <a class="card-open" href="/tasks/{{ card.id }}"><span class="goal">{{ card.goal }}</span></a>
+  <div class="preview" hidden>
+    <div class="preview-row" data-field="Goal">{{ card.goal }}</div>
+    <div class="preview-row" data-field="Done when">{{ card.done_when }}</div>
+    <div class="preview-row" data-field="Time">{{ card.preview_time }}</div>
+    <div class="preview-row" data-field="Attempt">{{ card.preview_attempt }}</div>
+    <div class="preview-row" data-field="Tokens">{{ card.tokens_label }}</div>
+    {% for step in card.preview_steps %}<div class="preview-row" data-field="Step">{{ step }}</div>{% endfor %}
+  </div>
   <div class="meta">
     <span>{{ card.project }}</span>
     {% match card.issue %}{% when Some with (n) %}<span>issue #{{ n }}</span>{% when None %}{% endmatch %}
