@@ -55,7 +55,7 @@ Every issue has exactly one of these. `idea` marks something not decided yet, an
 
 | Label | Meaning |
 |---|---|
-| `area:*` | The part of the project the issue is about, written `area:` plus the part (`engine`, `cli`, `web`, `tui`, or the docs). |
+| `area:*` | The part of the project, for example `area:queue`. There are: `benchmark`, `design`, `github`, `knowledge`, `locks`, `mcp`, `onboarding`, `project`, `queue`, `release`, `router`, `verifier`, `workers`. |
 | `size:S` | Small work: a few files, one pull request. |
 | `size:M` | Bigger work that still fits in one pull request. |
 | `epic` | A group of issues that together deliver one larger piece of work. |
