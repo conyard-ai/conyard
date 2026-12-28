@@ -1,0 +1,223 @@
+//! The board drawn with ratatui's TestBackend (docs/UI.md, docs/PLAN.md §11).
+
+use conyard_engine::{
+    overview::{Card, Overview, WorkerInfo},
+    queue::State,
+};
+use conyard_tui::view::draw;
+use ratatui::{Terminal, backend::TestBackend};
+
+const TITLES: [&str; 6] = [
+    "Proposed",
+    "Queued",
+    "In progress",
+    "Needs you",
+    "Review",
+    "Done",
+];
+
+fn card(id: i64, state: State, goal: &str) -> Card {
+    Card {
+        id,
+        goal: goal.into(),
+        priority: 0,
+        project: "demo".into(),
+        issue: None,
+        state,
+        reason: None,
+        worker: None,
+        local: None,
+        seconds: None,
+        attempt: None,
+        step: None,
+        checks: None,
+        took: None,
+        flags: Vec::new(),
+        pull_request: None,
+        changed_at: id,
+    }
+}
+
+fn worker(name: &str, local: bool, state: &'static str, task: Option<i64>) -> WorkerInfo {
+    WorkerInfo {
+        name: name.into(),
+        local,
+        state,
+        task,
+    }
+}
+
+fn screen(w: u16, h: u16, data: &Overview, sel: Option<i64>) -> String {
+    let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+    t.draw(|f| draw(f, data, sel)).unwrap();
+    let b = t.backend().buffer();
+    (0..h)
+        .map(|y| {
+            (0..w)
+                .map(|x| b[(x, y)].symbol().to_string())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn empty_board_shows_headers_and_counts() {
+    let empty = Overview {
+        cards: Vec::new(),
+        workers: Vec::new(),
+    };
+    let all = screen(160, 40, &empty, None);
+    assert!(all.contains("Workers: none"));
+    for t in TITLES {
+        assert!(all.contains(&format!("{t} (0)")), "{t}");
+    }
+    let narrow = screen(80, 24, &empty, None);
+    assert!(narrow.contains("Proposed (0)"));
+    assert!(!TITLES[1..].iter().any(|t| narrow.contains(*t)));
+}
+
+#[test]
+fn worker_line_shows_name_tier_state_and_task() {
+    let data = Overview {
+        cards: Vec::new(),
+        workers: vec![
+            worker("local-w", true, "working", Some(42)),
+            worker("host-w", false, "idle", None),
+        ],
+    };
+    for (w, h) in [(160, 40), (80, 24)] {
+        let strip = screen(w, h, &data, None);
+        assert!(strip.contains("local-w local working #42"));
+        assert!(strip.contains("host-w hosted idle -"));
+    }
+}
+
+#[test]
+fn wide_board_shows_columns_counts_cards_step_and_time() {
+    let mut running = card(12, State::Running, "Replace N+1 queries");
+    running.priority = 2;
+    running.worker = Some("local-w".into());
+    running.local = Some(true);
+    running.seconds = Some(134);
+    running.step = Some("edit src/work.rs".into());
+    let mut checking = card(13, State::Checking, "Check the diff");
+    checking.worker = Some("host-w".into());
+    checking.local = Some(false);
+    checking.seconds = Some(5);
+    checking.step = Some("cargo test".into());
+    let mut needs = card(30, State::NeedsYou, "Which branch should we keep?");
+    needs.priority = 1;
+    let data = Overview {
+        cards: vec![
+            card(11, State::Proposed, "Cache category counts"),
+            running,
+            checking,
+            needs,
+            card(50, State::Review, "Tidy imports"),
+            card(60, State::Merged, "Fix cart tax rounding"),
+            card(70, State::Rejected, "Not wanted"),
+            card(71, State::Cancelled, "Stopped"),
+        ],
+        workers: vec![worker("local-w", true, "working", Some(12))],
+    };
+    let text = screen(160, 40, &data, None);
+    for h in [
+        "Proposed (1)",
+        "Queued (0)",
+        "In progress (2)",
+        "Needs you (1)",
+        "Review (1)",
+        "Done (1)",
+    ] {
+        assert!(text.contains(h), "{h}");
+    }
+    for want in [
+        "#11 P0",
+        "#12 P2",
+        "Replace N+1 queries",
+        "local-w local",
+        "2m 14s",
+        "edit src/work.rs",
+        "Check the diff",
+        "0m 05s",
+        "cargo test",
+        "Which branch should we",
+        "keep?",
+        "#30 P1",
+        "host-w hosted",
+    ] {
+        assert!(text.contains(want), "{want}");
+    }
+    assert!(!text.contains("Not wanted") && !text.contains("Stopped"));
+    let row = text.lines().position(|l| l.contains("#12 P2")).unwrap();
+    assert!(text.lines().nth(row).unwrap()[52..78].contains("#12 P2"));
+}
+
+#[test]
+fn long_goals_take_at_most_two_lines_at_both_sizes() {
+    let long = "Refactor the checkout pricing engine so tax rounding is stable across \
+                currencies and coupons and discounts and refunds and every edge case \
+                in the legacy test suite without changing the public API";
+    let mut c = card(7, State::Queued, long);
+    c.worker = Some("w".into());
+    c.local = Some(true);
+    let data = Overview {
+        cards: vec![c],
+        workers: Vec::new(),
+    };
+    for (w, h) in [(160, 40), (80, 24)] {
+        let text = screen(w, h, &data, Some(7));
+        let rows: Vec<_> = text.lines().collect();
+        let head = rows.iter().position(|l| l.contains("#7 P0")).unwrap();
+        assert!(rows[head + 1].contains("Refactor"));
+        assert!(rows[head + 2].contains('…'));
+        assert!(rows[head + 3].contains("w local"));
+        assert!(rows[head + 2].trim().chars().count() <= if w < 100 { 80 } else { 26 });
+    }
+}
+
+#[test]
+fn control_characters_in_goals_and_steps_are_removed() {
+    let mut c = card(9, State::Running, "Fix \x1b[31mrounding\r\n\t\0bug");
+    c.worker = Some("local-w".into());
+    c.local = Some(true);
+    c.seconds = Some(134);
+    c.step = Some("read \x1b[32msrc/work.rs\r\n\t\x07now".into());
+    let data = Overview {
+        cards: vec![c],
+        workers: vec![worker("local-w", true, "working", Some(9))],
+    };
+    let text = screen(80, 24, &data, Some(9));
+    assert!(text.contains("Fix [31mroundingbug"));
+    assert!(text.contains("read [32msrc/work.rsnow"));
+    assert!(text.lines().all(|l| l.chars().all(|c| !c.is_control())));
+}
+
+#[test]
+fn selected_card_is_marked_and_narrow_shows_its_column() {
+    let mut needs = card(30, State::NeedsYou, "Pick a branch name");
+    needs.priority = 1;
+    let data = Overview {
+        cards: vec![
+            card(1, State::Proposed, "Proposed work"),
+            card(2, State::Queued, "Queued work"),
+            needs,
+            card(4, State::Review, "Review this"),
+            card(5, State::Merged, "Already done"),
+        ],
+        workers: Vec::new(),
+    };
+    for (w, h) in [(160, 40), (80, 24)] {
+        let text = screen(w, h, &data, Some(30));
+        let shown = TITLES.iter().filter(|t| text.contains(**t)).count();
+        assert_eq!(shown, if w < 100 { 1 } else { 6 });
+        assert!(text.contains("Needs you (1)") && text.contains(">#30 P1"));
+        assert!(
+            text.contains('┌') && text.contains('┐') && text.contains('└') && text.contains('┘')
+        );
+        assert!(text.lines().any(|l| l.contains('│') && l.contains('>')));
+    }
+    let narrow = screen(80, 24, &data, None);
+    assert!(narrow.contains("Proposed (1)") && !narrow.contains("Queued (1)"));
+}
