@@ -145,7 +145,7 @@ fn init_detects_and_never_overwrites() {
     assert_eq!(fs::read_to_string(&file).unwrap(), "mine");
 }
 
-/// macOS allows no lock inside a lock, so Conyard skips these when it checks itself.
+/// A lock cannot start inside a lock, so Conyard skips these when it checks itself.
 mod needs_lock {
     use super::*;
 
@@ -406,8 +406,9 @@ mod needs_lock {
         assert!(running("/bin/sleep 971"));
         signal(&child, "-KILL");
         child.wait().unwrap();
+        // On Linux the lock itself ends everything when Conyard is gone.
         assert!(
-            running("/bin/sleep 971"),
+            cfg!(target_os = "linux") || running("/bin/sleep 971"),
             "the test needs something to clean up"
         );
 

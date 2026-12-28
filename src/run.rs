@@ -259,7 +259,8 @@ fn attempt(job: &Job, progress: &mut Progress) -> Result<Result<Accepted, Halt>,
         baseline.tests.len()
     );
 
-    let socket = job.ws.root.join("s");
+    // In the agent's private folder, the one place both sides can reach in every lock.
+    let socket = job.ws.private.join("s");
     let mut env = runner::private_env(&job.ws.private)?;
     env.push(check::socket_env(&socket));
     // The agent's one command is this same program under another name.

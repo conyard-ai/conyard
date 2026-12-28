@@ -10,6 +10,13 @@ use std::{
     time::Duration,
 };
 
+/// Copies folders and links as they are. On a Mac the copies share their storage.
+const COPY: &str = if cfg!(target_os = "macos") {
+    "-cRP"
+} else {
+    "-RP"
+};
+
 const LIMIT: Duration = Duration::from_secs(120);
 
 /// Files that would change how the agent's CLI behaves. They are taken out of its copy.
@@ -266,7 +273,7 @@ impl Workspace {
         let to = self.root.join(name);
         remove(&to)?;
         let (from, dest) = (self.files.display().to_string(), to.display().to_string());
-        let out = process::run("/bin/cp", &["-cRP", &from, &dest], &self.root, LIMIT)
+        let out = process::run("/bin/cp", &[COPY, &from, &dest], &self.root, LIMIT)
             .map_err(|e| e.to_string())?;
         if out.code != Some(0) {
             return Err(format!("cannot copy the files: {}", out.stderr.trim()));
