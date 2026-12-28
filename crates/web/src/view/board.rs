@@ -215,6 +215,7 @@ mod tests {
             seconds: None,
             attempt: None,
             step: None,
+            took: None,
             checks: None,
             flags: Vec::new(),
             pull_request: None,

@@ -27,6 +27,7 @@ pub struct CardView {
     pub show_review: bool,
     pub show_done: bool,
     pub checks_label: Option<String>,
+    pub took_label: Option<String>,
     pub flag_text: String,
     pub has_flags: bool,
     pub pull_request: Option<String>,
@@ -49,6 +50,9 @@ pub fn from_card(card: &overview::Card) -> CardView {
         _ => ("did this", false),
     };
     let pull_request = pr_number(&card.pull_request);
+    let took_label = matches!(card.state, Review | Merged)
+        .then(|| card.took.map(|s| format!("took {}", format_time(s))))
+        .flatten();
     let flag_text = if card.flags.is_empty() {
         "no flags".to_string()
     } else if card.flags.len() == 1 {
@@ -79,6 +83,7 @@ pub fn from_card(card: &overview::Card) -> CardView {
         show_review: card.state == Review,
         show_done: card.state == Merged,
         checks_label: card.checks.map(|n| format!("{n} tests passed")),
+        took_label,
         flag_text,
         has_flags: !card.flags.is_empty(),
         pull_request,
@@ -121,6 +126,7 @@ mod tests {
             attempt: None,
             step: None,
             checks: None,
+            took: None,
             flags: Vec::new(),
             pull_request: None,
             changed_at: 100,
@@ -164,5 +170,18 @@ mod tests {
         assert_eq!(view.flag_text, "deleted lines");
         assert!(view.has_flags);
         assert_eq!(from_card(&card(queue::State::Review)).flag_text, "no flags");
+    }
+
+    #[test]
+    fn review_and_done_cards_format_the_run_duration() {
+        for state in [queue::State::Review, queue::State::Merged] {
+            let mut c = card(state);
+            c.took = Some(250);
+            assert_eq!(from_card(&c).took_label.as_deref(), Some("took 4m 10s"));
+            assert_eq!(from_card(&card(state)).took_label, None);
+        }
+        let mut running = card(queue::State::Running);
+        running.took = Some(250);
+        assert_eq!(from_card(&running).took_label, None);
     }
 }

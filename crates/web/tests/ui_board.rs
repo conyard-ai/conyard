@@ -18,6 +18,7 @@ fn card(id: i64, state: queue::State) -> overview::Card {
         attempt: None,
         step: None,
         checks: None,
+        took: None,
         flags: Vec::new(),
         pull_request: None,
         changed_at: 1000 + id,
@@ -45,9 +46,14 @@ fn fixture() -> overview::Overview {
     review.checks = Some(24);
     review.flags = vec!["deleted lines".into()];
     review.pull_request = Some("https://github.com/o/r/pull/404".into());
+    review.took = Some(250);
     cards.push(review);
     for id in 400..425 {
-        cards.push(card(id, queue::State::Merged));
+        let mut merged = card(id, queue::State::Merged);
+        if id == 424 {
+            merged.took = Some(410);
+        }
+        cards.push(merged);
     }
     cards.push(card(500, queue::State::Rejected));
     cards.push(card(501, queue::State::Cancelled));
@@ -125,6 +131,18 @@ fn a_review_card_shows_its_pull_request_and_proof() {
     assert!(html.contains(link), "{html}");
     assert!(html.contains("24 tests passed"), "{html}");
     assert!(html.contains("deleted lines"), "{html}");
+}
+
+#[test]
+fn review_and_done_cards_show_how_long_the_run_took() {
+    let html = board::page(&fixture()).unwrap();
+    assert!(html.contains("took 4m 10s"), "review duration missing");
+    assert!(html.contains("took 6m 50s"), "done duration missing");
+    assert_eq!(
+        html.matches("took ").count(),
+        2,
+        "unexpected duration count"
+    );
 }
 
 #[test]
