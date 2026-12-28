@@ -13,7 +13,7 @@ and accepts the result only when its own checks prove it.
 [![CI](https://github.com/masteroi/conyard/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/masteroi/conyard/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-F59E0B)](LICENSE)
 ![Rust](https://img.shields.io/badge/Rust-1.101-0F172A?logo=rust)
-![Platform](https://img.shields.io/badge/platform-macOS-0F172A?logo=apple)
+![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-0F172A)
 ![Status](https://img.shields.io/badge/status-early%20development-F59E0B)
 
 [Quick start](#quick-start) · [How it works](#how-it-works) · [Roadmap](#roadmap) · [Contributing](CONTRIBUTING.md) · [Plan](docs/PLAN.md)
@@ -30,7 +30,7 @@ Coding agents are quick to say "done, all tests pass". Sometimes that is not tru
 
 | | |
 |---|---|
-| 🔒 **Locked in** | The agent works in a copy, inside a macOS sandbox. Your other projects, SSH keys and git settings stay out of reach. |
+| 🔒 **Locked in** | The agent works in a copy, inside a sandbox (`sandbox-exec` on macOS, `bubblewrap` on Linux). Your other projects, SSH keys and git settings stay out of reach. |
 | 🧪 **Proven, not promised** | Checks run again on a clean copy, offline. A bug fix must bring a test that fails on the old code. |
 | 🕵️ **Hard to cheat** | Deleted, skipped, emptied or silenced tests are found and rejected, with the reason. |
 | 💸 **Small models first** | The goal is to use the cheapest model that fits, and to run a model only if you approved it. |
@@ -46,7 +46,7 @@ Nothing is applied to your project by itself. You get a patch, the check results
 
 ## Quick start
 
-You need macOS, Rust 1.101 and the [OpenCode](https://opencode.ai) CLI, signed in.
+You need macOS or Linux, Rust 1.101 and the [OpenCode](https://opencode.ai) CLI, signed in. On Linux also `bubblewrap` and `libsqlite3-dev`.
 
 ```sh
 git clone https://github.com/masteroi/conyard && cd conyard

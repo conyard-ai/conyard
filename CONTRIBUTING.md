@@ -1,20 +1,26 @@
 # Contributing to Conyard
 
-Conyard needs macOS and Rust 1.101.
+Conyard needs macOS or Linux, and Rust 1.101. On Linux, install `bubblewrap` and the SQLite headers (`libsqlite3-dev` on Debian and Ubuntu). On Windows, use WSL.
 
 Pick an existing issue or open one before you start work.
 
 Fork the repository, create a branch from `develop`, and open a pull request to `develop`. Never open a pull request to `master`. Keep one topic per pull request.
 
-Before you ask for review, run these commands:
+Before you ask for review, run the checks that CI runs:
 
 ```sh
-cargo fmt --check
-cargo clippy --all-targets --locked -- -D warnings
-cargo test --locked
+bash scripts/check.sh
+```
+
+If a lock cannot start on your machine, add `--quick` to skip the tests that need one:
+
+```sh
+bash scripts/check.sh --quick
 ```
 
 The tests use a fake agent and cost nothing. `scripts/live-test.sh` tries the whole program in a throwaway home. Tests that start a lock belong in a module named `needs_lock`. A bug fix needs a test that fails on the old code.
+
+CI runs on Linux. The same tests run on a Mac after a merge, because GitHub's Macs can be busy for long. If you change `src/locks/macos.rs` or a `.sb` file, run the tests on a Mac first.
 
 CI on a pull request from a fork starts after a maintainer approves it. The maintainer reviews and merges pull requests.
 

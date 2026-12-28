@@ -178,7 +178,7 @@ In this order, stopping at the first failure:
 
 A new kind of check starts as such a flag. It may reject work only after real results show it is right, because a hard gate that is wrong blocks good work and invites gaming. When the user keeps making the same review comment, make it a check, not a longer prompt. The agent is told to report a test that looks wrong instead of changing it.
 
-**Sandbox:** macOS `sandbox-exec`. Tested here with `docs/evidence/check-lock.sb`: writing outside, reading logins and other projects, internet and LAN were all blocked. A Python app's 103 tests passed at the same speed, and a Rust project built and passed its 6. Apple marks the tool as deprecated, so it sits behind one small interface and a startup self-test; if the self-test fails, Conyard refuses to run checks.
+**Sandbox:** macOS `sandbox-exec`. Tested here with `docs/evidence/check-lock.sb`: writing outside, reading logins and other projects, internet and LAN were all blocked. A Python app's 103 tests passed at the same speed, and a Rust project built and passed its 6. Apple marks the tool as deprecated, so it sits behind one small interface and a startup self-test, and every system brings its own lock: `src/locks/macos.rs`, and `src/locks/linux.rs` with bubblewrap; if the self-test fails, Conyard refuses to run checks.
 
 What this cannot catch: code that passes and is still wrong. That is why the user reviews every pull request, and why `done_when` should be a test.
 
@@ -203,8 +203,8 @@ The first screen answers three questions: what is running, what needs me, what d
 
 - `conyard` (stable, port 7700, `~/.conyard`) does daily work. `conyard-dev` (7701, `~/.conyard-dev`) is under development. Separate databases and work folders.
 - `conyard promote` installs a build only if CI passed, the self-test passes and one small real task succeeds on dev. It keeps the last 3 binaries and the database backup. `conyard rollback` restores them.
-- **Conyard checks itself** with `conyard check`. macOS allows no lock inside a lock, so tests that start one are in modules named `needs_lock`: skipped there, run on a Mac in CI. The files they guard are protected in `.conyard/project.toml`.
-- **Live test:** `scripts/live-test.sh` installs the built program in an empty home, sets up a new project and runs whole tasks with the fake agent. CI does this on a fresh Mac for every code change, before anything is released.
+- **Conyard checks itself** with `conyard check`. A lock cannot start inside a lock, so tests that start one are in modules named `needs_lock`: skipped there, run in CI. The files they guard are protected in `.conyard/project.toml`.
+- **Live test:** `scripts/live-test.sh` installs the built program in an empty home, sets up a new project and runs whole tasks with the fake agent. CI does this on a fresh Linux machine for every change, and on a Mac after a merge, before anything is released.
 - Conyard may open pull requests on itself. Changes to `verify`, `router`, the sandbox or CI are always `hard` and flagged.
 
 ## 13. Milestones

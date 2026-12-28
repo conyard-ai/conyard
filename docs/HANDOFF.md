@@ -5,9 +5,10 @@ This session owns Conyard. The other session covers only the user's local setup 
 ## State, 2026-12-28
 - The repository is public since 2026-12-28, with cleaned history. Earlier pull requests are in the private `conyard-private`.
 - Branches: work goes to `develop` (the default branch), releases go from `develop` to `master`. See AGENTS.md.
-- M0 and M1 are built. `conyard run` does one task with Hy4 Flash and proves the result. M2 is next: issues 10, 11, 12, 16, 19 and 20.
-- Routine work on Conyard goes to Hy4 Flash through OpenCode Go; Claude designs and checks.
-- Conyard cannot check itself yet: its own tests start locks, and macOS does not allow a lock inside a lock. Solve this before M6.
+- `conyard` works through a queue, survives crashes, runs on macOS and Linux, checks itself, and goes from an issue to a pull request. Next: the open P1 issues of M2.
+- Work order and priorities are in CONTRIBUTING.md. Every finding becomes an issue.
+- Routine work on Conyard goes through Conyard itself, with Hy4 Flash or the local model. Claude designs, reviews and does the protected files.
+- CI needs only Linux. A Mac is used after merges.
 - PLAN.md now contains the project folder (section 5), local-first routing (section 6) and the user's answers below. PLAN.md wins where this file differs.
 
 ## New direction from the user

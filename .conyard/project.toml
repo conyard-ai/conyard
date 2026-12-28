@@ -1,5 +1,5 @@
 # How Conyard checks itself. Tests that start a lock cannot run inside one, so they are
-# skipped here and run on a Mac in CI. The files they guard are protected below.
+# skipped here and run in CI. The files they guard are protected below.
 private = false
 checks = [
     "cargo fmt --check",
