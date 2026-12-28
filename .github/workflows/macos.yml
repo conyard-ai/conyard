@@ -1,7 +1,7 @@
 name: macOS
 # The same tests on a Mac. GitHub's Macs can be busy for long, so nobody has to wait for them:
 # this runs after a merge, not before one. Maintainers with a Mac run scripts/live-test.sh and
-# cargo test themselves before they change src/locks/macos.rs or a .sb file.
+# cargo test themselves before they change crates/engine/src/locks/macos.rs or a .sb file.
 on:
   push:
     branches: [develop, master]
