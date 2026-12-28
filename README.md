@@ -9,3 +9,12 @@ Status: planning is done, building starts at M0.
 - [docs/evidence](docs/evidence): independent designs, reviews and the two tested lock profiles.
 
 Tasks are GitHub issues, grouped by milestone.
+
+## Self-test
+
+```sh
+cargo run -- doctor            # tools, locks and one tiny call per approved worker
+cargo run -- doctor --offline  # the same without model calls
+```
+
+The approved workers are listed in `~/.conyard/settings.toml`, created on the first run. A model that is not listed cannot run. A stopped Dell shows as `skip`, not as a failure.

@@ -1,0 +1,23 @@
+# Conyard settings for this Mac.
+# Only the models listed here can run. Conyard never changes this file.
+
+[[workers]]
+name = "dell-qwen4"
+cli = "opencode"
+model = "magnitude/qwen4-35b"
+local = true
+
+[[workers]]
+name = "hy4-flash"
+cli = "opencode"
+model = "opencode-go/hy4-flash"
+
+[[workers]]
+name = "haiku"
+cli = "claude"
+model = "claude-haiku-5-5"
+
+[[workers]]
+name = "opus"
+cli = "claude"
+model = "claude-opus-5-6"

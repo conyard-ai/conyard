@@ -32,8 +32,8 @@ One Rust binary, one SQLite file, one home folder (`~/.conyard`) for this Mac, a
 ```
 
 - **Claude talks to Conyard through MCP** (`task_add`, `task_status`, `task_result`). This makes it the daily tool: the main session plans, Conyard does the work, and only a short result returns to Claude's context.
-- Libraries: tokio, axum, rusqlite, serde, askama, tracing, clap. Git and GitHub through the `git` and `gh` commands.
-- One crate with modules (`intake`, `queue`, `router`, `runner`, `verify`, `publish`, `web`). Split only when build time hurts.
+- Libraries: tokio, axum, rusqlite, serde, toml, askama, tracing, clap, each added when first needed. Git and GitHub through the `git` and `gh` commands.
+- One crate with modules (`intake`, `queue`, `router`, `runner`, `verify`, `publish`, `web`), plus small shared ones: `settings`, `lock`, `process`, `doctor`. Split only when build time hurts.
 - The web page is server-rendered with server-sent events and a small script.
 
 ## 3. A task
