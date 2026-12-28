@@ -30,7 +30,7 @@ Coding agents are quick to say "done, all tests pass". Sometimes that is not tru
 
 | | |
 |---|---|
-| 🔒 **Locked in** | The agent works in a copy, inside a sandbox (`sandbox-exec` on macOS, `bubblewrap` on Linux). Your other projects, SSH keys and git settings stay out of reach. |
+| 🔒 **Locked in** | The agent works in a copy, inside a sandbox (`sandbox-exec` on macOS, `bubblewrap` on Linux). Your other projects, SSH keys, git settings and old AI sessions stay out of reach, and it gets only the one login its model needs. |
 | 🧪 **Proven, not promised** | Checks run again on a clean copy, offline. A bug fix must bring a test that fails on the old code. |
 | 🕵️ **Hard to cheat** | Deleted, skipped, emptied or silenced tests are found and rejected, with the reason. |
 | 💸 **Small models first** | The goal is to use the cheapest model that fits, and to run a model only if you approved it. |

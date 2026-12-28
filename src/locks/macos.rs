@@ -7,24 +7,47 @@ pub const HINT: &str = "";
 /// A folder every user of this computer may write to.
 pub const SHARED: &str = "/Users/Shared";
 
-fn profile(kind: Kind) -> &'static str {
-    match kind {
+/// Programs written by the agent cannot start here, not even in the looser form.
+pub const STOPS_PLANTED: bool = true;
+
+/// The rules of one kind. A line marked `;strict` or `;loose` counts only in that form.
+fn rules(kind: Kind, strict: bool) -> Vec<&'static str> {
+    let text = match kind {
         Kind::Agent => include_str!("agent.sb"),
         Kind::Check => include_str!("check.sb"),
-    }
+    };
+    let (ours, other) = if strict {
+        (";strict ", ";loose ")
+    } else {
+        (";loose ", ";strict ")
+    };
+    text.lines()
+        .filter(|l| !l.starts_with(other))
+        .map(|l| l.strip_prefix(ours).unwrap_or(l))
+        .collect()
 }
 
 /// Commands that do nothing by themselves but must not start.
-pub fn blocked_programs(kind: Kind) -> &'static [&'static str] {
-    match kind {
-        Kind::Agent => &[
+pub fn blocked_programs(kind: Kind, strict: bool) -> &'static [&'static str] {
+    match (kind, strict) {
+        (Kind::Agent, true) => &[
+            "/usr/bin/osascript -e 1",
+            "/usr/bin/open -h",
+            "/bin/launchctl help",
+            "/usr/bin/ssh -V",
+            "/usr/bin/security help",
+            "/usr/bin/python3 -V",
+            "/usr/bin/perl -v",
+            "/usr/bin/curl -V",
+        ],
+        (Kind::Agent, false) => &[
             "/usr/bin/osascript -e 1",
             "/usr/bin/open -h",
             "/bin/launchctl help",
             "/usr/bin/ssh -V",
             "/usr/bin/security help",
         ],
-        Kind::Check => &[
+        (Kind::Check, _) => &[
             "/usr/bin/osascript -e 1",
             "/usr/bin/open -h",
             "/bin/launchctl help",
@@ -33,11 +56,11 @@ pub fn blocked_programs(kind: Kind) -> &'static [&'static str] {
     }
 }
 
-/// How many rules forbid something. The tests remove them one by one.
+/// The rules that forbid something. The tests remove them one by one.
 #[cfg(test)]
-pub fn deny_rules(kind: Kind) -> usize {
-    let lines = profile(kind).lines();
-    lines.filter(|l| l.starts_with("(deny")).count()
+pub fn deny_rules(kind: Kind, strict: bool) -> Vec<usize> {
+    let rules = rules(kind, strict);
+    (0..rules.iter().filter(|l| l.starts_with("(deny")).count()).collect()
 }
 
 /// The arguments that run `command` in the lock, without the deny rule `skip`.
@@ -53,8 +76,8 @@ pub fn wrap(lock: &Lock, skip: Option<usize>, command: &[&str]) -> Vec<String> {
         args.extend(["-D".to_string(), format!("{name}={}", path.display())]);
     }
     let mut denied = 0;
-    let rules: Vec<&str> = profile(lock.kind)
-        .lines()
+    let rules: Vec<&str> = rules(lock.kind, lock.strict())
+        .into_iter()
         .filter(|line| {
             let deny = line.starts_with("(deny");
             denied += usize::from(deny);

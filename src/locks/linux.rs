@@ -14,23 +14,38 @@ const PRIVATE: [&str; 7] = [
     "/home", "/root", "/tmp", "/var/tmp", "/run", "/mnt", "/media",
 ];
 
+/// Bubblewrap cannot forbid starting a file in a folder that may be written. Such a
+/// program is still inside this lock, so it reaches nothing more than the agent does.
+pub const STOPS_PLANTED: bool = false;
+
+const BLOCKED: [&str; 5] = [
+    "/usr/bin/ssh -V",
+    "/usr/bin/sudo -V",
+    "/usr/bin/systemctl --version",
+    "/usr/bin/systemd-run --version",
+    "/usr/bin/docker --version",
+];
+const INTERPRETERS: [&str; 5] = [
+    "/usr/bin/python3 -V",
+    "/usr/bin/perl -v",
+    "/usr/bin/ruby -v",
+    "/usr/bin/node -v",
+    "/usr/bin/curl -V",
+];
+
 /// Commands that do nothing by themselves but must not start.
-pub fn blocked_programs(_: Kind) -> &'static [&'static str] {
-    &[
-        "/usr/bin/ssh -V",
-        "/usr/bin/sudo -V",
-        "/usr/bin/systemctl --version",
-        "/usr/bin/systemd-run --version",
-        "/usr/bin/docker --version",
-    ]
+pub fn blocked_programs(_: Kind, strict: bool) -> Vec<&'static str> {
+    let more: &[&str] = if strict { &INTERPRETERS } else { &[] };
+    BLOCKED.iter().chain(more).copied().collect()
 }
 
-/// How many rules forbid something. The tests remove them one by one.
+/// The rules that forbid something. The tests remove them one by one.
 #[cfg(test)]
-pub fn deny_rules(kind: Kind) -> usize {
-    match kind {
-        Kind::Agent => 4,
-        Kind::Check => 4,
+pub fn deny_rules(kind: Kind, strict: bool) -> Vec<usize> {
+    match (kind, strict) {
+        // Rule 2 of the agent exists only in the strict form.
+        (Kind::Agent, false) => vec![0, 1, 3],
+        _ => vec![0, 1, 2, 3],
     }
 }
 
@@ -62,13 +77,20 @@ pub fn wrap(lock: &Lock, skip: Option<usize>, command: &[&str]) -> Vec<String> {
     }
 
     // Rule 1: some programs cannot start. An empty device in their place is not a program.
-    if skip != Some(1) {
-        for line in blocked_programs(lock.kind) {
+    let mut cover = |lines: &[&str]| {
+        for line in lines {
             let program = Path::new(line.split(' ').next().unwrap_or(line));
             if let Ok(real) = program.canonicalize() {
                 add(&["--ro-bind", "/dev/null", &text(&real)]);
             }
         }
+    };
+    if skip != Some(1) {
+        cover(&BLOCKED);
+    }
+    // Rule 2 for an agent that is a program of its own: no script languages either.
+    if lock.kind == Kind::Agent && lock.strict() && skip != Some(2) {
+        cover(&INTERPRETERS);
     }
 
     let read = |add: &mut dyn FnMut(&[&str]), p: PathBuf| {
@@ -86,11 +108,7 @@ pub fn wrap(lock: &Lock, skip: Option<usize>, command: &[&str]) -> Vec<String> {
             // Names on the internet are looked up through this folder on many systems.
             read(&mut add, "/run/systemd/resolve".into());
             read(&mut add, home(".opencode"));
-            write(&mut add, &home(".local/share/opencode"));
-            // Rule 2: OpenCode's own programs stay as they are.
-            if skip != Some(2) {
-                read(&mut add, home(".local/share/opencode/bin"));
-            }
+            read(&mut add, home(".local/share/opencode/bin"));
         }
         Kind::Check => {
             for tools in [".cargo", ".rustup", ".nvm"] {

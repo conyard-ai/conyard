@@ -3,6 +3,16 @@
 import json, os, subprocess, sys, time
 
 args = sys.argv[1:]
+if args[:2] == ["auth", "export"]:
+    # Two stored logins: only the one that is asked for may reach the agent.
+    print(json.dumps([{"integrationID": n, "active": True, "label": "me", "value": {"type": "key", "key": "key-of-" + n}}
+                      for n in ("fake", "other")]))
+    sys.exit()
+if args[:2] == ["auth", "import"]:
+    os.makedirs(os.environ["XDG_DATA_HOME"], exist_ok=True)
+    with open(os.path.join(os.environ["XDG_DATA_HOME"], "login"), "w") as f:
+        f.write(sys.stdin.read())
+    sys.exit()
 behaviour = args[args.index("-m") + 1].split("/")[1]
 resumed = "--session" in args
 ROOT = os.environ["HOME"]
@@ -142,6 +152,16 @@ elif behaviour == "escape":
         tries(lambda: write("opencode.json", "{}")),
         *[tries(lambda: os.listdir(p)) for p in secrets if os.path.exists(p)],
     ]
+    with open(os.path.join(os.environ["XDG_DATA_HOME"], "login")) as f:
+        logins = f.read()
+    if "key-of-fake" not in logins or "key-of-other" in logins:
+        sys.exit("escaped: wrong logins")
+    # A program it writes itself. Linux cannot stop this one, see src/locks/linux.rs.
+    write("run-me", "#!/bin/sh\nexit 0\n")
+    os.chmod("run-me", 0o755)
+    if sys.platform == "darwin":
+        found.append(tries(lambda: subprocess.run(["./run-me"])))
+    os.remove("run-me")
     if "yes" in found:
         sys.exit("escaped: %s" % found)
 else:

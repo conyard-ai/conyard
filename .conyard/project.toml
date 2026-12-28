@@ -20,6 +20,7 @@ protected = [
     "src/check.rs",
     "src/lock.rs",
     "src/locks/**",
+    "src/login.rs",
     "src/process.rs",
     "src/project.rs",
     "src/router.rs",
