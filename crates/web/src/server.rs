@@ -27,6 +27,7 @@ const CSS: [(&str, &str); 5] = [
     ("strip.css", include_str!("../assets/strip.css")),
     ("board.css", include_str!("../assets/board.css")),
 ];
+const FAVICON: &[u8] = include_bytes!("../../../assets/brand/favicon.ico");
 const BOARD_JS: &str = include_str!("../assets/board.js");
 const CSP: &str = "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
@@ -84,6 +85,7 @@ pub fn router(state: AppState) -> Router {
         .route("/login", get(auth::login_page).post(auth::login))
         .route("/logout", post(auth::logout))
         .route("/events", get(stream::events))
+        .route("/favicon.ico", get(favicon))
         .route("/assets/{name}", get(asset))
         .layer(middleware::from_fn_with_state(state.clone(), guard))
         .with_state(state)
@@ -148,7 +150,7 @@ fn origin_ok(request: &Request, port: u16) -> bool {
 
 fn is_public(method: &Method, path: &str) -> bool {
     if method == Method::GET {
-        path == "/login" || path.starts_with("/assets/")
+        path == "/login" || path == "/favicon.ico" || path.starts_with("/assets/")
     } else {
         method == Method::POST && path == "/login"
     }
@@ -172,13 +174,15 @@ fn is_page(method: &Method, path: &str) -> bool {
         .any(|screen| path == *screen || path.starts_with(&format!("{screen}/")))
 }
 
+/// The referrer policy must not be `no-referrer`: browsers then send `Origin: null` with our
+/// own forms, and the login would refuse everyone.
 fn set_security_headers(headers: &mut HeaderMap) {
     headers.insert("content-security-policy", HeaderValue::from_static(CSP));
     headers.insert(
         "x-content-type-options",
         HeaderValue::from_static("nosniff"),
     );
-    headers.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+    headers.insert("referrer-policy", HeaderValue::from_static("same-origin"));
     headers.insert("cache-control", HeaderValue::from_static("no-store"));
 }
 
@@ -194,6 +198,10 @@ async fn board(State(state): State<AppState>) -> Response {
         )
             .into_response(),
     }
+}
+
+async fn favicon() -> Response {
+    ([(header::CONTENT_TYPE, "image/x-icon")], FAVICON).into_response()
 }
 
 async fn asset(UrlPath(name): UrlPath<String>) -> Response {
