@@ -45,6 +45,7 @@ fn every_worker_shows_name_tier_dot_word_and_current_task() {
             worker::State::Working,
             "Task #313 checking",
         ),
+        ("idle-hosted", false, worker::State::Idle, "No task"),
         (
             "strong-hosted",
             false,
@@ -52,7 +53,6 @@ fn every_worker_shows_name_tier_dot_word_and_current_task() {
             "52% window · ready 14:22",
         ),
         ("spare-local", true, worker::State::Off, "off · no slot"),
-        ("idle-hosted", false, worker::State::Idle, "No task"),
     ];
     let workers: Vec<_> = cases
         .iter()

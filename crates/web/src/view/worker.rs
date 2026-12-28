@@ -87,7 +87,22 @@ pub struct Strip<'a> {
     pub workers: Vec<Worker<'a>>,
 }
 
+/// Group order of the strip: working first, then idle, cooling down and off.
+fn strip_rank(chip: Chip<'_>) -> u8 {
+    match chip.key {
+        "working" => 0,
+        "idle" => 1,
+        "cooling_down" => 2,
+        "off" => 3,
+        _ => unreachable!("chip keys come from State::key"),
+    }
+}
+
+/// Working workers first, then idle, cooling down and off.
+/// The given order is kept inside each group (stable sort).
 pub fn strip<'a>(workers: Vec<Worker<'a>>) -> Strip<'a> {
+    let mut workers = workers;
+    workers.sort_by_key(|w| strip_rank(w.chip));
     Strip {
         label: STRIP_LABEL,
         workers,
@@ -121,6 +136,33 @@ mod tests {
         assert_eq!(
             (hosted.name, hosted.tier, hosted.word),
             ("fast-hosted", HOSTED, "cooling down")
+        );
+    }
+
+    #[test]
+    fn strip_orders_working_then_idle_cooling_off_and_keeps_given_order() {
+        let s = strip(vec![
+            worker("spare-local", true, State::Off, "off · no slot"),
+            worker("idle-hosted", false, State::Idle, "No task"),
+            worker(
+                "strong-hosted",
+                false,
+                State::CoolingDown,
+                "52% window · ready 14:22",
+            ),
+            worker("local-coder", true, State::Working, "Task #311 running"),
+            worker("fast-hosted", false, State::Working, "Task #313 checking"),
+        ]);
+        let names: Vec<&str> = s.workers.iter().map(|w| w.chip.name).collect();
+        assert_eq!(
+            names,
+            [
+                "local-coder",
+                "fast-hosted",
+                "idle-hosted",
+                "strong-hosted",
+                "spare-local"
+            ]
         );
     }
 
