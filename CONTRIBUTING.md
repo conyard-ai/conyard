@@ -21,3 +21,14 @@ CI on a pull request from a fork starts after a maintainer approves it. The main
 Code written with AI is welcome. You must understand it and have tested it yourself.
 
 Contributions are under Apache-2.0. Do not include secrets or personal data.
+
+## Priorities
+
+| Label | Meaning | When |
+|---|---|---|
+| `P0` | A wrong verdict, a security hole, lost data, or something that blocks everything else | Now, before other work |
+| `P1` | Needed before the current milestone is usable | Next |
+| `P2` | Planned, blocks nothing | After P1 |
+| `P3` | A good idea without a date | Later |
+
+Every issue has exactly one of these. `idea` marks something not decided yet, and `finding` something noticed while working on another task. An epic has the priority of its most urgent open task.
