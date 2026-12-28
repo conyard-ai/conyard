@@ -131,12 +131,16 @@ pub fn opencode_config(model: &str) -> String {
     json!({"model": model, "small_model": model, "permissions": rules}).to_string()
 }
 
-/// For a reviewer: it can look at everything and change nothing.
-pub fn reader_config(model: &str) -> String {
+/// For a reviewer: it can look and change nothing. Without `whole_files` it can only
+/// search, because a small model would fill its memory with files and take an hour.
+pub fn reader_config(model: &str, whole_files: bool) -> String {
     let rule =
         |action: &str, effect: &str| json!({"action": action, "resource": "*", "effect": effect});
     let mut rules = vec![rule("*", "deny")];
-    rules.extend(["read", "glob", "grep"].map(|a| rule(a, "allow")));
+    rules.extend(["glob", "grep"].map(|a| rule(a, "allow")));
+    if whole_files {
+        rules.push(rule("read", "allow"));
+    }
     rules.push(rule("external_directory", "deny"));
     json!({"model": model, "small_model": model, "permissions": rules}).to_string()
 }

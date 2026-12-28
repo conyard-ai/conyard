@@ -197,6 +197,7 @@ What this cannot catch: code that passes and is still wrong. That is why the use
 ### Reviews by a model
 
 - A maintainer puts the label `ai-review` on a pull request. `conyard review --watch`, on any maintainer's computer and with their own approved model, notices it, reads the change in the agent lock and posts a comment. No machine is shared, and GitHub starts nothing on anyone's computer.
+- A large change is read in parts of whole files or hunks. A model on an own machine gets small parts with the code around each change, and may search but not open whole files; that is what made it slow. What was not read is said in the review.
 - The model can only read and search. It gets no checks, runs no code and never sees a GitHub login.
 - A finding counts only with a real line of a changed file and an example of what goes wrong. The rest is dropped and counted.
 - **It never approves.** The text of a pull request can talk a model into anything, so its opinion must not open the gate. Approval by a model needs measured results first, and never covers the protected files.
