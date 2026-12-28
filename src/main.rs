@@ -78,7 +78,11 @@ enum Command {
     /// Put a task in the queue
     Add {
         /// The task file, see docs/task.example.toml
-        task: PathBuf,
+        #[arg(required_unless_present = "issue")]
+        task: Option<PathBuf>,
+        /// Take the task from your own GitHub issue with this number
+        #[arg(long, conflicts_with_all = ["task", "priority"])]
+        issue: Option<u64>,
         #[arg(long, default_value = ".")]
         project: PathBuf,
         /// An approved worker
@@ -93,7 +97,14 @@ enum Command {
         /// Keep waiting for new tasks
         #[arg(long)]
         watch: bool,
+        /// Open a pull request for every proven task
+        #[arg(long)]
+        publish: bool,
     },
+    /// Open a pull request for a proven task
+    Publish { id: i64 },
+    /// Learn from GitHub which pull requests were merged or closed
+    Sync,
     /// List all tasks
     List,
     /// Show one task and what happened to it
@@ -125,11 +136,19 @@ fn main() -> ExitCode {
         } => work::run(&task, &project, worker.as_deref()),
         Command::Add {
             task,
+            issue,
             project,
             worker,
             priority,
-        } => work::add(&task, &project, worker.as_deref(), priority).map(|()| true),
-        Command::Work { watch } => work::work(watch),
+        } => match (task, issue) {
+            (Some(task), _) => work::add(&task, &project, worker.as_deref(), priority),
+            (None, Some(issue)) => work::add_issue(issue, &project, worker.as_deref()),
+            (None, None) => Err("name a task file or an issue".into()),
+        }
+        .map(|()| true),
+        Command::Work { watch, publish } => work::work(watch, publish),
+        Command::Publish { id } => work::publish(id).map(|()| true),
+        Command::Sync => work::sync().map(|()| true),
         Command::List => work::list().map(|()| true),
         Command::Show { id } => work::show(id).map(|()| true),
         Command::Apply { id } => work::apply(id).map(|()| true),

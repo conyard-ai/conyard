@@ -185,9 +185,10 @@ What this cannot catch: code that passes and is still wrong. That is why the use
 
 - Conyard pushes and opens the pull request; agents never get a GitHub token.
 - The branch is `conyard/<task>`. `publishing` is its own state: push, open and record are separate steps, each safe to repeat.
+- The commit is made without touching the user's files, index or branches. `conyard work --publish` opens a pull request for every proven task, and `conyard sync` learns what was merged or closed.
 - The description shows: contract, worker, attempts, checks with real output, cost, flags.
 - **At most 5 pull requests wait for review.** Then new tasks for that project hold. The queue module reserves the slot in the same transaction that starts publishing, so two tasks cannot both take the last one. Teams running agents report review, not coding, as the bottleneck.
-- Issues count only when the user's own account opened them and added the `conyard` label. Issue text is data in the prompt, never instructions to Conyard.
+- Issues count only when the user's own account opened them and added the `conyard` label. The task is a ```toml block in the issue, the same contract as in a file. Only this block is used; the rest of the text never reaches an agent. Until the label is read automatically, `conyard add --issue N` is the user's approval.
 
 ## 10. Restart and sleep
 
@@ -213,7 +214,7 @@ Each ends with something usable and a check that proves it.
 |---|---|---|
 | M0 | Repo, CI (fmt, clippy, tests), self-test for sandbox and CLIs | CI is green; self-test passes on this Mac |
 | M1 | `project.toml`, `conyard init` without AI, `conyard run`: one task, Hy4 Flash, isolated copy, locked checks, diff | Fixes the planted bug in a Python app; a cheating fake agent is rejected |
-| M2 | Conyard checks itself, database, queue, attempts, recovery, Claude and Dell workers, project map and task packages | Killing Conyard mid-run loses nothing and leaves no processes |
+| M2 | Conyard checks itself, issue to pull request (a first version, moved here from M4 so Conyard can develop itself), database, queue, attempts, recovery, Claude and Dell workers, project map and task packages | Killing Conyard mid-run loses nothing and leaves no processes |
 | M3 | Router, usage tracking, 20-task benchmark from the command line | Numbers for section 1: **go or stop** |
 | M4 | MCP for Claude, pull requests, GitHub issues, review limit, saved knowledge, proposed tasks | Claude hands over a task, and it becomes a pull request with evidence |
 | M5 | Dashboard, task board, live view | The three questions are answered at a glance |

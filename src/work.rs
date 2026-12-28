@@ -4,6 +4,7 @@ use crate::{
     intake::Contract,
     process::{self, Family},
     project::Project,
+    publish,
     queue::{Claim, Ending, New, Owner, Queue, RENEW, State, Task},
     run::{self, Halt, Place},
     runner,
@@ -49,6 +50,44 @@ pub fn add(file: &Path, dir: &Path, worker: Option<&str>, priority: i64) -> Resu
     Ok(())
 }
 
+/// `conyard add --issue`
+pub fn add_issue(number: u64, dir: &Path, worker: Option<&str>) -> Result<(), String> {
+    let place = Place::find()?;
+    place.worker(worker)?;
+    let project = run::open_enabled(dir, &place.conyard_home)?;
+    let issue = publish::read_issue(&project.root, number)?;
+    let (id, new) = Queue::open(&place.conyard_home)?.add(&New {
+        project: &project.root,
+        source: "github",
+        source_key: &number.to_string(),
+        contract: &issue.contract,
+        worker,
+        priority: issue.priority,
+    })?;
+    let how = if new { "is now" } else { "is already" };
+    println!(
+        "Issue {number} {how} task {id}, with priority P{}.",
+        issue.priority
+    );
+    Ok(())
+}
+
+/// `conyard publish`
+pub fn publish(id: i64) -> Result<(), String> {
+    let place = Place::find()?;
+    let mut queue = Queue::open(&place.conyard_home)?;
+    let url = publish::publish(&place, &mut queue, id)?;
+    println!("Task {id} waits for your review: {url}");
+    Ok(())
+}
+
+/// `conyard sync`
+pub fn sync() -> Result<(), String> {
+    let mut queue = open()?;
+    publish::sync(&mut queue)?;
+    list_from(&queue)
+}
+
 /// `conyard run`: adds a task and works on it right away. True when it is proven.
 pub fn run(file: &Path, dir: &Path, worker: Option<&str>) -> Result<bool, String> {
     let place = Place::find()?;
@@ -69,7 +108,7 @@ pub fn run(file: &Path, dir: &Path, worker: Option<&str>) -> Result<bool, String
 }
 
 /// `conyard work`: takes tasks by priority until none is left, or for ever.
-pub fn work(watch: bool) -> Result<bool, String> {
+pub fn work(watch: bool, publish: bool) -> Result<bool, String> {
     let place = Place::find()?;
     let mut queue = ready(&place)?;
     while !stopping() {
@@ -80,9 +119,30 @@ pub fn work(watch: bool) -> Result<bool, String> {
             Err(why) => println!("{why}\n"),
         }
         recover(&place, &mut queue)?;
+        if publish {
+            publish_proven(&place, &mut queue)?;
+        }
     }
     list_from(&queue)?;
     Ok(true)
+}
+
+fn publish_proven(place: &Place, queue: &mut Queue) -> Result<(), String> {
+    for task in queue.tasks()? {
+        let open = queue.publication(task.id)?.is_some_and(|p| p.url.is_some());
+        if task.state != State::Review || open {
+            continue;
+        }
+        match publish::publish(place, queue, task.id) {
+            Ok(url) => println!("Task {} waits for your review: {url}\n", task.id),
+            // The result is safe in the queue, and `conyard publish` can try again.
+            Err(why) => println!(
+                "Task {} is proven, but has no pull request: {why}\n",
+                task.id
+            ),
+        }
+    }
+    Ok(())
 }
 
 fn read(
@@ -330,7 +390,9 @@ pub fn show(id: i64) -> Result<(), String> {
         println!("\nPatch: {patch}");
     }
     match t.state {
-        State::Review => println!("Next: conyard apply {id}, or conyard reject {id}"),
+        State::Review => {
+            println!("Next: conyard publish {id}, conyard apply {id}, or conyard reject {id}")
+        }
         State::NeedsYou => println!("Next: conyard retry {id}, or conyard cancel {id}"),
         _ => {}
     }

@@ -55,6 +55,11 @@ pub fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     run_git(dir, args, None)
 }
 
+/// The same, with an index file of its own, so the user's index stays untouched.
+pub fn git_index(dir: &Path, args: &[&str], index: &Path) -> Result<String, String> {
+    run_git(dir, args, Some(index))
+}
+
 /// The full name of the project's main branch.
 pub fn main_ref(root: &Path) -> Result<String, String> {
     let exists = |r: &str| git(root, &["rev-parse", "--verify", "--quiet", r]).is_ok();

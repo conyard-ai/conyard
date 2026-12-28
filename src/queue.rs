@@ -15,9 +15,12 @@ pub const RENEW: Duration = Duration::from_secs(10);
 const LEASE_S: i64 = 40;
 /// So many interruptions of one task mean that something is wrong with it.
 const MAX_INTERRUPTED: i64 = 3;
+/// Reviewing is the slow part, so only this many pull requests wait at once.
+const MAX_WAITING: i64 = 5;
 
 /// One step per version. Never change a step that was released; add a new one.
-const MIGRATIONS: [&str; 1] = ["
+const MIGRATIONS: [&str; 2] = [
+    "
 CREATE TABLE projects (
     id INTEGER PRIMARY KEY,
     path TEXT NOT NULL UNIQUE
@@ -66,7 +69,16 @@ CREATE TABLE events (
 );
 CREATE INDEX events_by_task ON events(task_id);
 CREATE INDEX tasks_by_state ON tasks(state, priority, id);
-"];
+",
+    "
+CREATE TABLE publications (
+    task_id INTEGER PRIMARY KEY REFERENCES tasks(id),
+    branch TEXT NOT NULL,
+    commit_sha TEXT NOT NULL,
+    pr_url TEXT
+);
+",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
@@ -186,6 +198,13 @@ pub struct Unfinished {
     pub lease_over: bool,
     /// Already marked as interrupted, but its task was not put back yet.
     pub marked: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Publication {
+    pub branch: String,
+    pub commit: String,
+    pub url: Option<String>,
 }
 
 pub struct Queue {
@@ -506,6 +525,83 @@ impl Queue {
         tx.commit().map_err(text)
     }
 
+    /// Reserves a place for one more pull request. The same task gets its own place back,
+    /// so a step that was cut off can be repeated.
+    pub fn reserve(&mut self, id: i64, branch: &str, commit: &str) -> Result<Publication, String> {
+        let tx = self.write()?;
+        if state(&tx, id)? != Review {
+            return Err(format!(
+                "task {id} is not a proven result waiting for review"
+            ));
+        }
+        if let Some(known) = publication(&tx, id)? {
+            return Ok(known);
+        }
+        let waiting: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM publications p JOIN tasks t ON t.id = p.task_id
+                 WHERE t.state = 'review'",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(text)?;
+        if waiting >= MAX_WAITING {
+            return Err(format!(
+                "{waiting} pull requests already wait for review. Merge or close one first"
+            ));
+        }
+        tx.execute(
+            "INSERT INTO publications (task_id, branch, commit_sha) VALUES (?1, ?2, ?3)",
+            params![id, branch, commit],
+        )
+        .map_err(text)?;
+        event(&tx, id, None, "publishing", branch)?;
+        tx.commit().map_err(text)?;
+        Ok(Publication {
+            branch: branch.into(),
+            commit: commit.into(),
+            url: None,
+        })
+    }
+
+    pub fn record_pull_request(&mut self, id: i64, url: &str) -> Result<(), String> {
+        let tx = self.write()?;
+        tx.execute(
+            "UPDATE publications SET pr_url = ?1 WHERE task_id = ?2",
+            params![url, id],
+        )
+        .map_err(text)?;
+        event(&tx, id, None, "pull_request", url)?;
+        tx.commit().map_err(text)
+    }
+
+    pub fn publication(&self, id: i64) -> Result<Option<Publication>, String> {
+        publication(&self.db, id)
+    }
+
+    /// Where a task came from: the source and its key.
+    pub fn source(&self, id: i64) -> Result<(String, String), String> {
+        self.db
+            .query_row(
+                "SELECT source, source_key FROM tasks WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(text)
+    }
+
+    /// The base commit of the attempt that made the newest patch.
+    pub fn base(&self, id: i64) -> Result<String, String> {
+        self.db
+            .query_row(
+                "SELECT base_sha FROM attempts WHERE task_id = ?1 AND patch_path IS NOT NULL
+                 ORDER BY n DESC LIMIT 1",
+                [id],
+                |r| r.get(0),
+            )
+            .map_err(text)
+    }
+
     fn write(&mut self) -> Result<Transaction<'_>, String> {
         self.db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -564,6 +660,22 @@ fn select(db: &Connection, rest: &str, with: impl rusqlite::Params) -> Result<Ve
         });
     }
     Ok(tasks)
+}
+
+fn publication(db: &Connection, id: i64) -> Result<Option<Publication>, String> {
+    db.query_row(
+        "SELECT branch, commit_sha, pr_url FROM publications WHERE task_id = ?1",
+        [id],
+        |r| {
+            Ok(Publication {
+                branch: r.get(0)?,
+                commit: r.get(1)?,
+                url: r.get(2)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(text)
 }
 
 fn state(tx: &Transaction, id: i64) -> Result<State, String> {
@@ -822,6 +934,28 @@ mod tests {
     }
 
     #[test]
+    fn only_five_pull_requests_wait() {
+        let (_home, mut q) = open();
+        let mut ids = Vec::new();
+        for n in 0..6 {
+            let key = format!("t{n}");
+            ids.push(add(&mut q, &key, &format!("'{key}'"), 2));
+            assert!(q.reserve(ids[n], "b", "c").is_err(), "it is not proven yet");
+            let c = claim(&mut q).unwrap();
+            q.step(&c, Checking).unwrap();
+            q.finish(&c, &ending(Review)).unwrap();
+        }
+        for id in &ids[..5] {
+            q.reserve(*id, "b", "c").unwrap();
+        }
+        assert!(q.reserve(ids[5], "b", "c").unwrap_err().contains("5 pull"));
+        // Repeating a step gives the same place back.
+        assert_eq!(q.reserve(ids[0], "other", "other").unwrap().branch, "b");
+        q.decide(ids[0], Merged, None).unwrap();
+        q.reserve(ids[5], "b", "c").unwrap();
+    }
+
+    #[test]
     fn a_task_that_cannot_start_does_not_block_others() {
         let (_home, mut q) = open();
         let id = add(&mut q, "a", "'a'", 0);
@@ -842,12 +976,16 @@ mod tests {
         let (home, q) = open();
         drop(q);
         let mut db = Connection::open(home.path().join("conyard.db")).unwrap();
-        let steps = [MIGRATIONS[0], "CREATE TABLE more (id INTEGER)"];
+        let steps = [
+            MIGRATIONS[0],
+            MIGRATIONS[1],
+            "CREATE TABLE more (id INTEGER)",
+        ];
         migrate(&mut db, &steps, home.path()).unwrap();
         let backups = fs::read_dir(home.path())
             .unwrap()
             .flatten()
-            .filter(|f| f.file_name().to_string_lossy().contains("backup-v1"))
+            .filter(|f| f.file_name().to_string_lossy().contains("backup-v2"))
             .count();
         assert_eq!(backups, 1);
         drop(db);

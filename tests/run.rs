@@ -460,4 +460,93 @@ mod needs_lock {
         let list = text(&s.conyard(&["list"]));
         assert!(list.contains("cancelled"), "{list}");
     }
+
+    /// Stands in for GitHub's command line tool. Keeps its pull request in a file.
+    const FAKE_GH: &str = r#"#!/bin/bash
+here=$(dirname "$0")
+case "$1 $2" in
+"api user") echo me ;;
+"issue view") cat "$here/issue.json" ;;
+"pr list") cat "$here/pr" 2>/dev/null || true ;;
+"pr create")
+    [ -e "$here/offline" ] && { echo "no network" >&2; exit 1; }
+    printf '%s\n' "$@" > "$here/created"
+    echo https://example.test/pull/1 | tee "$here/pr" ;;
+"pr view") cat "$here/state" ;;
+*) echo "unexpected: $*" >&2; exit 9 ;;
+esac
+"#;
+
+    #[test]
+    fn an_issue_becomes_a_pull_request() {
+        let s = Setup::new("fix");
+        s.enable();
+        s.write("bin/gh", FAKE_GH);
+        let gh = s.dir.path().join("bin/gh");
+        fs::set_permissions(gh, fs::Permissions::from_mode(0o755)).unwrap();
+        let issue = |author: &str| {
+            let body = format!("For people.\n\n```toml\n{BUG}```\n");
+            let json = format!(
+                "{{\"author\":{{\"login\":\"{author}\"}},\"state\":\"OPEN\",\"body\":{body:?},\"labels\":[{{\"name\":\"P0\"}}]}}"
+            );
+            s.write("bin/issue.json", &json);
+        };
+        s.git(&["init", "-q", "--bare", "../origin.git"]);
+        s.git(&["remote", "add", "origin", "../origin.git"]);
+        s.git(&["config", "user.name", "t"]);
+        s.git(&["config", "user.email", "t@localhost"]);
+        let path = format!(
+            "{}:{}",
+            s.dir.path().join("bin").display(),
+            std::env::var("PATH").unwrap()
+        );
+        let conyard = |args: &[&str]| {
+            let out = Command::new(env!("CARGO_BIN_EXE_conyard"))
+                .args(args)
+                .current_dir(s.dir.path().join("project"))
+                .env("CONYARD_HOME", s.dir.path().join("home"))
+                .env("PATH", &path)
+                .output()
+                .unwrap();
+            (out.status.success(), text(&out))
+        };
+
+        issue("stranger");
+        let (ok, out) = conyard(&["add", "--issue", "7"]);
+        assert!(!ok && out.contains("someone else"), "{out}");
+        issue("me");
+        let (ok, out) = conyard(&["add", "--issue", "7"]);
+        assert!(ok && out.contains("task 1, with priority P0"), "{out}");
+
+        // GitHub cannot be reached at first, so the result waits.
+        s.write("bin/offline", "");
+        let (ok, out) = conyard(&["work", "--publish"]);
+        assert!(ok && out.contains("has no pull request"), "{out}");
+        fs::remove_file(s.dir.path().join("bin/offline")).unwrap();
+        let (ok, out) = conyard(&["publish", "1"]);
+        assert!(ok && out.contains("https://example.test/pull/1"), "{out}");
+        let created = fs::read_to_string(s.dir.path().join("bin/created")).unwrap();
+        for part in ["conyard/1-add-adds", "main", "Closes #7.", "Ran 2 tests"] {
+            assert!(created.contains(part), "{part} is missing in\n{created}");
+        }
+        // The branch holds the change, and the user's own files and branch do not.
+        s.git(&["fetch", "-q", "origin"]);
+        let show = Command::new("git")
+            .args(["show", "origin/conyard/1-add-adds:calc.py"])
+            .current_dir(s.dir.path().join("project"))
+            .output()
+            .unwrap();
+        assert!(text(&show).contains("a + b"));
+        let mine = fs::read_to_string(s.dir.path().join("project/calc.py")).unwrap();
+        assert!(mine.contains("a - b"));
+
+        // A second time gives the same answer and opens nothing new.
+        fs::remove_file(s.dir.path().join("bin/created")).unwrap();
+        assert!(conyard(&["publish", "1"]).1.contains("/pull/1"));
+        assert!(!s.dir.path().join("bin/created").exists());
+
+        s.write("bin/state", "MERGED\n");
+        let (ok, out) = conyard(&["sync"]);
+        assert!(ok && out.contains("Task 1 is now merged"), "{out}");
+    }
 }

@@ -75,6 +75,14 @@ conyard show 1
 conyard apply 1                # puts the proven patch into your files, without a commit
 ```
 
+With GitHub's `gh` signed in, it goes from issue to pull request. Put the task in a ` ```toml ` block in an issue of your own:
+
+```sh
+conyard add --issue 12
+conyard work --publish         # opens a pull request for every proven task
+conyard sync                   # learns what you merged or closed
+```
+
 `reject`, `retry` and `cancel` do what they say. Ctrl-C puts the running task back in the queue, and a crash loses nothing.
 
 A task is a short contract:
