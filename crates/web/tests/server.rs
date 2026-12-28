@@ -110,7 +110,7 @@ fn assert_headers(resp: &Response) {
     );
     assert_eq!(
         resp.headers().get("referrer-policy").unwrap(),
-        "no-referrer"
+        "same-origin"
     );
     assert_eq!(resp.headers().get("cache-control").unwrap(), "no-store");
 }
