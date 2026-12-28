@@ -2,6 +2,7 @@
 
 use clap::{Parser, Subcommand};
 use conyard_engine::{check, doctor, project, queue::State, review, run, settings, setup, work};
+use conyard_web::server;
 use std::{
     io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
@@ -124,6 +125,15 @@ enum Command {
     Retry { id: i64 },
     /// Cancel a task, also while it runs
     Cancel { id: i64 },
+    /// Serve the local board on 127.0.0.1
+    Web {
+        /// Port on 127.0.0.1
+        #[arg(long, default_value_t = 7700)]
+        port: u16,
+        /// Print the login token to the terminal
+        #[arg(long)]
+        show_token: bool,
+    },
 }
 
 fn main() -> ExitCode {
@@ -172,6 +182,7 @@ fn main() -> ExitCode {
         }
         Command::Retry { id } => work::decide(id, State::Queued, None).map(|()| true),
         Command::Cancel { id } => work::decide(id, State::Cancelled, None).map(|()| true),
+        Command::Web { port, show_token } => web(port, show_token),
     };
     match result {
         Ok(true) => ExitCode::SUCCESS,
@@ -181,6 +192,22 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+#[tokio::main]
+async fn web(port: u16, show_token: bool) -> Result<bool, String> {
+    let home = run::Place::find()?.conyard_home;
+    let token = server::token(&home)?;
+    println!("Conyard web on http://127.0.0.1:{port}");
+    println!(
+        "Login token is in {}",
+        home.join(server::auth::TOKEN_FILE).display()
+    );
+    if show_token {
+        println!("Login token: {token}");
+    }
+    server::start(&home, port).await?;
+    Ok(true)
 }
 
 fn enable(dir: &Path, yes: bool) -> Result<bool, String> {

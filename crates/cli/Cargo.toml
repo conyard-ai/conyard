@@ -9,7 +9,9 @@ publish.workspace = true
 
 [dependencies]
 conyard-engine.workspace = true
+conyard-web.workspace = true
 clap.workspace = true
+tokio.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

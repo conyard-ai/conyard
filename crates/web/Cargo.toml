@@ -9,5 +9,11 @@ publish.workspace = true
 
 [dependencies]
 askama.workspace = true
+axum.workspace = true
 conyard-engine.workspace = true
+serde.workspace = true
+tokio.workspace = true
 
+[dev-dependencies]
+tempfile.workspace = true
+tower.workspace = true
