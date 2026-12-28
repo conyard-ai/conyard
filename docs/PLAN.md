@@ -15,6 +15,8 @@ Measured on 20 real tasks from the user's own projects, against plain Claude Cod
 | Tasks reported as passed that turn out broken | at most 1 in 20 |
 | User time per task, write plus review | not higher |
 
+The benchmark's tasks and patches stay outside this public repository; only totals are published. Before it runs, write down what counts as a rewrite and how user time is measured, and charge planning to both sides.
+
 **All four must hold at the end of M3.** If not, stop and keep the simpler setup (Claude plus Haiku agents plus `dell-task`). Claude usage means the dollar value Claude Code reports, failed attempts and planning included. In M3 "merged" means the user accepted the diff.
 
 Expect the saving to come from cheaper workers and lean launches, not from escalation alone: a published cascade saved 16% of compute at equal quality and took 1.6 to 2 times longer (arXiv 2611.24324).
@@ -71,12 +73,11 @@ any → needs_you   any → cancelled
 
 ## 4. Data
 
-- `projects(id, path, config_hash, enabled)`
-- `tasks(id, project_id, source, source_key, contract_json, state, priority, created_at)`, unique `(project_id, source, source_key)`. Adding the same task again returns the existing one.
-- `attempts(id, task_id, n, worker, base_sha, state, lease_until, pid, pgid, pid_started, session_id, patch_path, patch_sha, stop_reason, tokens_in, tokens_out, cost_usd, started_at, ended_at)`
-- `checks(id, attempt_id, name, phase, exit_code, ms, tests_json, log_path)`; phase is baseline or result
-- `publications(task_id unique, branch, pushed_sha, pr_url, state)`
-- `events(id, task_id, attempt_id, at, kind, data_json)`: append only, feeds the live view
+- `projects(id, path)`; approvals are in `enabled.json`, tied to the exact project file
+- `tasks(id, project_id, source, source_key, contract_json, worker, state, reason, priority, created_at)`, unique `(project_id, source, source_key)`. Adding the same task again returns the existing one. Priority 0 runs first.
+- `attempts(id, task_id, n, worker, base_sha, state, lease_token, lease_until, owner_pid, owner_started, session_id, patch_path, stop_reason, tokens_in, tokens_out, cost_usd, started_at, ended_at)`. The agent's processes are listed in a file beside its log, because they change every second.
+- `events(id, task_id, attempt_id, at, kind, data)`: append only, feeds the live view
+- Later, each when first needed: `checks` (until then in `result.json` and the check logs), `publications(task_id unique, branch, pushed_sha, pr_url, state)`
 - `workers(id, cli, model, tier, private_ok, slots, cooling_until, used_json)`
 
 Raw agent output is a file per attempt, `runs/<task>/<n>/events.jsonl`. Keep 30 days.
@@ -143,7 +144,10 @@ When the limits leave no worker, `can_wait` tasks wait for the window to reset. 
 - Escalate only on hard signals: failed check, empty diff, timeout, loop. Never on model opinion or step count.
 - A model the CLI lists may still refuse: DeepSeek V4 Pro was listed but blocked by the account's region setting. So each approved worker must pass a tiny live test before it gets work.
 - Claude reports its 5-hour and weekly use in every run (`rate_limit_event`), so rule 4 uses real numbers. OpenCode Go reported a cost of 0 in our runs, so its percentage is an estimate: tokens we count against an allowance set in `settings.toml`, corrected when a limit error arrives.
+- Until the router exists (M3), the first OpenCode worker in `settings.toml` does the work, and a local one that does not answer is skipped. Its address and login go into the CLI's private folder, never between the project's files.
 - The Dell counts as busy when the portal's `/live/` shows an Android build. Conyard never starts Magnitude by itself. The Dell only serves the model; the agent, the files and the checks stay on the Mac, so no Linux sandbox is needed.
+- Each worker gets a tier in `settings.toml` (local, cheap or strong), so these rules also work for people with other models. The names here are the owner's.
+- Missing usage numbers count as unknown, not as zero: fall back to our own counts.
 - Rule 7 is a starting guess. The benchmark in M3 tests it, and `tuning.toml` keeps it honest per kind of task.
 
 ## 7. Running an agent
@@ -168,13 +172,13 @@ In this order, stopping at the first failure:
 1. Collect the changes with Conyard's own git data. Reject changes outside `paths`, any `protected` file, existing tests the contract does not name, binaries, links leaving the project, or a diff over the size limit.
 2. Apply the patch to a fresh copy of the base commit.
 3. Run `checks` in the offline lock.
-4. Compare test names and results with the baseline: every test that existed and passed must still exist and pass, and none may be newly skipped. Counting tests is not enough, since two empty tests can replace one good one.
+4. Compare test names and results with the baseline: every test that existed and passed must still exist and pass, and none may be newly skipped. Counting tests is not enough, since two empty tests can replace one good one. The runner's own summary must also be there and fit the names read, because code under test can print result lines and quit. For Python, the checks also run once more with a planted test of a random name that must fail; if they still pass, the output is forged. For cargo a forged summary inside one test program is still possible.
 5. Prove new tests mean something. Bug fix: the new test must fail on the old code and pass on the new. `tests` task: it must fail when the behaviour named in `done_when` is broken, using the break given in the contract. Without one, the result says "test strength not proven".
 6. Flag for closer review, without rejecting: new skip markers, hard-coded expected values, deleted code, dependency changes.
 
 A new kind of check starts as such a flag. It may reject work only after real results show it is right, because a hard gate that is wrong blocks good work and invites gaming. When the user keeps making the same review comment, make it a check, not a longer prompt. The agent is told to report a test that looks wrong instead of changing it.
 
-**Sandbox:** macOS `sandbox-exec`. Tested here with `docs/evidence/check-lock.sb`: writing outside, reading logins and other projects, internet and LAN were all blocked. A Python app's 103 tests passed at the same speed, and a Rust project built and passed its 6. Apple marks the tool as deprecated, so it sits behind one small interface and a startup self-test; if the self-test fails, Conyard refuses to run checks.
+**Sandbox:** macOS `sandbox-exec`. Tested here with `docs/evidence/check-lock.sb`: writing outside, reading logins and other projects, internet and LAN were all blocked. A Python app's 103 tests passed at the same speed, and a Rust project built and passed its 6. Apple marks the tool as deprecated, so it sits behind one small interface and a startup self-test, and every system brings its own lock: `src/locks/macos.rs`, and `src/locks/linux.rs` with bubblewrap; if the self-test fails, Conyard refuses to run checks.
 
 What this cannot catch: code that passes and is still wrong. That is why the user reviews every pull request, and why `done_when` should be a test.
 
@@ -182,13 +186,14 @@ What this cannot catch: code that passes and is still wrong. That is why the use
 
 - Conyard pushes and opens the pull request; agents never get a GitHub token.
 - The branch is `conyard/<task>`. `publishing` is its own state: push, open and record are separate steps, each safe to repeat.
+- The commit is made without touching the user's files, index or branches. `conyard work --publish` opens a pull request for every proven task, and `conyard sync` learns what was merged or closed.
 - The description shows: contract, worker, attempts, checks with real output, cost, flags.
 - **At most 5 pull requests wait for review.** Then new tasks for that project hold. The queue module reserves the slot in the same transaction that starts publishing, so two tasks cannot both take the last one. Teams running agents report review, not coding, as the bottleneck.
-- Issues count only when the user's own account opened them and added the `conyard` label. Issue text is data in the prompt, never instructions to Conyard.
+- Issues count only when the user's own account opened them and added the `conyard` label. The task is a ```toml block in the issue, the same contract as in a file. Only this block is used; the rest of the text never reaches an agent. Until the label is read automatically, `conyard add --issue N` is the user's approval.
 
 ## 10. Restart and sleep
 
-On start: mark unfinished attempts `interrupted`, kill any surviving process group even if its leader is gone (checking start times, since ids are reused), save the diff of any leftover work folder next to its log, then delete the folder and requeue. Publishing is repeatable: look for the branch and pull request first, then continue from there. An interruption does not count as a failure, but three on one task means `needs_you`. While work runs, keep the Mac awake with `caffeinate`. Back up the database before every migration.
+Ctrl-C stops the agent and puts the task back in the queue. On start: mark unfinished attempts `interrupted` when their Conyard is gone, kill any surviving process group even if its leader is gone (checking start times, since ids are reused), save the diff of any leftover work folder next to its log, then delete the folder and requeue. Publishing is repeatable: look for the branch and pull request first, then continue from there. An interruption does not count as a failure, but three on one task means `needs_you`. While work runs, keep the Mac awake with `caffeinate`. Back up the database before every migration.
 
 ## 11. Dashboard
 
@@ -198,7 +203,17 @@ The first screen answers three questions: what is running, what needs me, what d
 
 - `conyard` (stable, port 7700, `~/.conyard`) does daily work. `conyard-dev` (7701, `~/.conyard-dev`) is under development. Separate databases and work folders.
 - `conyard promote` installs a build only if CI passed, the self-test passes and one small real task succeeds on dev. It keeps the last 3 binaries and the database backup. `conyard rollback` restores them.
+- **Conyard checks itself** with `conyard check`. A lock cannot start inside a lock, so tests that start one are in modules named `needs_lock`: skipped there, run in CI. The files they guard are protected in `.conyard/project.toml`.
+- **Live test:** `scripts/live-test.sh` installs the built program in an empty home, sets up a new project and runs whole tasks with the fake agent. CI does this on a fresh Linux machine for every change, and on a Mac after a merge, before anything is released.
 - Conyard may open pull requests on itself. Changes to `verify`, `router`, the sandbox or CI are always `hard` and flagged.
+
+### Testing only what changed
+
+- A pull request with documents only builds nothing. Anything not on that short list counts as code.
+- Libraries come compiled from the last merge. Only merged code may fill this cache.
+- A new push stops the run of the old one.
+- For code, all tests run. They take well under a minute, and a wrong guess about which tests matter would let a bug through. When that gets slow, split the crate, and test the changed parts and everything that depends on them.
+- The same idea belongs in Conyard: while an agent works, `conyard-check` may run only the affected checks, but the final verdict always comes from all of them on a clean copy.
 
 ## 13. Milestones
 
@@ -208,7 +223,7 @@ Each ends with something usable and a check that proves it.
 |---|---|---|
 | M0 | Repo, CI (fmt, clippy, tests), self-test for sandbox and CLIs | CI is green; self-test passes on this Mac |
 | M1 | `project.toml`, `conyard init` without AI, `conyard run`: one task, Hy4 Flash, isolated copy, locked checks, diff | Fixes the planted bug in a Python app; a cheating fake agent is rejected |
-| M2 | Database, queue, attempts, recovery, Claude and Dell workers, project map and task packages | Killing Conyard mid-run loses nothing and leaves no processes |
+| M2 | Conyard checks itself, issue to pull request (a first version, moved here from M4 so Conyard can develop itself), database, queue, attempts, recovery, Claude and Dell workers, project map and task packages | Killing Conyard mid-run loses nothing and leaves no processes |
 | M3 | Router, usage tracking, 20-task benchmark from the command line | Numbers for section 1: **go or stop** |
 | M4 | MCP for Claude, pull requests, GitHub issues, review limit, saved knowledge, proposed tasks | Claude hands over a task, and it becomes a pull request with evidence |
 | M5 | Dashboard, task board, live view | The three questions are answered at a glance |

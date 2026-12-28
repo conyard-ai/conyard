@@ -5,7 +5,9 @@
 name = "dell-qwen4"
 cli = "opencode"
 model = "magnitude/qwen4-35b"
-local = true
+local = true          # skipped when it does not answer
+time_limit_s = 2400
+silence_s = 600
 
 [[workers]]
 name = "hy4-flash"

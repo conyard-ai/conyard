@@ -10,6 +10,13 @@ use std::{
     time::Duration,
 };
 
+/// Copies folders and links as they are. On a Mac the copies share their storage.
+const COPY: &str = if cfg!(target_os = "macos") {
+    "-cRP"
+} else {
+    "-RP"
+};
+
 const LIMIT: Duration = Duration::from_secs(120);
 
 /// Files that would change how the agent's CLI behaves. They are taken out of its copy.
@@ -53,6 +60,11 @@ fn run_git(dir: &Path, args: &[&str], index: Option<&Path>) -> Result<String, St
 /// Runs git without any user settings, hooks or helper programs.
 pub fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     run_git(dir, args, None)
+}
+
+/// The same, with an index file of its own, so the user's index stays untouched.
+pub fn git_index(dir: &Path, args: &[&str], index: &Path) -> Result<String, String> {
+    run_git(dir, args, Some(index))
 }
 
 /// The full name of the project's main branch.
@@ -134,6 +146,19 @@ impl Workspace {
         git(&ws.git_dir, &["fetch", "-q", "--no-tags", &from, &refspec])?;
         ws.fill(&ws.files, "agent")?;
         Ok(ws)
+    }
+
+    /// The folders of an attempt that a stopped Conyard left behind.
+    pub fn reopen(root: &Path, base: &str) -> Self {
+        Workspace {
+            files: root.join("files"),
+            bin: root.join("bin"),
+            private: root.join("private"),
+            git_dir: root.join("git"),
+            root: root.into(),
+            base: base.to_string(),
+            copies: AtomicU32::new(0),
+        }
     }
 
     fn git_in(&self, files: &Path, index: &str, args: &[&str]) -> Result<String, String> {
@@ -248,7 +273,7 @@ impl Workspace {
         let to = self.root.join(name);
         remove(&to)?;
         let (from, dest) = (self.files.display().to_string(), to.display().to_string());
-        let out = process::run("/bin/cp", &["-cRP", &from, &dest], &self.root, LIMIT)
+        let out = process::run("/bin/cp", &[COPY, &from, &dest], &self.root, LIMIT)
             .map_err(|e| e.to_string())?;
         if out.code != Some(0) {
             return Err(format!("cannot copy the files: {}", out.stderr.trim()));

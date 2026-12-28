@@ -28,6 +28,8 @@ pub enum Stop {
     Silence,
     Loop(String),
     Tokens,
+    /// Conyard itself is stopping, or the task was cancelled.
+    Told,
     Crash(String),
 }
 
@@ -41,6 +43,7 @@ impl Stop {
                 format!("the agent repeated the same step {SAME_STEP} times: {step}")
             }
             Stop::Tokens => "the agent used too many tokens".into(),
+            Stop::Told => "it was stopped".into(),
             Stop::Crash(why) => format!("the agent failed: {why}"),
         }
     }
@@ -101,7 +104,7 @@ impl Progress {
 }
 
 /// OpenCode inside the agent lock.
-pub struct OpenCode {
+pub struct OpenCode<'a> {
     pub program: PathBuf,
     pub model: String,
     pub lock: Lock,
@@ -109,7 +112,11 @@ pub struct OpenCode {
     pub silence: Duration,
     pub env: Vec<(&'static str, PathBuf)>,
     pub log_dir: PathBuf,
+    pub told_to_stop: &'a (dyn Fn() -> bool + Sync),
 }
+
+/// Where the agent's processes are listed while it runs.
+pub const FAMILY: &str = "processes";
 
 /// Everything is denied except reading, editing and one fixed command.
 /// Later rules win.
@@ -124,7 +131,7 @@ pub fn opencode_config(model: &str) -> String {
     json!({"model": model, "small_model": model, "permissions": rules}).to_string()
 }
 
-impl OpenCode {
+impl OpenCode<'_> {
     pub fn start(&self, prompt: &str, progress: &mut Progress) -> Result<Stop, String> {
         self.run(&["--title", "conyard task"], prompt, progress)
     }
@@ -156,6 +163,8 @@ impl OpenCode {
             .spawn()
             .map_err(|e| format!("cannot start the agent: {e}"))?;
         let mut family = Family::new(child.id());
+        let family_file = self.log_dir.join(FAMILY);
+        let _ = family.save(&family_file);
 
         let (send, lines) = mpsc::channel();
         let stdout = child.stdout.take().expect("stdout is piped");
@@ -189,10 +198,14 @@ impl OpenCode {
             }
             if looked.elapsed() > Duration::from_secs(1) {
                 family.look();
+                let _ = family.save(&family_file);
                 looked = Instant::now();
             }
             if exit.is_none() {
                 exit = child.try_wait().map_err(|e| e.to_string())?;
+            }
+            if (self.told_to_stop)() {
+                break Stop::Told;
             }
             if start.elapsed() > self.time_limit {
                 break Stop::Time;
@@ -201,9 +214,10 @@ impl OpenCode {
                 break Stop::Silence;
             }
         };
-        if !family.stop(&mut child) {
+        if !family.stop(Some(&mut child)) {
             return Err("a process of the agent could not be stopped".into());
         }
+        let _ = std::fs::remove_file(&family_file);
         if stop != Stop::Finished {
             return Ok(stop);
         }
@@ -224,6 +238,48 @@ impl OpenCode {
             .append(true)
             .open(&path)
             .map_err(|e| format!("cannot open {}: {e}", path.display()))
+    }
+}
+
+/// A model on a machine of the user, as set up in their own OpenCode config.
+pub struct LocalProvider {
+    name: String,
+    entry: Value,
+}
+
+impl LocalProvider {
+    pub fn read(home: &Path, model: &str) -> Result<Self, String> {
+        let (name, _) = model
+            .split_once('/')
+            .ok_or("the model needs the form provider/model")?;
+        let path = home.join("opencode.json");
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let config: Value = serde_json::from_str(&text)
+            .map_err(|_| format!("{} is not valid JSON", path.display()))?;
+        match &config["providers"][name] {
+            Value::Null => Err(format!("{} has no provider {name}", path.display())),
+            entry => Ok(LocalProvider {
+                name: name.into(),
+                entry: entry.clone(),
+            }),
+        }
+    }
+
+    /// The `providers` part of an OpenCode config with only this one.
+    pub fn config(&self) -> Value {
+        json!({ self.name.as_str(): self.entry })
+    }
+
+    /// False when nothing answers there, for example because it was stopped on purpose.
+    pub fn answers(&self, dir: &Path) -> bool {
+        let Some(base) = self.entry["settings"]["baseURL"].as_str() else {
+            return false;
+        };
+        let models = format!("{base}/models");
+        let ping = ["-s", "-f", "-o", "/dev/null", "--max-time", "6", &models];
+        process::run("/usr/bin/curl", &ping, dir, Duration::from_secs(10))
+            .is_ok_and(|out| out.code == Some(0))
     }
 }
 
@@ -265,6 +321,19 @@ mod tests {
         assert!(p.answer.contains("calc.py"));
         assert!(p.tokens_in > 0 && p.tokens_out > 0 && p.steps > 3);
         assert_eq!(p.unknown_events, 0);
+    }
+
+    #[test]
+    fn a_local_provider_is_read_alone() {
+        let home = tempfile::tempdir().unwrap();
+        let text =
+            r#"{"providers":{"mine":{"settings":{"baseURL":"http://127.0.0.1:9"}},"other":{}}}"#;
+        std::fs::write(home.path().join("opencode.json"), text).unwrap();
+        let mine = LocalProvider::read(home.path(), "mine/m").unwrap();
+        assert!(mine.config()["other"].is_null() && !mine.config()["mine"].is_null());
+        assert!(!mine.answers(home.path()), "nothing listens on this port");
+        assert!(LocalProvider::read(home.path(), "missing/m").is_err());
+        assert!(LocalProvider::read(home.path(), "no-slash").is_err());
     }
 
     #[test]

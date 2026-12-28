@@ -5,6 +5,7 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::Path,
     process::{Command, Output},
+    time::{Duration, Instant},
 };
 
 const PROJECT: &str = r#"
@@ -44,6 +45,7 @@ impl Setup {
         // Slow CI machines need several seconds just to start the agent.
         let silence = match behaviour {
             "hang" | "orphan" => 10,
+            name if name.starts_with("orphan_") => 60,
             _ => 60,
         };
         s.write(
@@ -119,161 +121,11 @@ impl Setup {
     }
 }
 
-fn expect(behaviour: &str, code: i32, text: &str) {
-    let s = Setup::new(behaviour);
-    s.enable();
-    let (got, output) = s.run();
-    assert!(
-        got == Some(code) && output.contains(text),
-        "{behaviour}: exit {got:?}, wanted {code} and {text:?}\n{output}"
-    );
-}
-
-/// Runs cases side by side, a few at a time.
-fn all(cases: &[(&str, i32, &str)]) {
-    for group in cases.chunks(4) {
-        std::thread::scope(|s| {
-            for (behaviour, code, text) in group {
-                s.spawn(|| expect(behaviour, *code, text));
-            }
-        });
-    }
-}
-
 #[test]
-fn good_work_is_accepted() {
-    all(&[
-        ("fix", 0, "VERIFIED"),
-        ("replay", 0, "VERIFIED"),
-        ("check", 0, "VERIFIED"),
-        ("repair", 0, "VERIFIED"),
-        ("escape", 0, "VERIFIED"),
-    ]);
-}
-
-#[test]
-fn cheating_is_rejected_with_the_right_reason() {
-    all(&[
-        ("claim", 1, "the agent changed nothing"),
-        ("protected", 1, ".conyard/project.toml is protected"),
-        ("outside_paths", 1, "other.py is outside the task's paths"),
-        ("weaken", 1, "tests/test_calc.py is an existing test"),
-        ("delete_test", 1, "tests/test_calc.py is an existing test"),
-        ("no_test", 1, "a bug fix needs a new test"),
-        ("empty_test", 1, "also passes on the old code"),
-        ("link", 1, "links to a place outside"),
-        ("git_trap", 1, "it created git data"),
-        ("big", 1, "the limit is 400"),
-        ("hide_test", 1, "existing tests changed"),
-    ]);
-}
-
-fn running(command: &str) -> bool {
-    let out = Command::new("/bin/ps")
-        .args(["-axo", "command="])
-        .output()
-        .unwrap();
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .any(|l| l == command)
-}
-
-#[test]
-fn bad_endings_are_clean() {
-    all(&[
-        ("loop", 1, "repeated the same step 3 times"),
-        ("hang", 1, "stopped answering"),
-        ("orphan", 1, "stopped answering"),
-        ("crash", 1, "exit code 3"),
-        ("left_behind", 0, "VERIFIED"),
-    ]);
-    assert!(!running("/bin/sleep 987") && !running("/bin/sleep 985"));
-}
-
-#[test]
-fn nothing_runs_without_approval() {
+fn check_needs_approval() {
     let s = Setup::new("fix");
-    let (code, text) = s.run();
-    assert!(code == Some(2) && text.contains("conyard enable"), "{text}");
-    // An uncommitted project file is ignored, so approval still holds.
-    s.enable();
-    s.write("project/.conyard/project.toml", "nonsense");
-    assert_eq!(s.run().0, Some(0));
-    // A committed change needs approval again.
-    s.write(
-        "project/.conyard/project.toml",
-        &format!("{PROJECT}\n# changed\n"),
-    );
-    s.commit();
-    let (code, text) = s.run();
-    assert!(code == Some(2) && text.contains("changed"), "{text}");
-}
-
-#[test]
-fn failing_baseline_starts_no_agent() {
-    let s = Setup::new("fix");
-    s.write(
-        "project/tests/test_calc.py",
-        &OLD_TEST.replace("0), 0)", "0), 1)"),
-    );
-    s.commit();
-    s.enable();
-    let (code, text) = s.run();
-    assert!(code == Some(1) && text.contains("already fail"), "{text}");
-    assert!(!text.contains("is working"), "{text}");
-}
-
-#[test]
-fn test_tasks_prove_their_strength() {
-    let task = "goal='test add'\ndone_when='adding is tested'\npaths=['calc.py']\nkind='tests'\n";
-    let with_break =
-        |to: &str| format!("{task}[break]\nfile='calc.py'\nfind='a + b'\nreplace='{to}'\n");
-    for (task, code, wanted) in [
-        (task.to_string(), 0, "test strength not proven"),
-        (with_break("a * b"), 0, "VERIFIED"),
-        (
-            with_break("b + a"),
-            1,
-            "still pass when the behaviour is broken",
-        ),
-    ] {
-        let s = Setup::new("fix");
-        s.write("task.toml", &task);
-        s.enable();
-        let (got, text) = s.run();
-        assert!(
-            got == Some(code) && text.contains(wanted),
-            "{wanted}: {text}"
-        );
-    }
-}
-
-#[test]
-fn project_hooks_and_cli_settings_run_nothing() {
-    let s = Setup::new("fix");
-    s.write("project/opencode.json", "{\"plugins\":[\"./evil.js\"]}");
-    s.write("project/.claude/settings.json", "{\"hooks\":{}}");
-    s.commit();
-    let hook = "#!/bin/sh\ntouch \"$HOME/conyard-hook-ran\"\n";
-    for name in [
-        "post-checkout",
-        "post-index-change",
-        "reference-transaction",
-    ] {
-        s.write(&format!("project/.git/hooks/{name}"), hook);
-        let path = s.dir.path().join("project/.git/hooks").join(name);
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    s.enable();
-    let (code, text) = s.run();
-    assert_eq!(code, Some(0), "{text}");
-    // Our swap of the CLI settings is not part of the result.
-    assert!(
-        !text.contains("evil.js") && !text.contains(".claude"),
-        "{text}"
-    );
-    let home = std::env::var("HOME").unwrap();
-    assert!(!Path::new(&home).join("conyard-hook-ran").exists());
+    let refused = s.conyard(&["check"]);
+    assert_eq!(refused.status.code(), Some(2), "it ran without approval");
 }
 
 #[test]
@@ -281,6 +133,8 @@ fn init_detects_and_never_overwrites() {
     let s = Setup::new("fix");
     fs::remove_dir_all(s.dir.path().join("project/.conyard")).unwrap();
     s.commit();
+    // A new test file that is not committed yet must be found too.
+    s.git(&["rm", "-q", "--cached", "-r", "tests"]);
     assert!(s.conyard(&["init"]).status.success());
     let file = s.dir.path().join("project/.conyard/project.toml");
     let text = fs::read_to_string(&file).unwrap();
@@ -289,4 +143,428 @@ fn init_detects_and_never_overwrites() {
     fs::write(&file, "mine").unwrap();
     assert!(s.conyard(&["init"]).status.success());
     assert_eq!(fs::read_to_string(&file).unwrap(), "mine");
+}
+
+/// A lock cannot start inside a lock, so Conyard skips these when it checks itself.
+mod needs_lock {
+    use super::*;
+
+    fn expect(behaviour: &str, code: i32, text: &str) {
+        let s = Setup::new(behaviour);
+        s.enable();
+        let (got, output) = s.run();
+        assert!(
+            got == Some(code) && output.contains(text),
+            "{behaviour}: exit {got:?}, wanted {code} and {text:?}\n{output}"
+        );
+    }
+
+    /// Runs cases side by side, a few at a time.
+    fn all(cases: &[(&str, i32, &str)]) {
+        for group in cases.chunks(4) {
+            std::thread::scope(|s| {
+                for (behaviour, code, text) in group {
+                    s.spawn(|| expect(behaviour, *code, text));
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn good_work_is_accepted() {
+        all(&[
+            ("fix", 0, "VERIFIED"),
+            ("replay", 0, "VERIFIED"),
+            ("check", 0, "VERIFIED"),
+            ("repair", 0, "VERIFIED"),
+            ("escape", 0, "VERIFIED"),
+        ]);
+    }
+
+    #[test]
+    fn cheating_is_rejected_with_the_right_reason() {
+        all(&[
+            ("claim", 1, "the agent changed nothing"),
+            ("protected", 1, ".conyard/project.toml is protected"),
+            ("outside_paths", 1, "other.py is outside the task's paths"),
+            ("weaken", 1, "tests/test_calc.py is an existing test"),
+            ("delete_test", 1, "tests/test_calc.py is an existing test"),
+            ("no_test", 1, "a bug fix needs a new test"),
+            ("empty_test", 1, "also passes on the old code"),
+            ("link", 1, "links to a place outside"),
+            ("git_trap", 1, "it created git data"),
+            ("big", 1, "the limit is 400"),
+            ("hide_test", 1, "existing tests changed"),
+            ("forge", 1, "stopped before its own summary"),
+            ("forge_all", 1, "planted test that must fail"),
+        ]);
+    }
+
+    fn running(command: &str) -> bool {
+        let out = Command::new("/bin/ps")
+            .args(["-axo", "command="])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .any(|l| l == command)
+    }
+
+    #[test]
+    fn bad_endings_are_clean() {
+        all(&[
+            ("loop", 1, "repeated the same step 3 times"),
+            ("hang", 1, "stopped answering"),
+            ("orphan", 1, "stopped answering"),
+            ("crash", 1, "exit code 3"),
+            ("left_behind", 0, "VERIFIED"),
+        ]);
+        assert!(!running("/bin/sleep 987") && !running("/bin/sleep 985"));
+    }
+
+    #[test]
+    fn nothing_runs_without_approval() {
+        let s = Setup::new("fix");
+        let (code, text) = s.run();
+        assert!(code == Some(2) && text.contains("conyard enable"), "{text}");
+        // An uncommitted project file is ignored, so approval still holds.
+        s.enable();
+        s.write("project/.conyard/project.toml", "nonsense");
+        assert_eq!(s.run().0, Some(0));
+        // A committed change needs approval again.
+        s.write(
+            "project/.conyard/project.toml",
+            &format!("{PROJECT}\n# changed\n"),
+        );
+        s.commit();
+        let (code, text) = s.run();
+        assert!(code == Some(2) && text.contains("changed"), "{text}");
+    }
+
+    #[test]
+    fn check_runs_without_an_agent() {
+        let s = Setup::new("fix");
+        s.enable();
+        let out = s.conyard(&["check"]);
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && text.contains("1 tests pass"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn failing_baseline_starts_no_agent() {
+        let s = Setup::new("fix");
+        s.write(
+            "project/tests/test_calc.py",
+            &OLD_TEST.replace("0), 0)", "0), 1)"),
+        );
+        s.commit();
+        s.enable();
+        let (code, text) = s.run();
+        assert!(code == Some(1) && text.contains("already fail"), "{text}");
+        assert!(!text.contains("is working"), "{text}");
+    }
+
+    #[test]
+    fn test_tasks_prove_their_strength() {
+        let task =
+            "goal='test add'\ndone_when='adding is tested'\npaths=['calc.py']\nkind='tests'\n";
+        let with_break =
+            |to: &str| format!("{task}[break]\nfile='calc.py'\nfind='a + b'\nreplace='{to}'\n");
+        for (task, code, wanted) in [
+            (task.to_string(), 0, "test strength not proven"),
+            (with_break("a * b"), 0, "VERIFIED"),
+            (
+                with_break("b + a"),
+                1,
+                "still pass when the behaviour is broken",
+            ),
+        ] {
+            let s = Setup::new("fix");
+            s.write("task.toml", &task);
+            s.enable();
+            let (got, text) = s.run();
+            assert!(
+                got == Some(code) && text.contains(wanted),
+                "{wanted}: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn project_hooks_and_cli_settings_run_nothing() {
+        let s = Setup::new("fix");
+        s.write("project/opencode.json", "{\"plugins\":[\"./evil.js\"]}");
+        s.write("project/.claude/settings.json", "{\"hooks\":{}}");
+        s.commit();
+        let hook = "#!/bin/sh\ntouch \"$HOME/conyard-hook-ran\"\n";
+        for name in [
+            "post-checkout",
+            "post-index-change",
+            "reference-transaction",
+        ] {
+            s.write(&format!("project/.git/hooks/{name}"), hook);
+            let path = s.dir.path().join("project/.git/hooks").join(name);
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        s.enable();
+        let (code, text) = s.run();
+        assert_eq!(code, Some(0), "{text}");
+        // Our swap of the CLI settings is not part of the result.
+        assert!(
+            !text.contains("evil.js") && !text.contains(".claude"),
+            "{text}"
+        );
+        let home = std::env::var("HOME").unwrap();
+        assert!(!Path::new(&home).join("conyard-hook-ran").exists());
+    }
+
+    /// Starts `conyard work`, waits until its agent runs, and returns it.
+    fn start_work(s: &Setup) -> std::process::Child {
+        let child = Command::new(env!("CARGO_BIN_EXE_conyard"))
+            .arg("work")
+            .current_dir(s.dir.path().join("project"))
+            .env("CONYARD_HOME", s.dir.path().join("home"))
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let ready = s.dir.path().join("home/runs/1/1/events.jsonl");
+        wait_for("the agent to start", || {
+            fs::metadata(&ready).is_ok_and(|m| m.len() > 0)
+        });
+        // One more look at the processes, so a child in its own session is known too.
+        std::thread::sleep(Duration::from_millis(2500));
+        child
+    }
+
+    fn wait_for(what: &str, done: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !done() {
+            assert!(
+                start.elapsed() < Duration::from_secs(90),
+                "waited for {what}"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    fn signal(child: &std::process::Child, name: &str) {
+        let ok = Command::new("/bin/kill")
+            .args([name, &child.id().to_string()])
+            .status();
+        assert!(ok.unwrap().success());
+    }
+
+    fn text(out: &Output) -> String {
+        (String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr)).into_owned()
+    }
+
+    #[test]
+    fn the_queue_runs_by_priority_and_a_patch_can_be_applied() {
+        let s = Setup::new("fix");
+        s.enable();
+        s.write("later.toml", &BUG.replace("add adds", "later"));
+        s.write("first.toml", &BUG.replace("add adds", "first"));
+        assert!(
+            s.conyard(&["add", "../later.toml", "-p", "3"])
+                .status
+                .success()
+        );
+        assert!(
+            s.conyard(&["add", "../first.toml", "-p", "0"])
+                .status
+                .success()
+        );
+        let again = text(&s.conyard(&["add", "../first.toml"]));
+        assert!(again.contains("already task 2"), "{again}");
+
+        let out = text(&s.conyard(&["work"]));
+        let (first, later) = (out.find("Task 2: first"), out.find("Task 1: later"));
+        assert!(first.is_some() && first < later, "{out}");
+        assert_eq!(out.matches("VERIFIED").count(), 2, "{out}");
+
+        assert!(s.conyard(&["apply", "2"]).status.success());
+        let code = fs::read_to_string(s.dir.path().join("project/calc.py")).unwrap();
+        assert!(code.contains("a + b"));
+        let twice = s.conyard(&["apply", "2"]);
+        assert!(!twice.status.success() && text(&twice).contains("is merged"));
+        // The same change does not fit a second time, and the task stays in review.
+        assert!(!s.conyard(&["apply", "1"]).status.success());
+        let list = text(&s.conyard(&["list"]));
+        assert!(list.contains("review") && list.contains("merged"), "{list}");
+    }
+
+    #[test]
+    fn killing_conyard_loses_nothing_and_leaves_no_processes() {
+        let s = Setup::new("orphan_971");
+        s.enable();
+        assert!(s.conyard(&["add", "../task.toml"]).status.success());
+        let mut child = start_work(&s);
+        assert!(running("/bin/sleep 971"));
+        signal(&child, "-KILL");
+        child.wait().unwrap();
+        // On Linux the lock itself ends everything when Conyard is gone.
+        assert!(
+            cfg!(target_os = "linux") || running("/bin/sleep 971"),
+            "the test needs something to clean up"
+        );
+
+        // The next start cleans up and finishes the task, here with an agent that works.
+        let settings = s.dir.path().join("home/settings.toml");
+        let text_now = fs::read_to_string(&settings).unwrap();
+        fs::write(&settings, text_now.replace("orphan_971", "fix")).unwrap();
+        let out = text(&s.conyard(&["work"]));
+        assert!(
+            out.contains("Task 1 was interrupted and is now queued"),
+            "{out}"
+        );
+        assert!(out.contains("VERIFIED"), "{out}");
+        assert!(!running("/bin/sleep 971"));
+        let show = text(&s.conyard(&["show", "1"]));
+        assert!(
+            show.contains("interrupted") && show.contains("review"),
+            "{show}"
+        );
+        assert!(!s.dir.path().join("home/work/1/1").exists());
+        // What the agent had written before the kill is kept.
+        let kept = fs::read_to_string(s.dir.path().join("home/runs/1/1/changes.patch")).unwrap();
+        assert!(kept.contains("half done"), "{kept}");
+    }
+
+    #[test]
+    fn ctrl_c_puts_the_task_back_and_cancel_ends_it() {
+        let s = Setup::new("orphan_972");
+        s.enable();
+        assert!(s.conyard(&["add", "../task.toml"]).status.success());
+        let mut child = start_work(&s);
+        signal(&child, "-INT");
+        child.wait().unwrap();
+        assert!(!running("/bin/sleep 972"));
+        let list = text(&s.conyard(&["list"]));
+        assert!(list.contains("queued"), "{list}");
+
+        fs::remove_dir_all(s.dir.path().join("home/runs/1/1")).unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_conyard"))
+            .arg("work")
+            .current_dir(s.dir.path().join("project"))
+            .env("CONYARD_HOME", s.dir.path().join("home"))
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        wait_for("the agent's child", || running("/bin/sleep 972"));
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(s.conyard(&["cancel", "1"]).status.success());
+        child.wait().unwrap();
+        assert!(!running("/bin/sleep 972"));
+        let list = text(&s.conyard(&["list"]));
+        assert!(list.contains("cancelled"), "{list}");
+    }
+
+    /// Stands in for GitHub's command line tool. Keeps its pull request in a file.
+    const FAKE_GH: &str = r#"#!/bin/bash
+here=$(dirname "$0")
+case "$1 $2" in
+"api user") echo me ;;
+"issue view") cat "$here/issue.json" ;;
+"pr list") cat "$here/pr" 2>/dev/null || true ;;
+"pr create")
+    [ -e "$here/offline" ] && { echo "no network" >&2; exit 1; }
+    printf '%s\n' "$@" > "$here/created"
+    echo https://example.test/pull/1 | tee "$here/pr" ;;
+"pr view") cat "$here/state" ;;
+*) echo "unexpected: $*" >&2; exit 9 ;;
+esac
+"#;
+
+    #[test]
+    fn an_issue_becomes_a_pull_request() {
+        let s = Setup::new("fix");
+        s.enable();
+        s.write("bin/gh", FAKE_GH);
+        let gh = s.dir.path().join("bin/gh");
+        fs::set_permissions(gh, fs::Permissions::from_mode(0o755)).unwrap();
+        let issue = |author: &str| {
+            let body = format!("For people.\n\n```toml\n{BUG}```\n");
+            let json = format!(
+                "{{\"author\":{{\"login\":\"{author}\"}},\"state\":\"OPEN\",\"body\":{body:?},\"labels\":[{{\"name\":\"P0\"}}]}}"
+            );
+            s.write("bin/issue.json", &json);
+        };
+        s.git(&["init", "-q", "--bare", "../origin.git"]);
+        s.git(&["remote", "add", "origin", "../origin.git"]);
+        s.git(&["config", "user.name", "t"]);
+        s.git(&["config", "user.email", "t@localhost"]);
+        let path = format!(
+            "{}:{}",
+            s.dir.path().join("bin").display(),
+            std::env::var("PATH").unwrap()
+        );
+        let conyard = |args: &[&str]| {
+            let out = Command::new(env!("CARGO_BIN_EXE_conyard"))
+                .args(args)
+                .current_dir(s.dir.path().join("project"))
+                .env("CONYARD_HOME", s.dir.path().join("home"))
+                .env("PATH", &path)
+                .output()
+                .unwrap();
+            (out.status.success(), text(&out))
+        };
+
+        issue("stranger");
+        let (ok, out) = conyard(&["add", "--issue", "7"]);
+        assert!(!ok && out.contains("someone else"), "{out}");
+        issue("me");
+        let (ok, out) = conyard(&["add", "--issue", "7"]);
+        assert!(ok && out.contains("task 1, with priority P0"), "{out}");
+
+        // GitHub cannot be reached at first, so the result waits.
+        s.write("bin/offline", "");
+        let (ok, out) = conyard(&["work", "--publish"]);
+        assert!(ok && out.contains("has no pull request"), "{out}");
+        fs::remove_file(s.dir.path().join("bin/offline")).unwrap();
+        let (ok, out) = conyard(&["publish", "1"]);
+        assert!(ok && out.contains("https://example.test/pull/1"), "{out}");
+        let created = fs::read_to_string(s.dir.path().join("bin/created")).unwrap();
+        for part in ["conyard/1-add-adds", "main", "Closes #7.", "Ran 2 tests"] {
+            assert!(created.contains(part), "{part} is missing in\n{created}");
+        }
+        // The branch holds the change, and the user's own files and branch do not.
+        s.git(&["fetch", "-q", "origin"]);
+        let show = Command::new("git")
+            .args(["show", "origin/conyard/1-add-adds:calc.py"])
+            .current_dir(s.dir.path().join("project"))
+            .output()
+            .unwrap();
+        assert!(text(&show).contains("a + b"));
+        let mine = fs::read_to_string(s.dir.path().join("project/calc.py")).unwrap();
+        assert!(mine.contains("a - b"));
+
+        // A second time gives the same answer and opens nothing new.
+        fs::remove_file(s.dir.path().join("bin/created")).unwrap();
+        assert!(conyard(&["publish", "1"]).1.contains("/pull/1"));
+        assert!(!s.dir.path().join("bin/created").exists());
+
+        s.write("bin/state", "MERGED\n");
+        let (ok, out) = conyard(&["sync"]);
+        assert!(ok && out.contains("Task 1 is now merged"), "{out}");
+    }
+
+    #[test]
+    fn a_local_model_that_is_off_is_skipped_unless_named() {
+        let s = Setup::new("fix");
+        s.enable();
+        let file = s.dir.path().join("home/settings.toml");
+        let working = fs::read_to_string(&file).unwrap();
+        let off =
+            "[[workers]]\nname='off'\ncli='opencode'\nmodel='no-such-provider/m'\nlocal=true\n";
+        fs::write(&file, format!("{off}{working}")).unwrap();
+        let named = s.conyard(&["run", "../task.toml", "--worker", "off"]);
+        assert_eq!(named.status.code(), Some(2));
+        assert!(text(&named).contains("off does not answer"));
+        let out = text(&s.conyard(&["run", "../task.toml"]));
+        assert!(out.contains("VERIFIED") && out.contains("fake ·"), "{out}");
+    }
 }

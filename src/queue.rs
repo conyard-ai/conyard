@@ -1,1 +1,997 @@
-//! The only module that writes task state (PLAN sections 3 and 4). Built in M2.
+//! The only module that writes task state (PLAN sections 3 and 4).
+//! Every change of state is one transaction that also writes an event.
+
+use crate::intake::Contract;
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::Path,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+/// A running attempt renews its lease every 10 seconds.
+pub const RENEW: Duration = Duration::from_secs(10);
+const LEASE_S: i64 = 40;
+/// So many interruptions of one task mean that something is wrong with it.
+const MAX_INTERRUPTED: i64 = 3;
+/// Reviewing is the slow part, so only this many pull requests wait at once.
+const MAX_WAITING: i64 = 5;
+
+/// One step per version. Never change a step that was released; add a new one.
+const MIGRATIONS: [&str; 2] = [
+    "
+CREATE TABLE projects (
+    id INTEGER PRIMARY KEY,
+    path TEXT NOT NULL UNIQUE
+);
+CREATE TABLE tasks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER NOT NULL REFERENCES projects(id),
+    source TEXT NOT NULL,
+    source_key TEXT NOT NULL,
+    contract_json TEXT NOT NULL,
+    worker TEXT,
+    state TEXT NOT NULL,
+    reason TEXT,
+    priority INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    UNIQUE (project_id, source, source_key)
+);
+CREATE TABLE attempts (
+    id INTEGER PRIMARY KEY,
+    task_id INTEGER NOT NULL REFERENCES tasks(id),
+    n INTEGER NOT NULL,
+    worker TEXT NOT NULL,
+    base_sha TEXT NOT NULL,
+    state TEXT NOT NULL,
+    lease_token TEXT NOT NULL,
+    lease_until INTEGER NOT NULL,
+    owner_pid INTEGER NOT NULL,
+    owner_started TEXT NOT NULL,
+    session_id TEXT,
+    patch_path TEXT,
+    stop_reason TEXT,
+    tokens_in INTEGER NOT NULL DEFAULT 0,
+    tokens_out INTEGER NOT NULL DEFAULT 0,
+    cost_usd REAL,
+    started_at INTEGER NOT NULL,
+    ended_at INTEGER,
+    UNIQUE (task_id, n)
+);
+CREATE TABLE events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id INTEGER NOT NULL REFERENCES tasks(id),
+    attempt_id INTEGER REFERENCES attempts(id),
+    at INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    data TEXT NOT NULL
+);
+CREATE INDEX events_by_task ON events(task_id);
+CREATE INDEX tasks_by_state ON tasks(state, priority, id);
+",
+    "
+CREATE TABLE publications (
+    task_id INTEGER PRIMARY KEY REFERENCES tasks(id),
+    branch TEXT NOT NULL,
+    commit_sha TEXT NOT NULL,
+    pr_url TEXT
+);
+",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    Proposed,
+    Queued,
+    Running,
+    Checking,
+    Review,
+    Merged,
+    Rejected,
+    NeedsYou,
+    Cancelled,
+}
+use State::*;
+
+const NAMES: [(State, &str); 9] = [
+    (Proposed, "proposed"),
+    (Queued, "queued"),
+    (Running, "running"),
+    (Checking, "checking"),
+    (Review, "review"),
+    (Merged, "merged"),
+    (Rejected, "rejected"),
+    (NeedsYou, "needs_you"),
+    (Cancelled, "cancelled"),
+];
+
+impl State {
+    pub fn name(self) -> &'static str {
+        NAMES
+            .iter()
+            .find(|(s, _)| *s == self)
+            .expect("all are listed")
+            .1
+    }
+
+    fn parse(name: &str) -> Result<Self, String> {
+        let found = NAMES.iter().find(|(_, n)| *n == name);
+        found
+            .map(|(s, _)| *s)
+            .ok_or_else(|| format!("the database holds an unknown state: {name}"))
+    }
+
+    fn can_become(self, to: State, by: By) -> bool {
+        let user = by == By::User;
+        match (self, to) {
+            // Work Conyard proposes, or that waits for an answer, starts only by the user.
+            (Proposed | NeedsYou, Queued) => user,
+            (Review, Merged | Rejected) => user,
+            (Merged | Rejected | Cancelled, _) => false,
+            (_, Cancelled) => user,
+            (Queued, Running) | (Running, Checking) | (Checking, Running | Review) => !user,
+            (Running | Checking, Queued) => !user,
+            (Running | Checking, NeedsYou) => !user,
+            _ => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum By {
+    User,
+    Conyard,
+}
+
+#[derive(Debug, Clone)]
+pub struct Task {
+    pub id: i64,
+    pub project: String,
+    pub contract: Contract,
+    pub worker: Option<String>,
+    pub state: State,
+    pub reason: Option<String>,
+    pub priority: i64,
+}
+
+pub struct New<'a> {
+    pub project: &'a Path,
+    pub source: &'a str,
+    pub source_key: &'a str,
+    pub contract: &'a Contract,
+    pub worker: Option<&'a str>,
+    pub priority: i64,
+}
+
+/// The right to work on one attempt. Every write needs its token and a live lease.
+#[derive(Debug, Clone)]
+pub struct Claim {
+    pub task: Task,
+    pub attempt: i64,
+    pub n: i64,
+    token: String,
+}
+
+/// Who runs an attempt, so a restart can tell a dead owner from a busy one.
+#[derive(Debug, Clone)]
+pub struct Owner {
+    pub pid: u32,
+    pub started: String,
+}
+
+pub struct Ending<'a> {
+    pub state: State,
+    pub reason: Option<&'a str>,
+    pub session: Option<&'a str>,
+    pub patch: Option<&'a str>,
+    pub tokens_in: u64,
+    pub tokens_out: u64,
+}
+
+pub struct Unfinished {
+    pub task: i64,
+    pub attempt: i64,
+    pub n: i64,
+    pub base_sha: String,
+    pub owner: Owner,
+    pub lease_over: bool,
+    /// Already marked as interrupted, but its task was not put back yet.
+    pub marked: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Publication {
+    pub branch: String,
+    pub commit: String,
+    pub url: Option<String>,
+}
+
+pub struct Queue {
+    db: Connection,
+}
+
+fn text(e: rusqlite::Error) -> String {
+    format!("the task database failed: {e}")
+}
+
+fn now() -> i64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.unwrap_or_default().as_secs() as i64
+}
+
+impl Queue {
+    pub fn open(conyard_home: &Path) -> Result<Self, String> {
+        let io = |e: std::io::Error| format!("cannot open the task database: {e}");
+        fs::create_dir_all(conyard_home).map_err(io)?;
+        let path = conyard_home.join("conyard.db");
+        let mut db = Connection::open(&path).map_err(text)?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).map_err(io)?;
+        db.busy_timeout(Duration::from_secs(10)).map_err(text)?;
+        db.pragma_update(None, "journal_mode", "WAL")
+            .map_err(text)?;
+        db.pragma_update(None, "foreign_keys", true).map_err(text)?;
+        migrate(&mut db, &MIGRATIONS, conyard_home)?;
+        Ok(Queue { db })
+    }
+
+    /// Adds a task, or returns the existing one with the same source. True when new.
+    pub fn add(&mut self, new: &New) -> Result<(i64, bool), String> {
+        let contract = serde_json::to_string(new.contract).map_err(|e| e.to_string())?;
+        let tx = self.write()?;
+        let path = new.project.display().to_string();
+        tx.execute("INSERT OR IGNORE INTO projects (path) VALUES (?1)", [&path])
+            .map_err(text)?;
+        let project: i64 = tx
+            .query_row("SELECT id FROM projects WHERE path = ?1", [&path], |r| {
+                r.get(0)
+            })
+            .map_err(text)?;
+        let known: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM tasks WHERE project_id = ?1 AND source = ?2 AND source_key = ?3",
+                params![project, new.source, new.source_key],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(text)?;
+        if let Some(id) = known {
+            return Ok((id, false));
+        }
+        tx.execute(
+            "INSERT INTO tasks (project_id, source, source_key, contract_json, worker, state,
+                 priority, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                project,
+                new.source,
+                new.source_key,
+                contract,
+                new.worker,
+                Queued.name(),
+                new.priority,
+                now()
+            ],
+        )
+        .map_err(text)?;
+        let id = tx.last_insert_rowid();
+        event(&tx, id, None, "added", new.source)?;
+        tx.commit().map_err(text)?;
+        Ok((id, true))
+    }
+
+    pub fn task(&self, id: i64) -> Result<Task, String> {
+        let mut found = self.select("WHERE t.id = ?1", [id])?;
+        found.pop().ok_or_else(|| format!("there is no task {id}"))
+    }
+
+    /// Open tasks first, in the order they will run.
+    pub fn tasks(&self) -> Result<Vec<Task>, String> {
+        self.select(
+            "ORDER BY t.state IN ('merged', 'rejected', 'cancelled'), t.priority, t.id",
+            [],
+        )
+    }
+
+    fn select(&self, rest: &str, with: impl rusqlite::Params) -> Result<Vec<Task>, String> {
+        select(&self.db, rest, with)
+    }
+
+    /// What happened to a task: time, kind and details.
+    pub fn events(&self, id: i64) -> Result<Vec<(i64, String, String)>, String> {
+        let mut q = self
+            .db
+            .prepare("SELECT at, kind, data FROM events WHERE task_id = ?1 ORDER BY id")
+            .map_err(text)?;
+        let rows = q
+            .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(text)?;
+        rows.collect::<Result<_, _>>().map_err(text)
+    }
+
+    /// The patch of the newest attempt that has one.
+    pub fn patch(&self, id: i64) -> Result<Option<String>, String> {
+        self.db
+            .query_row(
+                "SELECT patch_path FROM attempts WHERE task_id = ?1 AND patch_path IS NOT NULL
+                 ORDER BY n DESC LIMIT 1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(text)
+    }
+
+    /// A decision of the user: approve, retry, cancel, accept or reject.
+    pub fn decide(&mut self, id: i64, to: State, why: Option<&str>) -> Result<(), String> {
+        let tx = self.write()?;
+        change(&tx, id, None, to, By::User, why)?;
+        tx.commit().map_err(text)
+    }
+
+    /// Takes the next task that may run now, or the given one.
+    pub fn claim(
+        &mut self,
+        only: Option<i64>,
+        owner: &Owner,
+        base_of: impl Fn(&Task) -> Result<(String, String), String>,
+    ) -> Result<Option<Claim>, String> {
+        let tx = self.write()?;
+        let busy = select(&tx, "WHERE t.state IN ('running', 'checking')", [])?;
+        let waiting = select(
+            &tx,
+            "WHERE t.state = 'queued' ORDER BY t.priority, t.id",
+            [],
+        )?;
+        let next = waiting.into_iter().find(|t| {
+            only.is_none_or(|id| id == t.id)
+                && !busy.iter().any(|b| {
+                    b.project == t.project && overlap(&b.contract.paths, &t.contract.paths)
+                })
+        });
+        let Some(task) = next else {
+            return Ok(None);
+        };
+        let (worker, base) = match base_of(&task) {
+            Ok(found) => found,
+            Err(why) => {
+                // It cannot start, so it must not block the tasks behind it.
+                change(&tx, task.id, None, Running, By::Conyard, None)?;
+                change(&tx, task.id, None, NeedsYou, By::Conyard, Some(&why))?;
+                tx.commit().map_err(text)?;
+                return Err(format!("task {} needs you: {why}", task.id));
+            }
+        };
+        let n: i64 = tx
+            .query_row(
+                "SELECT COALESCE(MAX(n), 0) + 1 FROM attempts WHERE task_id = ?1",
+                [task.id],
+                |r| r.get(0),
+            )
+            .map_err(text)?;
+        let token: String = tx
+            .query_row("SELECT hex(randomblob(16))", [], |r| r.get(0))
+            .map_err(text)?;
+        tx.execute(
+            "INSERT INTO attempts (task_id, n, worker, base_sha, state, lease_token, lease_until,
+                 owner_pid, owner_started, started_at)
+             VALUES (?1, ?2, ?3, ?4, 'running', ?5, ?6, ?7, ?8, ?9)",
+            params![
+                task.id,
+                n,
+                worker,
+                base,
+                token,
+                now() + LEASE_S,
+                owner.pid,
+                owner.started,
+                now()
+            ],
+        )
+        .map_err(text)?;
+        let attempt = tx.last_insert_rowid();
+        change(&tx, task.id, Some(attempt), Running, By::Conyard, None)?;
+        tx.commit().map_err(text)?;
+        Ok(Some(Claim {
+            task,
+            attempt,
+            n,
+            token,
+        }))
+    }
+
+    /// Keeps the attempt alive. An error means it must stop: it was cancelled or replaced.
+    /// A lease that ran out while the Mac slept is renewed if nobody took the task.
+    pub fn renew(&mut self, claim: &Claim) -> Result<(), String> {
+        let tx = self.write()?;
+        owned(&tx, claim, 0)?;
+        tx.execute(
+            "UPDATE attempts SET lease_until = ?1 WHERE id = ?2",
+            params![now() + LEASE_S, claim.attempt],
+        )
+        .map_err(text)?;
+        tx.commit().map_err(text)
+    }
+
+    /// Moves a claimed task between running and checking.
+    pub fn step(&mut self, claim: &Claim, to: State) -> Result<(), String> {
+        let tx = self.write()?;
+        owned(&tx, claim, now())?;
+        change(
+            &tx,
+            claim.task.id,
+            Some(claim.attempt),
+            to,
+            By::Conyard,
+            None,
+        )?;
+        tx.commit().map_err(text)
+    }
+
+    /// Ends an attempt. A late result is dropped with an error and changes nothing.
+    pub fn finish(&mut self, claim: &Claim, end: &Ending) -> Result<(), String> {
+        let tx = self.write()?;
+        owned(&tx, claim, now())?;
+        tx.execute(
+            "UPDATE attempts SET state = ?1, stop_reason = ?2, session_id = ?3, patch_path = ?4,
+                 tokens_in = ?5, tokens_out = ?6, ended_at = ?7 WHERE id = ?8",
+            params![
+                if end.state == Queued {
+                    "interrupted"
+                } else {
+                    "ended"
+                },
+                end.reason,
+                end.session,
+                end.patch,
+                end.tokens_in as i64,
+                end.tokens_out as i64,
+                now(),
+                claim.attempt
+            ],
+        )
+        .map_err(text)?;
+        let (id, attempt) = (claim.task.id, Some(claim.attempt));
+        if end.state == Queued {
+            requeue(&tx, id, claim.attempt)?;
+        } else {
+            change(&tx, id, attempt, end.state, By::Conyard, end.reason)?;
+        }
+        tx.commit().map_err(text)
+    }
+
+    /// Attempts that never ended.
+    pub fn unfinished(&self) -> Result<Vec<Unfinished>, String> {
+        let mut q = self
+            .db
+            .prepare(
+                "SELECT a.task_id, a.id, a.n, a.base_sha, a.owner_pid, a.owner_started,
+                     a.lease_until, a.state = 'interrupted'
+                 FROM attempts a JOIN tasks t ON t.id = a.task_id
+                 WHERE a.state = 'running'
+                    OR (a.state = 'interrupted' AND t.state IN ('running', 'checking')
+                        AND a.n = (SELECT MAX(n) FROM attempts WHERE task_id = t.id))",
+            )
+            .map_err(text)?;
+        let rows = q
+            .query_map([], |r| {
+                Ok(Unfinished {
+                    task: r.get(0)?,
+                    attempt: r.get(1)?,
+                    n: r.get(2)?,
+                    base_sha: r.get(3)?,
+                    owner: Owner {
+                        pid: r.get(4)?,
+                        started: r.get(5)?,
+                    },
+                    lease_over: r.get::<_, i64>(6)? < now(),
+                    marked: r.get(7)?,
+                })
+            })
+            .map_err(text)?;
+        rows.collect::<Result<_, _>>().map_err(text)
+    }
+
+    /// First marks a dead attempt, so its late result can no longer count.
+    /// False when someone else was faster.
+    pub fn mark_interrupted(&mut self, attempt: i64) -> Result<bool, String> {
+        let tx = self.write()?;
+        let changed = tx
+            .execute(
+                "UPDATE attempts SET state = 'interrupted', ended_at = ?1
+                 WHERE id = ?2 AND state = 'running'",
+                params![now(), attempt],
+            )
+            .map_err(text)?;
+        tx.commit().map_err(text)?;
+        Ok(changed == 1)
+    }
+
+    /// Then, once its processes are gone, the task may run again.
+    pub fn after_interruption(
+        &mut self,
+        task: i64,
+        attempt: i64,
+        patch: Option<&str>,
+    ) -> Result<(), String> {
+        let tx = self.write()?;
+        tx.execute(
+            "UPDATE attempts SET patch_path = ?1 WHERE id = ?2",
+            params![patch, attempt],
+        )
+        .map_err(text)?;
+        if matches!(state(&tx, task)?, Running | Checking) {
+            requeue(&tx, task, attempt)?;
+        }
+        tx.commit().map_err(text)
+    }
+
+    /// Reserves a place for one more pull request. The same task gets its own place back,
+    /// so a step that was cut off can be repeated.
+    pub fn reserve(&mut self, id: i64, branch: &str, commit: &str) -> Result<Publication, String> {
+        let tx = self.write()?;
+        if state(&tx, id)? != Review {
+            return Err(format!(
+                "task {id} is not a proven result waiting for review"
+            ));
+        }
+        if let Some(known) = publication(&tx, id)? {
+            return Ok(known);
+        }
+        let waiting: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM publications p JOIN tasks t ON t.id = p.task_id
+                 WHERE t.state = 'review'",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(text)?;
+        if waiting >= MAX_WAITING {
+            return Err(format!(
+                "{waiting} pull requests already wait for review. Merge or close one first"
+            ));
+        }
+        tx.execute(
+            "INSERT INTO publications (task_id, branch, commit_sha) VALUES (?1, ?2, ?3)",
+            params![id, branch, commit],
+        )
+        .map_err(text)?;
+        event(&tx, id, None, "publishing", branch)?;
+        tx.commit().map_err(text)?;
+        Ok(Publication {
+            branch: branch.into(),
+            commit: commit.into(),
+            url: None,
+        })
+    }
+
+    pub fn record_pull_request(&mut self, id: i64, url: &str) -> Result<(), String> {
+        let tx = self.write()?;
+        tx.execute(
+            "UPDATE publications SET pr_url = ?1 WHERE task_id = ?2",
+            params![url, id],
+        )
+        .map_err(text)?;
+        event(&tx, id, None, "pull_request", url)?;
+        tx.commit().map_err(text)
+    }
+
+    pub fn publication(&self, id: i64) -> Result<Option<Publication>, String> {
+        publication(&self.db, id)
+    }
+
+    /// Where a task came from: the source and its key.
+    pub fn source(&self, id: i64) -> Result<(String, String), String> {
+        self.db
+            .query_row(
+                "SELECT source, source_key FROM tasks WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(text)
+    }
+
+    /// The base commit of the attempt that made the newest patch.
+    pub fn base(&self, id: i64) -> Result<String, String> {
+        self.db
+            .query_row(
+                "SELECT base_sha FROM attempts WHERE task_id = ?1 AND patch_path IS NOT NULL
+                 ORDER BY n DESC LIMIT 1",
+                [id],
+                |r| r.get(0),
+            )
+            .map_err(text)
+    }
+
+    fn write(&mut self) -> Result<Transaction<'_>, String> {
+        self.db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(text)
+    }
+}
+
+fn migrate(db: &mut Connection, steps: &[&str], home: &Path) -> Result<(), String> {
+    let version = |db: &Connection| -> Result<usize, String> {
+        let v: i64 = db
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .map_err(text)?;
+        Ok(v as usize)
+    };
+    let at = version(db)?;
+    if at > steps.len() {
+        return Err("the task database was made by a newer Conyard".into());
+    }
+    if at > 0 && at < steps.len() {
+        let copy = home.join(format!("conyard-backup-v{at}-{}.db", now()));
+        db.execute("VACUUM INTO ?1", [copy.display().to_string()])
+            .map_err(text)?;
+    }
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(text)?;
+    // Another process may have done it while this one waited.
+    for (i, step) in steps.iter().enumerate().skip(version(&tx)?) {
+        tx.execute_batch(step).map_err(text)?;
+        tx.pragma_update(None, "user_version", (i + 1) as i64)
+            .map_err(text)?;
+    }
+    tx.commit().map_err(text)
+}
+
+fn select(db: &Connection, rest: &str, with: impl rusqlite::Params) -> Result<Vec<Task>, String> {
+    let sql = format!(
+        "SELECT t.id, p.path, t.contract_json, t.worker, t.state, t.reason, t.priority
+         FROM tasks t JOIN projects p ON p.id = t.project_id {rest}"
+    );
+    let mut q = db.prepare(&sql).map_err(text)?;
+    let mut rows = q.query(with).map_err(text)?;
+    let mut tasks = Vec::new();
+    while let Some(r) = rows.next().map_err(text)? {
+        let contract: String = r.get(2).map_err(text)?;
+        let state: String = r.get(4).map_err(text)?;
+        tasks.push(Task {
+            id: r.get(0).map_err(text)?,
+            project: r.get(1).map_err(text)?,
+            contract: serde_json::from_str(&contract)
+                .map_err(|e| format!("the database holds a broken task: {e}"))?,
+            worker: r.get(3).map_err(text)?,
+            state: State::parse(&state)?,
+            reason: r.get(5).map_err(text)?,
+            priority: r.get(6).map_err(text)?,
+        });
+    }
+    Ok(tasks)
+}
+
+fn publication(db: &Connection, id: i64) -> Result<Option<Publication>, String> {
+    db.query_row(
+        "SELECT branch, commit_sha, pr_url FROM publications WHERE task_id = ?1",
+        [id],
+        |r| {
+            Ok(Publication {
+                branch: r.get(0)?,
+                commit: r.get(1)?,
+                url: r.get(2)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(text)
+}
+
+fn state(tx: &Transaction, id: i64) -> Result<State, String> {
+    let name: Option<String> = tx
+        .query_row("SELECT state FROM tasks WHERE id = ?1", [id], |r| r.get(0))
+        .optional()
+        .map_err(text)?;
+    State::parse(&name.ok_or_else(|| format!("there is no task {id}"))?)
+}
+
+/// The one place where a task's state changes.
+fn change(
+    tx: &Transaction,
+    id: i64,
+    attempt: Option<i64>,
+    to: State,
+    by: By,
+    why: Option<&str>,
+) -> Result<(), String> {
+    let from = state(tx, id)?;
+    if !from.can_become(to, by) {
+        return Err(format!(
+            "task {id} is {}, so it cannot become {}",
+            from.name(),
+            to.name()
+        ));
+    }
+    tx.execute(
+        "UPDATE tasks SET state = ?1, reason = ?2 WHERE id = ?3",
+        params![to.name(), why, id],
+    )
+    .map_err(text)?;
+    event(tx, id, attempt, to.name(), why.unwrap_or(""))
+}
+
+fn event(
+    tx: &Transaction,
+    task: i64,
+    attempt: Option<i64>,
+    kind: &str,
+    data: &str,
+) -> Result<(), String> {
+    tx.execute(
+        "INSERT INTO events (task_id, attempt_id, at, kind, data) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![task, attempt, now(), kind, data],
+    )
+    .map_err(text)?;
+    Ok(())
+}
+
+/// Fails unless this attempt still holds the task, with a lease that lasts until `at`.
+fn owned(tx: &Transaction, claim: &Claim, at: i64) -> Result<(), String> {
+    let live: bool = tx
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM attempts a JOIN tasks t ON t.id = a.task_id
+             WHERE a.id = ?1 AND a.n = ?2 AND a.lease_token = ?3 AND a.state = 'running'
+               AND a.lease_until >= ?4 AND t.state IN ('running', 'checking'))",
+            params![claim.attempt, claim.n, claim.token, at],
+            |r| r.get(0),
+        )
+        .map_err(text)?;
+    if live {
+        Ok(())
+    } else {
+        Err(format!(
+            "attempt {} of task {} no longer counts",
+            claim.n, claim.task.id
+        ))
+    }
+}
+
+/// An interruption is not a failure, but too many of them are a question for the user.
+fn requeue(tx: &Transaction, id: i64, attempt: i64) -> Result<(), String> {
+    let times: i64 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM attempts WHERE task_id = ?1 AND state = 'interrupted'",
+            [id],
+            |r| r.get(0),
+        )
+        .map_err(text)?;
+    if times > 0 && times % MAX_INTERRUPTED == 0 {
+        let why = format!("it was interrupted {times} times. Try again, or cancel it?");
+        return change(tx, id, Some(attempt), NeedsYou, By::Conyard, Some(&why));
+    }
+    change(
+        tx,
+        id,
+        Some(attempt),
+        Queued,
+        By::Conyard,
+        Some("interrupted"),
+    )
+}
+
+/// True when two tasks might touch the same file. When in doubt, yes.
+fn overlap(a: &[String], b: &[String]) -> bool {
+    let fixed = |p: &String| {
+        let end = p.find(['*', '?', '[', '{']).unwrap_or(p.len());
+        p[..end].to_lowercase()
+    };
+    a.iter().map(fixed).any(|x| {
+        b.iter()
+            .map(fixed)
+            .any(|y| x.starts_with(&y) || y.starts_with(&x))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn contract(paths: &str) -> Contract {
+        let text = format!("goal='g'\ndone_when='d'\nkind='code'\npaths=[{paths}]");
+        Contract::parse(&text).unwrap()
+    }
+
+    fn open() -> (tempfile::TempDir, Queue) {
+        let home = tempfile::tempdir().unwrap();
+        let queue = Queue::open(home.path()).unwrap();
+        (home, queue)
+    }
+
+    fn add(q: &mut Queue, key: &str, paths: &str, priority: i64) -> i64 {
+        let new = New {
+            project: Path::new("/p"),
+            source: "test",
+            source_key: key,
+            contract: &contract(paths),
+            worker: None,
+            priority,
+        };
+        q.add(&new).unwrap().0
+    }
+
+    fn claim(q: &mut Queue) -> Option<Claim> {
+        let owner = Owner {
+            pid: 1,
+            started: "x".into(),
+        };
+        q.claim(None, &owner, |_| Ok(("w".into(), "sha".into())))
+            .unwrap()
+    }
+
+    fn ending(state: State) -> Ending<'static> {
+        Ending {
+            state,
+            reason: None,
+            session: None,
+            patch: None,
+            tokens_in: 1,
+            tokens_out: 2,
+        }
+    }
+
+    #[test]
+    fn the_same_task_is_added_once() {
+        let (_home, mut q) = open();
+        let first = add(&mut q, "a", "'a'", 2);
+        assert_eq!(add(&mut q, "a", "'a'", 2), first);
+        assert_eq!(q.tasks().unwrap().len(), 1);
+        assert_eq!(q.events(first).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn priority_decides_and_overlapping_paths_wait() {
+        let (_home, mut q) = open();
+        let low = add(&mut q, "low", "'docs/'", 3);
+        let same = add(&mut q, "same", "'src/a.rs'", 1);
+        let high = add(&mut q, "high", "'src/*.rs'", 0);
+        assert_eq!(claim(&mut q).unwrap().task.id, high);
+        assert_eq!(claim(&mut q).unwrap().task.id, low);
+        assert!(claim(&mut q).is_none(), "{same} overlaps {high}");
+    }
+
+    #[test]
+    fn a_late_result_is_dropped() {
+        let (_home, mut q) = open();
+        let id = add(&mut q, "a", "'a'", 2);
+        let first = claim(&mut q).unwrap();
+        assert!(q.mark_interrupted(first.attempt).unwrap());
+        assert!(!q.mark_interrupted(first.attempt).unwrap());
+        q.after_interruption(id, first.attempt, None).unwrap();
+        let second = claim(&mut q).unwrap();
+        assert_eq!(second.n, 2);
+        assert!(q.finish(&first, &ending(NeedsYou)).is_err());
+        assert!(q.renew(&first).is_err());
+        assert_eq!(q.task(id).unwrap().state, Running);
+
+        q.db.execute("UPDATE attempts SET lease_until = 0", [])
+            .unwrap();
+        assert!(q.finish(&second, &ending(NeedsYou)).is_err());
+        assert!(q.unfinished().unwrap()[0].lease_over);
+        q.renew(&second).unwrap();
+        q.finish(&second, &ending(NeedsYou)).unwrap();
+        assert!(q.unfinished().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_crash_during_recovery_is_seen_again() {
+        let (_home, mut q) = open();
+        add(&mut q, "a", "'a'", 2);
+        let c = claim(&mut q).unwrap();
+        q.mark_interrupted(c.attempt).unwrap();
+        assert!(q.unfinished().unwrap()[0].marked);
+    }
+
+    #[test]
+    fn forbidden_changes_change_nothing() {
+        let (_home, mut q) = open();
+        let id = add(&mut q, "a", "'a'", 2);
+        for to in [Running, Review, Merged, Rejected, NeedsYou] {
+            assert!(q.decide(id, to, None).is_err());
+        }
+        assert_eq!(q.task(id).unwrap().state, Queued);
+        assert_eq!(q.events(id).unwrap().len(), 1);
+
+        let c = claim(&mut q).unwrap();
+        assert!(q.step(&c, Merged).is_err(), "only the user merges");
+        q.step(&c, Checking).unwrap();
+        q.finish(&c, &ending(Review)).unwrap();
+        q.decide(id, Merged, None).unwrap();
+        assert!(q.decide(id, Queued, None).is_err());
+        let kinds: Vec<_> = q.events(id).unwrap().into_iter().map(|e| e.1).collect();
+        assert_eq!(kinds, ["added", "running", "checking", "review", "merged"]);
+    }
+
+    #[test]
+    fn proposed_work_starts_only_by_the_user() {
+        assert!(Proposed.can_become(Queued, By::User));
+        assert!(!Proposed.can_become(Queued, By::Conyard));
+        assert!(!NeedsYou.can_become(Queued, By::Conyard));
+        assert!(!Proposed.can_become(Running, By::Conyard));
+    }
+
+    #[test]
+    fn cancelling_takes_the_task_from_its_attempt() {
+        let (_home, mut q) = open();
+        let id = add(&mut q, "a", "'a'", 2);
+        let c = claim(&mut q).unwrap();
+        q.decide(id, Cancelled, None).unwrap();
+        assert!(q.renew(&c).is_err());
+        assert!(q.finish(&c, &ending(Review)).is_err());
+    }
+
+    #[test]
+    fn three_interruptions_ask_the_user() {
+        let (_home, mut q) = open();
+        let id = add(&mut q, "a", "'a'", 2);
+        for _ in 0..3 {
+            let c = claim(&mut q).unwrap();
+            q.finish(&c, &ending(Queued)).unwrap();
+        }
+        assert_eq!(q.task(id).unwrap().state, NeedsYou);
+        q.decide(id, Queued, None).unwrap();
+        assert_eq!(claim(&mut q).unwrap().n, 4);
+    }
+
+    #[test]
+    fn only_five_pull_requests_wait() {
+        let (_home, mut q) = open();
+        let mut ids = Vec::new();
+        for n in 0..6 {
+            let key = format!("t{n}");
+            ids.push(add(&mut q, &key, &format!("'{key}'"), 2));
+            assert!(q.reserve(ids[n], "b", "c").is_err(), "it is not proven yet");
+            let c = claim(&mut q).unwrap();
+            q.step(&c, Checking).unwrap();
+            q.finish(&c, &ending(Review)).unwrap();
+        }
+        for id in &ids[..5] {
+            q.reserve(*id, "b", "c").unwrap();
+        }
+        assert!(q.reserve(ids[5], "b", "c").unwrap_err().contains("5 pull"));
+        // Repeating a step gives the same place back.
+        assert_eq!(q.reserve(ids[0], "other", "other").unwrap().branch, "b");
+        q.decide(ids[0], Merged, None).unwrap();
+        q.reserve(ids[5], "b", "c").unwrap();
+    }
+
+    #[test]
+    fn a_task_that_cannot_start_does_not_block_others() {
+        let (_home, mut q) = open();
+        let id = add(&mut q, "a", "'a'", 0);
+        let owner = Owner {
+            pid: 1,
+            started: "x".into(),
+        };
+        assert!(q.claim(None, &owner, |_| Err("no project".into())).is_err());
+        let task = q.task(id).unwrap();
+        assert_eq!(
+            (task.state, task.reason.as_deref()),
+            (NeedsYou, Some("no project"))
+        );
+    }
+
+    #[test]
+    fn a_migration_makes_a_backup_first() {
+        let (home, q) = open();
+        drop(q);
+        let mut db = Connection::open(home.path().join("conyard.db")).unwrap();
+        let steps = [
+            MIGRATIONS[0],
+            MIGRATIONS[1],
+            "CREATE TABLE more (id INTEGER)",
+        ];
+        migrate(&mut db, &steps, home.path()).unwrap();
+        let backups = fs::read_dir(home.path())
+            .unwrap()
+            .flatten()
+            .filter(|f| f.file_name().to_string_lossy().contains("backup-v2"))
+            .count();
+        assert_eq!(backups, 1);
+        drop(db);
+        assert!(
+            Queue::open(home.path()).is_err(),
+            "it is from a newer version"
+        );
+    }
+}

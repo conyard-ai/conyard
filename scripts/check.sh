@@ -1,0 +1,30 @@
+#!/bin/bash
+# Runs what CI runs, from any folder.
+#
+#   scripts/check.sh          fmt, clippy, and all tests
+#   scripts/check.sh --quick  skip tests that start a lock
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+usage() {
+    echo "Usage: scripts/check.sh [--quick]" >&2
+}
+
+case $# in
+    0) quick=false ;;
+    1)
+        case "$1" in
+            --quick) quick=true ;;
+            *) usage; exit 2 ;;
+        esac
+        ;;
+    *) usage; exit 2 ;;
+esac
+
+cargo fmt --check
+cargo clippy --all-targets --locked -- -D warnings
+if [ "$quick" = true ]; then
+    cargo test --locked -- --skip needs_lock
+else
+    cargo test --locked
+fi

@@ -12,9 +12,11 @@ mod runner;
 mod settings;
 mod verify;
 mod web;
+mod work;
 mod workspace;
 
 use clap::{Parser, Subcommand};
+use queue::State;
 use std::{
     io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
@@ -58,6 +60,11 @@ enum Command {
         #[arg(long)]
         yes: bool,
     },
+    /// Run a project's checks in the lock, without an agent
+    Check {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+    },
     /// Run one task and prove the result
     Run {
         /// The task file, see docs/task.example.toml
@@ -68,6 +75,48 @@ enum Command {
         #[arg(long)]
         worker: Option<String>,
     },
+    /// Put a task in the queue
+    Add {
+        /// The task file, see docs/task.example.toml
+        #[arg(required_unless_present = "issue")]
+        task: Option<PathBuf>,
+        /// Take the task from your own GitHub issue with this number
+        #[arg(long, conflicts_with_all = ["task", "priority"])]
+        issue: Option<u64>,
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        /// An approved worker
+        #[arg(long)]
+        worker: Option<String>,
+        /// 0 is the most urgent, 3 can wait
+        #[arg(long, short, default_value_t = 2, value_parser = clap::value_parser!(i64).range(0..=3))]
+        priority: i64,
+    },
+    /// Work through the queue, most urgent first
+    Work {
+        /// Keep waiting for new tasks
+        #[arg(long)]
+        watch: bool,
+        /// Open a pull request for every proven task
+        #[arg(long)]
+        publish: bool,
+    },
+    /// Open a pull request for a proven task
+    Publish { id: i64 },
+    /// Learn from GitHub which pull requests were merged or closed
+    Sync,
+    /// List all tasks
+    List,
+    /// Show one task and what happened to it
+    Show { id: i64 },
+    /// Put a proven patch into the project's files
+    Apply { id: i64 },
+    /// Turn a proven patch down
+    Reject { id: i64, why: Option<String> },
+    /// Let a task that needs you run again
+    Retry { id: i64 },
+    /// Cancel a task, also while it runs
+    Cancel { id: i64 },
 }
 
 fn main() -> ExitCode {
@@ -79,11 +128,35 @@ fn main() -> ExitCode {
         Command::Doctor { offline, worker } => doctor::run(offline, worker.as_deref()),
         Command::Init { project, dry_run } => project::init(&project, dry_run).map(|()| true),
         Command::Enable { project, yes } => enable(&project, yes),
+        Command::Check { project } => run::check(&project),
         Command::Run {
             task,
             project,
             worker,
-        } => run::run(&task, &project, worker.as_deref()),
+        } => work::run(&task, &project, worker.as_deref()),
+        Command::Add {
+            task,
+            issue,
+            project,
+            worker,
+            priority,
+        } => match (task, issue) {
+            (Some(task), _) => work::add(&task, &project, worker.as_deref(), priority),
+            (None, Some(issue)) => work::add_issue(issue, &project, worker.as_deref()),
+            (None, None) => Err("name a task file or an issue".into()),
+        }
+        .map(|()| true),
+        Command::Work { watch, publish } => work::work(watch, publish),
+        Command::Publish { id } => work::publish(id).map(|()| true),
+        Command::Sync => work::sync().map(|()| true),
+        Command::List => work::list().map(|()| true),
+        Command::Show { id } => work::show(id).map(|()| true),
+        Command::Apply { id } => work::apply(id).map(|()| true),
+        Command::Reject { id, why } => {
+            work::decide(id, State::Rejected, why.as_deref()).map(|()| true)
+        }
+        Command::Retry { id } => work::decide(id, State::Queued, None).map(|()| true),
+        Command::Cancel { id } => work::decide(id, State::Cancelled, None).map(|()| true),
     };
     match result {
         Ok(true) => ExitCode::SUCCESS,

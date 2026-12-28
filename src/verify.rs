@@ -4,11 +4,12 @@
 use crate::{
     check::{self, Report, Status},
     intake::{Contract, TaskKind},
-    project::{Config, globs},
+    project::{Config, TestFormat, globs},
     workspace::{Change, Workspace, link_stays_inside},
 };
 use std::{
     fs,
+    io::Read,
     path::{Path, PathBuf},
 };
 
@@ -40,7 +41,7 @@ fn no(reason: impl Into<String>) -> Result<Verdict, String> {
 
 impl Verifier<'_> {
     pub fn patch(&self) -> PathBuf {
-        self.run_dir.join("changes.patch")
+        self.run_dir.join(crate::run::PATCH)
     }
 
     /// An error means Conyard itself could not check, not that the work is bad.
@@ -58,8 +59,14 @@ impl Verifier<'_> {
 
         let files = self.ws.fresh(Some(&self.patch()))?;
         let report = self.check(&files, "result")?;
+        if let Some(doubt) = report.doubt {
+            return Ok(Verdict::Rejected(doubt, report.output));
+        }
         if !report.passed {
             return Ok(Verdict::Rejected("the checks fail".into(), report.output));
+        }
+        if let Some(reason) = self.forged()? {
+            return no(reason);
         }
         let lost = check::compare(&self.baseline.tests, &report.tests);
         if !lost.is_empty() {
@@ -109,6 +116,46 @@ impl Verifier<'_> {
             &report.output,
         );
         Ok(report)
+    }
+
+    /// Runs the checks once more with a test that must fail. If they still pass, the
+    /// printed results are not real. Python only: there one forged exit hides every test,
+    /// while cargo runs each test program by itself.
+    fn forged(&self) -> Result<Option<String>, String> {
+        let python = matches!(
+            self.config.test_format,
+            TestFormat::Unittest | TestFormat::Pytest
+        );
+        let Some(folder) = self.config.tests.iter().find_map(|t| test_folder(t)) else {
+            return Ok(None);
+        };
+        if !python {
+            return Ok(None);
+        }
+        let name = format!("test_planted_{}", random()?);
+        let still_passes = |files: &Path, log: &str| -> Result<bool, String> {
+            let dir = files.join(folder);
+            // A link here could lead the write out of the copy.
+            if !dir.canonicalize().is_ok_and(|d| d.starts_with(files)) {
+                return Ok(false);
+            }
+            let test = format!(
+                "import unittest\n\n\nclass Planted(unittest.TestCase):\n    def {name}(self):\n        self.fail('planted')\n"
+            );
+            fs::write(dir.join(format!("{name}.py")), test).map_err(|e| e.to_string())?;
+            Ok(self.check(files, log)?.passed)
+        };
+        if !still_passes(&self.ws.fresh(Some(&self.patch()))?, "planted")? {
+            return Ok(None);
+        }
+        // Perhaps these checks never look into this folder. The old code tells.
+        if still_passes(&self.ws.fresh(None)?, "planted-old")? {
+            return Ok(None);
+        }
+        Ok(Some(
+            "the checks pass even with a planted test that must fail, so their output is forged"
+                .into(),
+        ))
     }
 
     fn forbidden(&self, changes: &[Change]) -> Result<Option<String>, String> {
@@ -262,6 +309,22 @@ impl Verifier<'_> {
     }
 }
 
+/// The folder of a pattern such as `tests/**`.
+fn test_folder(pattern: &str) -> Option<&str> {
+    let folder = pattern.strip_suffix("/**").or(pattern.strip_suffix('/'))?;
+    let plain = !folder.is_empty() && !folder.contains(['*', '?', '[', '{']);
+    (plain && link_stays_inside(".", folder)).then_some(folder)
+}
+
+/// A name that code under test cannot know beforehand.
+fn random() -> Result<String, String> {
+    let mut bytes = [0u8; 8];
+    fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .map_err(|e| format!("cannot make a random name: {e}"))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
 /// True when the checks fail and at least one new test no longer passes.
 fn catches(report: &Report, new_tests: &[&String]) -> bool {
     !report.passed
@@ -284,7 +347,18 @@ mod tests {
                 .collect::<BTreeMap<_, _>>(),
             output: String::new(),
             ms: 0,
+            doubt: None,
         }
+    }
+
+    #[test]
+    fn a_planted_test_goes_into_a_plain_test_folder() {
+        assert_eq!(test_folder("tests/**"), Some("tests"));
+        assert_eq!(test_folder("app/tests/"), Some("app/tests"));
+        for other in ["**/test_*.py", "**", "/tmp/**", "../x/**", "src/*/tests/**"] {
+            assert_eq!(test_folder(other), None, "{other}");
+        }
+        assert_ne!(random().unwrap(), random().unwrap());
     }
 
     #[test]

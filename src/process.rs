@@ -106,6 +106,17 @@ fn signal(name: &str, targets: &[String]) {
         .status();
 }
 
+/// When a process started, or None when it is gone.
+pub fn started(pid: u32) -> Option<String> {
+    let out = Command::new("/bin/ps")
+        .args(["-o", "lstart=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let words: Vec<&str> = text.split_whitespace().collect();
+    (!words.is_empty()).then(|| words.join(" "))
+}
+
 /// Remembers every process an agent started, also those that left its group.
 /// The start time is kept because process ids are reused.
 pub struct Family {
@@ -163,12 +174,36 @@ impl Family {
         }
     }
 
+    /// Writes the members to a file, so a restart can still find them.
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        let lines: Vec<String> = self.seen.iter().map(|(p, s)| format!("{p} {s}")).collect();
+        let new = path.with_extension("new");
+        std::fs::write(&new, lines.join("\n"))?;
+        std::fs::rename(new, path)
+    }
+
+    /// The members saved by a Conyard that is gone. Only exact start times match.
+    pub fn load(path: &Path) -> io::Result<Self> {
+        let text = std::fs::read_to_string(path)?;
+        let seen = text.lines().filter_map(|line| {
+            let (pid, started) = line.split_once(' ')?;
+            Some((pid.parse().ok()?, started.to_string()))
+        });
+        Ok(Family {
+            // No process has this id, so only the saved members count.
+            root: u32::MAX,
+            seen: seen.collect(),
+        })
+    }
+
     /// Interrupts, terminates, then kills. Returns false if something survived.
-    pub fn stop(&mut self, child: &mut Child) -> bool {
+    pub fn stop(&mut self, mut child: Option<&mut Child>) -> bool {
         for (name, wait) in [("-INT", 2000), ("-TERM", 2000), ("-KILL", 5000)] {
             let start = Instant::now();
             loop {
-                let _ = child.try_wait();
+                if let Some(child) = &mut child {
+                    let _ = child.try_wait();
+                }
                 let alive = self.look();
                 if alive.is_empty() {
                     return true;

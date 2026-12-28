@@ -13,7 +13,7 @@ and accepts the result only when its own checks prove it.
 [![CI](https://github.com/masteroi/conyard/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/masteroi/conyard/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-F59E0B)](LICENSE)
 ![Rust](https://img.shields.io/badge/Rust-1.101-0F172A?logo=rust)
-![Platform](https://img.shields.io/badge/platform-macOS-0F172A?logo=apple)
+![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-0F172A)
 ![Status](https://img.shields.io/badge/status-early%20development-F59E0B)
 
 [Quick start](#quick-start) · [How it works](#how-it-works) · [Roadmap](#roadmap) · [Contributing](CONTRIBUTING.md) · [Plan](docs/PLAN.md)
@@ -30,7 +30,7 @@ Coding agents are quick to say "done, all tests pass". Sometimes that is not tru
 
 | | |
 |---|---|
-| 🔒 **Locked in** | The agent works in a copy, inside a macOS sandbox. Your other projects, SSH keys and git settings stay out of reach. |
+| 🔒 **Locked in** | The agent works in a copy, inside a sandbox (`sandbox-exec` on macOS, `bubblewrap` on Linux). Your other projects, SSH keys and git settings stay out of reach. |
 | 🧪 **Proven, not promised** | Checks run again on a clean copy, offline. A bug fix must bring a test that fails on the old code. |
 | 🕵️ **Hard to cheat** | Deleted, skipped, emptied or silenced tests are found and rejected, with the reason. |
 | 💸 **Small models first** | The goal is to use the cheapest model that fits, and to run a model only if you approved it. |
@@ -46,7 +46,7 @@ Nothing is applied to your project by itself. You get a patch, the check results
 
 ## Quick start
 
-You need macOS, Rust 1.101 and the [OpenCode](https://opencode.ai) CLI, signed in.
+You need macOS or Linux, Rust 1.101 and the [OpenCode](https://opencode.ai) CLI, signed in. On Linux also `bubblewrap` and `libsqlite3-dev`.
 
 ```sh
 git clone https://github.com/masteroi/conyard && cd conyard
@@ -54,7 +54,7 @@ cargo install --path .
 conyard doctor --offline       # are the tools and locks fine?
 ```
 
-`conyard doctor` without `--offline` also makes one tiny call to each approved model. The approved models are in `~/.conyard/settings.toml`, created on the first run. Change the list to the ones you use: a model that is not listed cannot run. `conyard run` uses the worker named `hy4-flash` unless you add `--worker NAME`.
+`conyard doctor` without `--offline` also makes one tiny call to each approved model. The approved models are in `~/.conyard/settings.toml`, created on the first run. Change the list to the ones you use: a model that is not listed cannot run. The first OpenCode worker in the list does the work, unless you add `--worker NAME`. A model on your own machine (`local = true`) is skipped while it does not answer.
 
 Then, in a project of yours:
 
@@ -64,6 +64,26 @@ git add .conyard && git commit -m "Add Conyard checks"   # on the main branch
 conyard enable                                # shows the checks and asks for approval
 conyard run task.toml
 ```
+
+Or let it work through a list, most urgent first:
+
+```sh
+conyard add task.toml -p 1     # 0 is the most urgent, 3 can wait
+conyard work                   # until nothing is left; --watch keeps waiting
+conyard list
+conyard show 1
+conyard apply 1                # puts the proven patch into your files, without a commit
+```
+
+With GitHub's `gh` signed in, it goes from issue to pull request. Put the task in a ` ```toml ` block in an issue of your own:
+
+```sh
+conyard add --issue 12
+conyard work --publish         # opens a pull request for every proven task
+conyard sync                   # learns what you merged or closed
+```
+
+`reject`, `retry` and `cancel` do what they say. Ctrl-C puts the running task back in the queue, and a crash loses nothing.
 
 A task is a short contract:
 
@@ -85,13 +105,13 @@ Patches and logs are kept in `~/.conyard/runs`. More options are in [docs/task.e
 
 ## Roadmap
 
-Conyard is young. What works today is one task at a time, from the command line, with OpenCode.
+Conyard is young. What works today is a queue of tasks from the command line, one at a time, with OpenCode.
 
 | | Milestone | Status |
 |---|---|---|
 | M0 | Foundation, CI, self-test | ✅ Done |
 | M1 | One task from start to finish | ✅ Done |
-| M2 | Queue, recovery, more workers, project map | ⏭️ Next |
+| M2 | Queue, recovery, more workers, project map | 🔨 In progress |
 | M3 | Router and a 20-task benchmark: go or stop | Planned |
 | M4 | Claude through MCP, pull requests, GitHub issues | Planned |
 | M5 | Dashboard, task board, live view | Planned |

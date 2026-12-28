@@ -196,7 +196,15 @@ pub fn init(dir: &Path, dry_run: bool) -> Result<(), String> {
 }
 
 fn detect(root: &Path) -> Result<String, String> {
-    let list = git(root, &["ls-files", "-z"])?;
+    // New files count too, because a first project is often not committed yet.
+    let new_too = [
+        "ls-files",
+        "-z",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+    ];
+    let list = git(root, &new_too)?;
     let files: Vec<&str> = list.split('\0').filter(|f| !f.is_empty()).collect();
     let has = |name: &str| files.contains(&name);
     let read = |name: &str| fs::read_to_string(root.join(name)).unwrap_or_default();

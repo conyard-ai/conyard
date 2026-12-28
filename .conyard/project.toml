@@ -1,0 +1,32 @@
+# How Conyard checks itself. Tests that start a lock cannot run inside one, so they are
+# skipped here and run in CI. The files they guard are protected below.
+private = false
+checks = [
+    "cargo fmt --check",
+    "cargo clippy --offline --locked --all-targets -- -D warnings",
+    "cargo test --offline --locked -- --skip needs_lock",
+]
+tests = ["tests/**"]
+test_format = "cargo"
+protected = [
+    ".github/**",
+    ".conyard/**",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "GOVERNANCE.md",
+    "SECURITY.md",
+    "Cargo.toml",
+    "Cargo.lock",
+    "src/check.rs",
+    "src/lock.rs",
+    "src/locks/**",
+    "src/process.rs",
+    "src/project.rs",
+    "src/router.rs",
+    "src/settings.default.toml",
+    "src/settings.rs",
+    "src/verify.rs",
+    "src/workspace.rs",
+]
+timeout_s = 300
+max_diff_lines = 400

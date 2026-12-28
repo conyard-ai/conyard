@@ -2,6 +2,7 @@
 
 use crate::{
     lock, process,
+    runner::LocalProvider,
     settings::{self, Cli, Settings, Worker},
 };
 use serde_json::{Value, json};
@@ -159,25 +160,15 @@ fn call_claude(w: &Worker, settings: &Settings, dir: &Path) -> Result<Option<Str
 }
 
 fn call_opencode(w: &Worker, home: &Path, dir: &Path) -> Result<Option<String>, String> {
-    let (provider, _) = w
-        .model
-        .split_once('/')
-        .ok_or("the model needs the form provider/model")?;
     let deny = json!([{"action": "*", "resource": "*", "effect": "deny"}]);
     // The user's own config names other default models. Set ours so none of them is used.
     let mut config = json!({"model": w.model, "small_model": w.model, "permissions": deny});
     if w.local {
-        let entry = local_provider(home, provider)?;
-        let base = entry["settings"]["baseURL"]
-            .as_str()
-            .ok_or("the provider has no baseURL")?;
-        let models = format!("{base}/models");
-        let ping = ["-s", "-o", "/dev/null", "--max-time", "6", &models];
-        let answer = process::run("/usr/bin/curl", &ping, dir, Duration::from_secs(10));
-        if finished(answer)?.code != Some(0) {
+        let provider = LocalProvider::read(home, &w.model)?;
+        if !provider.answers(dir) {
             return Ok(None); // It may be stopped on purpose, and Conyard never starts it.
         }
-        config["providers"] = json!({ provider: entry });
+        config["providers"] = provider.config();
     }
     fs::write(dir.join("opencode.json"), config.to_string()).map_err(|e| e.to_string())?;
     // A fixed title avoids an extra model call that would invent one.
@@ -197,19 +188,6 @@ fn call_opencode(w: &Worker, home: &Path, dir: &Path) -> Result<Option<String>, 
     opencode_answer(&out.stdout)
         .map(Some)
         .map_err(|e| with_stderr(e, &out.stderr))
-}
-
-/// The local model's address and login, from the user's own OpenCode config.
-fn local_provider(home: &Path, name: &str) -> Result<Value, String> {
-    let path = home.join("opencode.json");
-    let text =
-        fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    let config: Value =
-        serde_json::from_str(&text).map_err(|_| format!("{} is not valid JSON", path.display()))?;
-    match &config["providers"][name] {
-        Value::Null => Err(format!("{} has no provider {name}", path.display())),
-        entry => Ok(entry.clone()),
-    }
 }
 
 fn claude_answer(

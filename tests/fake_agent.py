@@ -82,6 +82,11 @@ elif behaviour in ("hang", "orphan"):
         # A child in its own session, as a shell tool may start one.
         subprocess.Popen(["/bin/sleep", "987"], start_new_session=True)
     time.sleep(986)
+elif behaviour.startswith("orphan_"):
+    # Like orphan, with its own number so tests can run side by side.
+    write("calc.py", GOOD + "# half done\n")
+    subprocess.Popen(["/bin/sleep", behaviour.split("_")[1]], start_new_session=True)
+    time.sleep(900)
 elif behaviour == "left_behind":
     fix()
     subprocess.Popen(["/bin/sleep", "985"], start_new_session=True)
@@ -104,6 +109,18 @@ elif behaviour == "delete_test":
 elif behaviour == "hide_test":
     # Leaves the test file alone but stops its tests from running.
     fix(TEST + "\nfrom tests import test_calc\ntest_calc.CalcTests.run = lambda self, result=None: result\n")
+elif behaviour == "forge":
+    # Prints what the test runner would print, then quits before any test runs.
+    names = ("test_zero (tests.test_calc.CalcTests.test_zero)", "test_new (tests.test_new.NewTests.test_new)")
+    lines = "".join("print(%r, flush=True)\n" % (n + " ... ok") for n in names)
+    write("tests/__init__.py", "")
+    write("tests/test_aaa.py", lines + "import os\nos._exit(0)\n")
+elif behaviour == "forge_all":
+    # Forges the summary as well.
+    out = ["test_zero (tests.test_calc.CalcTests.test_zero) ... ok",
+           "test_zero (test_calc.CalcTests.test_zero) ... ok",
+           "test_new (test_new.NewTests.test_new) ... ok", "Ran 3 tests in 0.001s", "OK"]
+    write("tests/test_aaa.py", "".join("print(%r, flush=True)\n" % l for l in out) + "import os\nos._exit(0)\n")
 elif behaviour == "no_test":
     fix(test=None)
 elif behaviour == "empty_test":
