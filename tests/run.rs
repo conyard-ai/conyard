@@ -223,6 +223,19 @@ mod needs_lock {
     }
 
     #[test]
+    fn other_accounts_see_nothing() {
+        let s = Setup::new("fix");
+        let home = s.dir.path().join("home");
+        // Also when the folder was made with looser rights before.
+        fs::set_permissions(&home, fs::Permissions::from_mode(0o755)).unwrap();
+        s.enable();
+        assert_eq!(s.run().0, Some(0));
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&home), 0o700);
+        assert_eq!(mode(&home.join("conyard.db")), 0o600);
+    }
+
+    #[test]
     fn nothing_runs_without_approval() {
         let s = Setup::new("fix");
         let (code, text) = s.run();
