@@ -8,4 +8,5 @@
 - Work on a branch from `develop` and open a pull request to `develop`. Only the user merges.
 - `master` holds releases. A release is a pull request from `develop` to `master`, merged with a merge commit and tagged `vX.Y.Z`.
 - An urgent fix starts from `master` as `hotfix/<name>`, goes to `master`, and is then merged into `develop` too.
-- Never push straight to `develop` or `master`, never force-push them and never delete them. GitHub does not enforce this on the current plan.
+- Never push straight to `develop` or `master`, never force-push them and never delete them. GitHub enforces reviews and CI for everyone but the owner. An agent uses the owner's login, so it must keep to these rules itself.
+- This repository is public. Never add personal data, home paths, network addresses, or names and code of the owner's other projects.

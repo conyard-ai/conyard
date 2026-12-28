@@ -35,3 +35,7 @@ conyard run task.toml --project PATH
 Exit code 0 means the result is verified. Exit code 1 means it needs you. Exit code 2 means Conyard could not run.
 
 The patch and logs are in `~/.conyard/runs`. Nothing is applied to the project automatically.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems privately, see [SECURITY.md](SECURITY.md). Licensed under [Apache-2.0](LICENSE).
