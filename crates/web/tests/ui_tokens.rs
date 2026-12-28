@@ -1,11 +1,10 @@
 //! Brand tokens and light/dark theme contrast (docs/UI.md).
 
-#[path = "../src/view/theme.rs"]
-mod theme;
+use conyard_web::view::theme;
 
 use std::{collections::BTreeMap, fs, path::Path};
 
-const TOKENS: &str = "assets/web/tokens.css";
+const TOKENS: &str = "assets/tokens.css";
 
 fn without_comments(css: &str) -> String {
     let mut out = String::new();

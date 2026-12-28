@@ -9,7 +9,7 @@ No emoji.
 
 ## Style
 The four brand colours are Ink #0F172A, Paper #F8FAFC, Amber #F59E0B and Night #0B1220.
-They live in assets/brand and become CSS tokens in assets/web/tokens.css.
+They live in assets/brand and become CSS tokens in crates/web/assets/tokens.css.
 Light and dark themes use the same tokens.
 Text pairs reach at least 4.5:1 contrast.
 
@@ -37,7 +37,7 @@ Each column shows its count.
 
 ## What a card shows
 Every card shows: id, goal (two lines at most), priority P0-P3, project, issue number, and worker chip.
-In progress also shows the current step (for example "reading src/work.rs"), elapsed time, turn 1 or 2, and a quiet line running -> checking.
+In progress also shows the current step (for example "reading crates/engine/src/work.rs"), elapsed time, turn 1 or 2, and a quiet line running -> checking.
 Needs you also shows the one-line question.
 Ready for review also shows tests passed, files changed, flags, and a pull request link.
 Clicking a card opens /tasks/:id.
@@ -61,7 +61,7 @@ Under five tasks the row says "too few to judge".
 Insights come from attempts and events, never from model opinion.
 
 ## Drag rules
-A drop is only a request to src/queue.rs, which decides.
+A drop is only a request to crates/engine/src/queue.rs, which decides.
 Places where a card may not go are dimmed.
 Every drag has a menu button and a keyboard way.
 | From | To | Allowed | Result |
@@ -78,10 +78,10 @@ Every drag has a menu button and a keyboard way.
 Data and rules flow one way only: queue -> view -> web -> templates -> JavaScript.
 | Layer | Files | Job |
 |---|---|---|
-| queue | src/queue.rs | The only module that writes state and checks transitions. |
-| view | src/view/board.rs, src/view/card.rs, src/view/worker.rs, src/view/panel.rs, src/view/insights.rs, src/view/issues.rs | Pure functions from data to view models. Fully unit tested. |
-| web | src/web.rs, src/web/auth.rs, src/web/board.rs, src/web/panel.rs, src/web/stream.rs, src/web/insights.rs, src/web/issues.rs | Routes and auth. No rules. Calls queue and view. |
-| templates | templates/layout.html, templates/board.html, templates/panel.html, templates/insights.html, templates/issues.html, templates/components.html, templates/login.html, templates/parts/*.html | Loops and ifs only. |
+| queue | crates/engine/src/queue.rs | The only module that writes state and checks transitions. |
+| view | crates/web/src/view/board.rs, crates/web/src/view/card.rs, crates/web/src/view/worker.rs, crates/web/src/view/panel.rs, crates/web/src/view/insights.rs, crates/web/src/view/issues.rs | Pure functions from data to view models. Fully unit tested. |
+| web | crates/web/src/server.rs, crates/web/src/server/auth.rs, crates/web/src/server/board.rs, crates/web/src/server/panel.rs, crates/web/src/server/stream.rs, crates/web/src/server/insights.rs, crates/web/src/server/issues.rs | Routes and auth. No rules. Calls queue and view. |
+| templates | crates/web/templates/layout.html, crates/web/templates/board.html, crates/web/templates/panel.html, crates/web/templates/insights.html, crates/web/templates/issues.html, crates/web/templates/components.html, crates/web/templates/login.html, crates/web/templates/parts/*.html | Loops and ifs only. |
 | assets/web | tokens.css, layout.css, parts.css, board.css, theme.js, board.js, panel.js, stream.js | Plain CSS tokens and one small JS file per feature. JS moves things, decides nothing. |
 Rust, axum, askama, and server-sent events.
 No Node build and no framework.

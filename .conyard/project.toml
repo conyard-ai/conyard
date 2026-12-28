@@ -6,7 +6,7 @@ checks = [
     "cargo clippy --offline --locked --all-targets -- -D warnings",
     "cargo test --offline --locked -- --skip needs_lock",
 ]
-tests = ["tests/**"]
+tests = ["crates/*/tests/**"]
 test_format = "cargo"
 protected = [
     ".github/**",
@@ -16,20 +16,20 @@ protected = [
     "GOVERNANCE.md",
     "SECURITY.md",
     "Cargo.toml",
+    "crates/*/Cargo.toml",
     "Cargo.lock",
-    "src/check.rs",
-    "src/lock.rs",
-    "src/locks/**",
-    "src/login.rs",
-    "src/process.rs",
-    "src/project.rs",
-    "src/review.rs",
-    "src/router.rs",
-    "src/settings.default.toml",
-    "src/settings.rs",
-    "src/setup.rs",
-    "src/verify.rs",
-    "src/workspace.rs",
+    "crates/engine/src/check.rs",
+    "crates/engine/src/lock.rs",
+    "crates/engine/src/locks/**",
+    "crates/engine/src/login.rs",
+    "crates/engine/src/process.rs",
+    "crates/engine/src/project.rs",
+    "crates/engine/src/review.rs",
+    "crates/engine/src/settings.default.toml",
+    "crates/engine/src/settings.rs",
+    "crates/engine/src/setup.rs",
+    "crates/engine/src/verify.rs",
+    "crates/engine/src/workspace.rs",
 ]
 timeout_s = 300
 max_diff_lines = 400

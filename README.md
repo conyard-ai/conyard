@@ -50,7 +50,7 @@ You need macOS or Linux, Rust 1.101 and the [OpenCode](https://opencode.ai) CLI,
 
 ```sh
 git clone https://github.com/conyard-ai/conyard && cd conyard
-cargo install --path .
+cargo install --path crates/cli
 conyard setup                  # choose which of your models may do tasks
 conyard doctor                 # tries the tools, the locks and one tiny call per model
 ```

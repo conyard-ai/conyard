@@ -20,7 +20,7 @@ trap 'rm -rf "$place"' EXIT
 export CONYARD_HOME=$place/home
 mkdir -p "$place/bin" "$place/home" "$place/project/tests"
 cp "$built" "$place/bin/conyard"
-cp "$source_dir/tests/fake_agent.py" "$place/bin/fake-agent"
+cp "$source_dir/crates/cli/tests/fake_agent.py" "$place/bin/fake-agent"
 chmod +x "$place/bin/fake-agent"
 conyard=$place/bin/conyard
 

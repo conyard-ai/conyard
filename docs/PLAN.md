@@ -35,7 +35,7 @@ One Rust binary, one SQLite file, one home folder (`~/.conyard`) for this Mac, a
 
 - **Claude talks to Conyard through MCP** (`task_add`, `task_status`, `task_result`). This makes it the daily tool: the main session plans, Conyard does the work, and only a short result returns to Claude's context.
 - Libraries: tokio, axum, rusqlite, serde, toml, askama, tracing, clap, each added when first needed. Git and GitHub through the `git` and `gh` commands.
-- One crate with modules (`intake`, `queue`, `router`, `runner`, `verify`, `publish`, `web`), plus small shared ones: `settings`, `lock`, `process`, `doctor`, `project`, `workspace`, `check`, `run`. Split only when build time hurts.
+- One repository with three packages, so the compiler keeps the borders: `crates/engine` (queue, locks, verifier, workers) uses none of ours, `crates/web` (board, design system) may use the engine, and `crates/cli` is the `conyard` command. A part gets its own repository only when it has its own releases or its own people.
 - The web page is server-rendered with server-sent events and a small script.
 
 ## 3. A task
@@ -181,7 +181,7 @@ In this order, stopping at the first failure:
 
 A new kind of check starts as such a flag. It may reject work only after real results show it is right, because a hard gate that is wrong blocks good work and invites gaming. When the user keeps making the same review comment, make it a check, not a longer prompt. The agent is told to report a test that looks wrong instead of changing it.
 
-**Sandbox:** macOS `sandbox-exec`. Tested here with `docs/evidence/check-lock.sb`: writing outside, reading logins and other projects, internet and LAN were all blocked. A Python app's 103 tests passed at the same speed, and a Rust project built and passed its 6. Apple marks the tool as deprecated, so it sits behind one small interface and a startup self-test, and every system brings its own lock: `src/locks/macos.rs`, and `src/locks/linux.rs` with bubblewrap; if the self-test fails, Conyard refuses to run checks.
+**Sandbox:** macOS `sandbox-exec`. Tested here with `docs/evidence/check-lock.sb`: writing outside, reading logins and other projects, internet and LAN were all blocked. A Python app's 103 tests passed at the same speed, and a Rust project built and passed its 6. Apple marks the tool as deprecated, so it sits behind one small interface and a startup self-test, and every system brings its own lock: `crates/engine/src/locks/macos.rs`, and `crates/engine/src/locks/linux.rs` with bubblewrap; if the self-test fails, Conyard refuses to run checks.
 
 What this cannot catch: code that passes and is still wrong. That is why the user reviews every pull request, and why `done_when` should be a test.
 
