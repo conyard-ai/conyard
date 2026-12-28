@@ -6,6 +6,7 @@ use std::{
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 const DEFAULT: &str = include_str!("settings.default.toml");
@@ -29,19 +30,22 @@ pub struct Worker {
     /// Full path of the CLI, when it is not simply the one on PATH.
     pub program: Option<PathBuf>,
     /// Longest run, in seconds.
-    #[serde(default = "default_time_limit")]
-    pub time_limit_s: u64,
+    time_limit_s: Option<u64>,
     /// Longest time without any output, in seconds.
-    #[serde(default = "default_silence")]
-    pub silence_s: u64,
+    silence_s: Option<u64>,
 }
 
-fn default_time_limit() -> u64 {
-    900
-}
+impl Worker {
+    /// An own machine is slower, and may read a long text for minutes before its first word.
+    pub fn time_limit(&self) -> Duration {
+        let usual = if self.local { 2400 } else { 900 };
+        Duration::from_secs(self.time_limit_s.unwrap_or(usual))
+    }
 
-fn default_silence() -> u64 {
-    180
+    pub fn silence(&self) -> Duration {
+        let usual = if self.local { 900 } else { 180 };
+        Duration::from_secs(self.silence_s.unwrap_or(usual))
+    }
 }
 
 /// `~/.conyard`, or the folder in CONYARD_HOME for a separate copy.
@@ -98,6 +102,18 @@ mod tests {
         let settings = Settings::load(home.path()).unwrap();
         assert!(settings.workers.is_empty());
         assert!(home.path().join("settings.toml").exists());
+    }
+
+    #[test]
+    fn an_own_machine_gets_more_time_unless_the_user_says_otherwise() {
+        let read = |more: &str| -> Worker {
+            let text = format!("name='a'\ncli='opencode'\nmodel='a/b'\n{more}");
+            toml::from_str(&text).unwrap()
+        };
+        assert_eq!(read("").silence().as_secs(), 180);
+        assert_eq!(read("local=true").silence().as_secs(), 900);
+        assert!(read("local=true").time_limit() > read("").time_limit());
+        assert_eq!(read("local=true\nsilence_s=5").silence().as_secs(), 5);
     }
 
     #[test]

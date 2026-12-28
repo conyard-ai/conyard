@@ -23,6 +23,7 @@ protected = [
     "src/login.rs",
     "src/process.rs",
     "src/project.rs",
+    "src/review.rs",
     "src/router.rs",
     "src/settings.default.toml",
     "src/settings.rs",

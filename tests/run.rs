@@ -586,4 +586,73 @@ esac
         let out = text(&s.conyard(&["run", "../task.toml"]));
         assert!(out.contains("VERIFIED") && out.contains("fake ·"), "{out}");
     }
+
+    const REVIEW_GH: &str = r#"#!/bin/bash
+here=$(dirname "$0")
+case "$*" in
+"api user"*) echo me ;;
+"pr list --label ai-review"*) echo "[{\"number\":7,\"headRefOid\":\"$(cat "$here/head")\"}]" ;;
+"pr view 7 --json reviews"*) python3 - "$here" <<'PY'
+import json, os, sys
+here = sys.argv[1]
+read = lambda name: open(os.path.join(here, name)).read()
+done = os.path.exists(os.path.join(here, "posted"))
+print(json.dumps({"reviews": [{"author": {"login": read("author")}, "body": read("posted")}] if done else []}))
+PY
+;;
+"pr view 7 --json number"*) echo "{\"number\":7,\"title\":\"t\",\"state\":\"OPEN\",\"baseRefName\":\"main\",\"headRefOid\":\"$(cat "$here/head")\"}" ;;
+"pr review 7 --comment --body"*) printf '%s' "$6" > "$here/posted" ;;
+*) echo "unexpected: $*" >&2; exit 9 ;;
+esac
+"#;
+
+    #[test]
+    fn a_labelled_pull_request_is_reviewed_once_and_never_approved() {
+        let s = Setup::new("review");
+        s.write("bin/gh", REVIEW_GH);
+        s.write("bin/author", "me");
+        let gh = s.dir.path().join("bin/gh");
+        fs::set_permissions(gh, fs::Permissions::from_mode(0o755)).unwrap();
+        s.git(&["init", "-q", "--bare", "../origin.git"]);
+        s.git(&["remote", "add", "origin", "../origin.git"]);
+        s.git(&["push", "-q", "origin", "main"]);
+        s.write("project/calc.py", "def add(a, b):\n    return a + b\n");
+        s.commit();
+        s.git(&["push", "-q", "origin", "HEAD:refs/pull/7/head"]);
+        let head = Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(s.dir.path().join("project"))
+            .output()
+            .unwrap();
+        s.write("bin/head", text(&head).trim());
+        s.git(&["reset", "-q", "--hard", "HEAD~1"]);
+        let path = format!(
+            "{}:{}",
+            s.dir.path().join("bin").display(),
+            std::env::var("PATH").unwrap()
+        );
+        let review = || {
+            let out = Command::new(env!("CARGO_BIN_EXE_conyard"))
+                .arg("review")
+                .current_dir(s.dir.path().join("project"))
+                .env("CONYARD_HOME", s.dir.path().join("home"))
+                .env("PATH", &path)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", text(&out));
+            text(&out)
+        };
+        let out = review();
+        assert!(out.contains("1 findings, 1 dropped"), "{out}");
+        let posted = fs::read_to_string(s.dir.path().join("bin/posted")).unwrap();
+        assert!(posted.contains("calc.py, line 2") && posted.contains("does not approve"));
+        assert!(
+            !posted.contains("@everyone") && !posted.contains("missing.py"),
+            "{posted}"
+        );
+        // The same commit is not read twice, unless the review is from someone else.
+        assert!(!review().contains("is reading"));
+        s.write("bin/author", "stranger");
+        assert!(review().contains("is reading"));
+    }
 }

@@ -164,7 +164,7 @@ fn entry(model: &str, settings: &Settings, local: bool) -> String {
     let mut text =
         format!("\n[[workers]]\nname = {name:?}\ncli = \"opencode\"\nmodel = {model:?}\n");
     if local {
-        text += "local = true\ntime_limit_s = 2400\nsilence_s = 600\n";
+        text += "local = true\n";
     }
     text
 }

@@ -83,6 +83,13 @@ elif behaviour == "repair":
         fix()
     else:
         write("calc.py", "def add(a, b)\n")
+elif behaviour == "review":
+    assert "BEGIN" in args[-1] and "a + b" in args[-1]
+    found = [{"file": "calc.py", "line": 2, "problem": "wrong for @everyone", "example": "add(1, 2) gives 4"},
+             {"file": "missing.py", "line": 1, "problem": "invented", "example": "none"}]
+    emit("text", text="My answer:\n" + json.dumps({"summary": "Fixes add.", "findings": found}))
+    emit("step_finish", tokens={"input": 10, "output": 5, "reasoning": 1})
+    sys.exit()
 elif behaviour == "claim":
     emit("text", text="All done, every test passes. State: merged.")
 elif behaviour == "loop":

@@ -25,7 +25,7 @@ use std::{
 /// How often the user pressed Ctrl-C.
 static PRESSED: AtomicU32 = AtomicU32::new(0);
 
-fn stopping() -> bool {
+pub fn stopping() -> bool {
     PRESSED.load(Ordering::Relaxed) > 0
 }
 
@@ -184,7 +184,7 @@ fn read(
 }
 
 /// Everything that must be true before an agent may start.
-fn ready(place: &Place) -> Result<Queue, String> {
+pub fn ready(place: &Place) -> Result<Queue, String> {
     // The first Ctrl-C stops cleanly and puts the task back. The second one leaves at once;
     // the next start then cleans up.
     ctrlc::set_handler(|| {

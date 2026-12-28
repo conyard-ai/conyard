@@ -7,6 +7,7 @@ mod process;
 mod project;
 mod publish;
 mod queue;
+mod review;
 mod router;
 mod run;
 mod runner;
@@ -111,6 +112,22 @@ enum Command {
     },
     /// Open a pull request for a proven task
     Publish { id: i64 },
+    /// Let an approved model read a pull request and post what it finds
+    Review {
+        /// The pull request. Without it: all that carry the label ai-review
+        number: Option<u64>,
+        /// Keep waiting for the label
+        #[arg(long, conflicts_with = "number")]
+        watch: bool,
+        /// Show the review instead of posting it
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        /// An approved worker
+        #[arg(long)]
+        worker: Option<String>,
+    },
     /// Learn from GitHub which pull requests were merged or closed
     Sync,
     /// List all tasks
@@ -157,6 +174,13 @@ fn main() -> ExitCode {
         .map(|()| true),
         Command::Work { watch, publish } => work::work(watch, publish),
         Command::Publish { id } => work::publish(id).map(|()| true),
+        Command::Review {
+            number,
+            watch,
+            dry_run,
+            project,
+            worker,
+        } => review::run(number, watch, dry_run, &project, worker.as_deref()),
         Command::Sync => work::sync().map(|()| true),
         Command::List => work::list().map(|()| true),
         Command::Show { id } => work::show(id).map(|()| true),
