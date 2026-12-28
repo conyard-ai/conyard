@@ -131,17 +131,16 @@ pub fn opencode_config(model: &str) -> String {
     json!({"model": model, "small_model": model, "permissions": rules}).to_string()
 }
 
-/// For a reviewer: it can look and change nothing. Without `whole_files` it can only
-/// search, because a small model would fill its memory with files and take an hour.
-pub fn reader_config(model: &str, whole_files: bool) -> String {
+/// For a reviewer: it can look and change nothing. With `tools` off it answers from what
+/// it was given, because every extra step of a small model takes minutes.
+pub fn reader_config(model: &str, tools: bool) -> String {
     let rule =
         |action: &str, effect: &str| json!({"action": action, "resource": "*", "effect": effect});
     let mut rules = vec![rule("*", "deny")];
-    rules.extend(["glob", "grep"].map(|a| rule(a, "allow")));
-    if whole_files {
-        rules.push(rule("read", "allow"));
+    if tools {
+        rules.extend(["read", "glob", "grep"].map(|a| rule(a, "allow")));
+        rules.push(rule("external_directory", "deny"));
     }
-    rules.push(rule("external_directory", "deny"));
     json!({"model": model, "small_model": model, "permissions": rules}).to_string()
 }
 
@@ -285,6 +284,16 @@ impl LocalProvider {
         json!({ self.name.as_str(): self.entry })
     }
 
+    /// The name of a setting with little thinking, if the user made one for this model.
+    pub fn quick_variant(&self, model: &str) -> Option<String> {
+        let (_, name) = model.split_once('/')?;
+        let variants = self.entry["models"][name]["variants"].as_array()?;
+        let quick = |v: &&Value| v["settings"]["reasoningEffort"].as_str() == Some("low");
+        let id = variants.iter().find(quick)?["id"].as_str()?;
+        let plain = id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+        plain.then(|| id.to_string())
+    }
+
     pub fn address(&self) -> Option<&str> {
         self.entry["settings"]["baseURL"].as_str()
     }
@@ -354,6 +363,20 @@ mod tests {
         assert!(!mine.answers(home.path()), "nothing listens on this port");
         assert!(LocalProvider::read(home.path(), "missing/m").is_err());
         assert!(LocalProvider::read(home.path(), "no-slash").is_err());
+    }
+
+    #[test]
+    fn a_setting_with_little_thinking_is_found() {
+        let provider = LocalProvider {
+            name: "mine".into(),
+            entry: json!({"models": {"m": {"variants": [
+                {"id": "plan", "settings": {"reasoningEffort": "high"}},
+                {"id": "code", "settings": {"reasoningEffort": "low"}}]},
+                "odd": {"variants": [{"id": "a b", "settings": {"reasoningEffort": "low"}}]}, "n": {}}}),
+        };
+        assert_eq!(provider.quick_variant("mine/m").as_deref(), Some("code"));
+        assert_eq!(provider.quick_variant("mine/n"), None);
+        assert_eq!(provider.quick_variant("mine/odd"), None);
     }
 
     #[test]

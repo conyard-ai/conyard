@@ -4,7 +4,7 @@
 use crate::{
     publish::tool,
     run::{self, Place},
-    runner::{self, OpenCode, Progress, Stop},
+    runner::{self, LocalProvider, OpenCode, Progress, Stop},
     settings::Worker,
     work,
     workspace::{Workspace, git},
@@ -239,7 +239,14 @@ fn review(
     let work_dir = place.conyard_home.join("work").join(id).join("1");
     let ws = Workspace::new(&work_dir, root, &here, &commit)?;
     let told = || work::stopping();
-    let (agent, _) = run::agent(place, &ws, worker, &run_dir, &told)?;
+    let (mut agent, _) = run::agent(place, &ws, worker, &run_dir, &told)?;
+    if worker.local
+        && let Some(quick) =
+            LocalProvider::read(&place.home, &worker.model)?.quick_variant(&worker.model)
+    {
+        // Long thinking was most of the time, and it is the same model either way.
+        agent.model = format!("{}#{quick}", worker.model);
+    }
     let size = if worker.local { SMALL_PART } else { PART };
     let (mut parts, skipped) = split(&diff, size);
     let unread = parts.len().saturating_sub(MAX_PARTS);
@@ -359,8 +366,8 @@ fn read_answer(text: &str) -> Option<Answer> {
 
 fn prompt(pr: &PullRequest, part: &str, n: usize, of: usize, small: bool) -> String {
     let how = if small {
-        "The code around each change is included below. You can search the project with grep, \
-         at most a few times, when you must know how something is used. Then answer."
+        "You have no tools: judge only what is shown below, with the code around each change. \
+         Think briefly. When something depends on code you cannot see, leave it out."
     } else {
         "You are in the project as it would be after the change, and you can only read, search \
          and list files. Read the code around a change before you judge it."
