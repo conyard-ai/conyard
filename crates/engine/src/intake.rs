@@ -46,7 +46,7 @@ pub struct Contract {
 
 impl Contract {
     pub fn parse(text: &str) -> Result<Self, String> {
-        let c: Contract =
+        let mut c: Contract =
             toml::from_str(text).map_err(|e| format!("the task is not valid: {e}"))?;
         for (name, value) in [("goal", &c.goal), ("done_when", &c.done_when)] {
             if value.trim().is_empty() {
@@ -59,6 +59,15 @@ impl Contract {
         if c.paths.is_empty() {
             return Err("the task has no `paths`, so nothing may be changed".into());
         }
+        // Trim the spaces around each entry and drop repeats, keeping the first.
+        let mut cleaned: Vec<String> = Vec::new();
+        for p in &c.paths {
+            let entry = p.trim();
+            if !cleaned.iter().any(|seen| seen == entry) {
+                cleaned.push(entry.to_owned());
+            }
+        }
+        c.paths = cleaned;
         for p in &c.paths {
             check_path(p)?;
         }
@@ -118,5 +127,23 @@ mod tests {
             let c = Contract::parse(&text).unwrap_or_else(|e| panic!("{p:?} was refused: {e}"));
             assert_eq!(c.paths, [p]);
         }
+    }
+
+    #[test]
+    fn paths_are_trimmed_and_duplicates_dropped() {
+        let text =
+            "kind='code'\ngoal='x'\ndone_when='y'\npaths=[' src/a.rs ', 'src/a.rs', 'docs/']\n";
+        let c = Contract::parse(text).unwrap_or_else(|e| panic!("valid paths refused: {e}"));
+        assert_eq!(c.paths, ["src/a.rs", "docs/"]);
+    }
+
+    #[test]
+    fn a_path_of_only_spaces_is_still_refused() {
+        let err =
+            Contract::parse("kind='code'\ngoal='x'\ndone_when='y'\npaths=['   ']\n").unwrap_err();
+        assert!(
+            err.contains("empty"),
+            "the space-only path needs a reason: {err:?}"
+        );
     }
 }
