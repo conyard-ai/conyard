@@ -60,8 +60,27 @@ impl Contract {
         if c.paths.is_empty() {
             return Err("the task has no `paths`, so nothing may be changed".into());
         }
+        for p in &c.paths {
+            check_path(p)?;
+        }
         Ok(c)
     }
+}
+
+/// Paths are relative to the project root, so these can never match a file of it.
+fn check_path(p: &str) -> Result<(), String> {
+    let reason = if p.trim().is_empty() {
+        "it is empty"
+    } else if p.starts_with('/') {
+        "it is absolute"
+    } else if p.split('/').any(|part| part == "..") {
+        "it has a `..` part"
+    } else {
+        return Ok(());
+    };
+    Err(format!(
+        "the path {p:?} in `paths` cannot match a file of the project: {reason}"
+    ))
 }
 
 #[cfg(test)]
@@ -75,5 +94,30 @@ mod tests {
         assert!(parse("kind='code'\npaths=['a']\ngoal='x'\ndone_when=' '").contains("`done_when`"));
         assert!(parse("kind='code'\ngoal='x'\ndone_when='y'").contains("`paths`"));
         assert!(parse("kind='code'\ngoal='x'\nsurprise=1").contains("surprise"));
+    }
+
+    #[test]
+    fn impossible_paths_are_refused_and_named() {
+        let parse = |s: &str| Contract::parse(s).unwrap_err();
+        for p in ["/etc/hosts", "../other/file.rs", "src/../../x", ""] {
+            let err = parse(&format!(
+                "kind='code'\ngoal='x'\ndone_when='y'\npaths=[{p:?}]\n"
+            ));
+            assert!(err.contains(p), "{p:?} is not named in {err:?}");
+            assert!(err.contains("`paths`"), "path list is not named in {err:?}");
+        }
+        assert!(
+            parse("kind='code'\ngoal='x'\ndone_when='y'\npaths=['']\n").contains("empty"),
+            "the empty path needs a reason"
+        );
+    }
+
+    #[test]
+    fn relative_paths_with_globs_are_accepted() {
+        for p in ["src/*.rs", "docs/", "src/a..b.rs"] {
+            let text = format!("kind='code'\ngoal='x'\ndone_when='y'\npaths=[{p:?}]\n");
+            let c = Contract::parse(&text).unwrap_or_else(|e| panic!("{p:?} was refused: {e}"));
+            assert_eq!(c.paths, [p]);
+        }
     }
 }
