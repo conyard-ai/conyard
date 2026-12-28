@@ -83,3 +83,6 @@
   .card--new { animation: none; }
   .card--changed { transition: none; }
 }
+
+/* Long names from logs must never push a card wider than its column. */
+.card { min-width: 0; overflow-wrap: anywhere; }

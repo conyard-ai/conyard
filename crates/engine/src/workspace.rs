@@ -52,7 +52,13 @@ fn run_git(dir: &Path, args: &[&str], index: Option<&Path>) -> Result<String, St
         .map_err(|e| format!("cannot start git: {e}"))?;
     if out.code != Some(0) {
         let name = args.iter().find(|a| !a.starts_with('-')).unwrap_or(&"");
-        return Err(format!("git {name} failed: {}", out.stderr.trim()));
+        let why = match (out.stderr.trim(), out.code) {
+            ("", Some(code)) => format!("exit code {code}"),
+            ("", None) if out.timed_out => "it took too long".to_string(),
+            ("", None) => format!("it was ended by signal {}", out.signal.unwrap_or(0)),
+            (text, _) => text.to_string(),
+        };
+        return Err(format!("git {name} failed: {why}"));
     }
     Ok(out.stdout)
 }

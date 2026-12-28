@@ -41,6 +41,16 @@ pub struct CardView {
     pub pull_request_url: Option<String>,
 }
 
+/// One sentence for the card. The rest, often a long log, is on the task's page.
+fn short(reason: &str) -> String {
+    let line = reason.trim().lines().next().unwrap_or("").trim();
+    if line.chars().count() <= 160 {
+        return line.to_string();
+    }
+    let cut: String = line.chars().take(159).collect();
+    format!("{}…", cut.trim_end())
+}
+
 /// Elapsed running time as "2m 14s".
 pub fn format_time(seconds: u64) -> String {
     format!("{}m {:02}s", seconds / 60, seconds % 60)
@@ -106,7 +116,7 @@ pub fn from_card(card: &overview::Card) -> CardView {
         seconds: card.seconds,
         elapsed: card.seconds.map(format_time),
         attempt: card.attempt,
-        reason: card.reason.clone(),
+        reason: card.reason.as_deref().map(short),
         show_progress: working,
         show_question: card.state == NeedsYou,
         show_review: card.state == Review,
@@ -170,6 +180,16 @@ mod tests {
             pull_request: None,
             changed_at: 100,
         }
+    }
+
+    #[test]
+    fn a_long_reason_becomes_one_sentence() {
+        assert_eq!(
+            short("the checks fail.\ntest a ... ok\ntest b"),
+            "the checks fail."
+        );
+        let long = short(&"word ".repeat(100));
+        assert!(long.chars().count() <= 160 && long.ends_with('…'));
     }
 
     #[test]

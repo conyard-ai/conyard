@@ -4,8 +4,8 @@ use std::{
     collections::HashSet,
     ffi::OsStr,
     io::{self, Read, Write},
-    os::unix::process::CommandExt,
-    path::Path,
+    os::unix::process::{CommandExt, ExitStatusExt},
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant},
@@ -15,6 +15,8 @@ pub struct Output {
     /// None when the program was ended by a signal or the time limit.
     pub code: Option<i32>,
     pub timed_out: bool,
+    /// The signal that ended the program, if one did.
+    pub signal: Option<i32>,
     pub stdout: String,
     pub stderr: String,
 }
@@ -22,9 +24,27 @@ pub struct Output {
 /// Only these variables reach a child, so no key or token leaks into it.
 const PASSED_ON: [&str; 5] = ["HOME", "PATH", "USER", "TMPDIR", "LANG"];
 
+/// The program with its full path. By name only, Rust has to use `fork`, and on macOS a
+/// child of a program with several threads is sometimes killed before it even starts.
+fn full_path(program: &str, env: &[(&str, &OsStr)]) -> PathBuf {
+    if program.contains('/') {
+        return program.into();
+    }
+    let own = env.iter().rev().find(|(name, _)| *name == "PATH");
+    let path = own
+        .map(|(_, value)| value.to_os_string())
+        .or_else(|| std::env::var_os("PATH"))
+        .unwrap_or_default();
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(program))
+        .find(|p| p.is_absolute() && p.is_file())
+        // Not found: starting it by name gives the usual clear error.
+        .unwrap_or_else(|| program.into())
+}
+
 /// A command in its own process group that sees only the listed variables.
 pub fn command(program: &str, args: &[&str], dir: &Path, env: &[(&str, &OsStr)]) -> Command {
-    let mut command = Command::new(program);
+    let mut command = Command::new(full_path(program, env));
     command.args(args).current_dir(dir).env_clear();
     for name in PASSED_ON {
         if let Some(value) = std::env::var_os(name) {
@@ -99,6 +119,7 @@ pub fn run_input(
     Ok(Output {
         code: if timed_out { None } else { status.code() },
         timed_out,
+        signal: status.signal(),
         stdout: stdout.join().unwrap_or_default(),
         stderr: stderr.join().unwrap_or_default(),
     })
@@ -257,6 +278,27 @@ mod tests {
         assert!(out.timed_out);
         // The background sleep holds the output open, so returning proves it is gone.
         assert!(start.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn programs_are_started_by_their_full_path() {
+        let path = OsStr::new("/nonexistent:/usr/bin:/bin");
+        let found = full_path("env", &[("PATH", path)]);
+        assert_eq!(found, Path::new("/usr/bin/env"));
+        assert_eq!(full_path("/bin/sh", &[]), Path::new("/bin/sh"));
+        assert_eq!(
+            full_path("no-such-program", &[]),
+            Path::new("no-such-program")
+        );
+        assert!(
+            run(
+                "no-such-program",
+                &[],
+                Path::new("/"),
+                Duration::from_secs(1)
+            )
+            .is_err()
+        );
     }
 
     #[test]
