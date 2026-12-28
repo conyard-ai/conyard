@@ -10,7 +10,7 @@
 Give it a coding task. It hands the work to an AI agent you approved, locked in a copy of your project,<br>
 and accepts the result only when its own checks prove it.
 
-[![CI](https://github.com/masteroi/conyard/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/masteroi/conyard/actions/workflows/ci.yml)
+[![CI](https://github.com/conyard-ai/conyard/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/conyard-ai/conyard/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-F59E0B)](LICENSE)
 ![Rust](https://img.shields.io/badge/Rust-1.101-0F172A?logo=rust)
 ![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-0F172A)
@@ -49,7 +49,7 @@ Nothing is applied to your project by itself. You get a patch, the check results
 You need macOS or Linux, Rust 1.101 and the [OpenCode](https://opencode.ai) CLI, signed in. On Linux also `bubblewrap` and `libsqlite3-dev`.
 
 ```sh
-git clone https://github.com/masteroi/conyard && cd conyard
+git clone https://github.com/conyard-ai/conyard && cd conyard
 cargo install --path .
 conyard setup                  # choose which of your models may do tasks
 conyard doctor                 # tries the tools, the locks and one tiny call per model
@@ -118,11 +118,11 @@ Conyard is young. What works today is a queue of tasks from the command line, on
 | M5 | Dashboard, task board, live view | Planned |
 | M6 | Conyard improves itself, releases | Planned |
 
-Follow it in the [milestones](https://github.com/masteroi/conyard/milestones). The design and the reasons behind it are in [docs/PLAN.md](docs/PLAN.md).
+Follow it in the [milestones](https://github.com/conyard-ai/conyard/milestones). The design and the reasons behind it are in [docs/PLAN.md](docs/PLAN.md).
 
 ## Join in
 
-Start with [CONTRIBUTING.md](CONTRIBUTING.md) and the [open issues](https://github.com/masteroi/conyard/issues). Tests use a fake agent, so working on Conyard costs no model usage. How decisions are made is in [GOVERNANCE.md](GOVERNANCE.md).
+Start with [CONTRIBUTING.md](CONTRIBUTING.md) and the [open issues](https://github.com/conyard-ai/conyard/issues). Tests use a fake agent, so working on Conyard costs no model usage. How decisions are made is in [GOVERNANCE.md](GOVERNANCE.md).
 
 Found a way out of a lock, or a cheat that passes? Please [report it privately](SECURITY.md).
 

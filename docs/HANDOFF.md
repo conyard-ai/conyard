@@ -3,7 +3,7 @@
 This session owns Conyard. The other session covers only the user's local setup and Claude usage.
 
 ## State, 2026-12-28
-- The repository is public since 2026-12-28, with cleaned history. Earlier pull requests are in the private `conyard-private`.
+- The repository is `conyard-ai/conyard`, public since 2026-12-28, with cleaned history. Earlier pull requests are in the private `conyard-private`.
 - Branches: work goes to `develop` (the default branch), releases go from `develop` to `master`. See AGENTS.md.
 - `conyard` works through a queue, survives crashes, runs on macOS and Linux, checks itself, and goes from an issue to a pull request. Next: the open P1 issues of M2.
 - Work order and priorities are in CONTRIBUTING.md. Every finding becomes an issue.
