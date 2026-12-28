@@ -110,6 +110,8 @@ bug = true
 
 Patches and logs are kept in `~/.conyard/runs`. More options are in [docs/task.example.toml](docs/task.example.toml).
 
+Common messages and what to do about them are in [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
+
 ## Roadmap
 
 Conyard is young. What works today is a queue of tasks from the command line, one at a time, with OpenCode.
