@@ -6,7 +6,7 @@ use crate::{
     lock::{self, Lock},
     project::{Config, Project, TestFormat},
     queue::{Claim, State},
-    runner::{self, OpenCode, Progress, Stop},
+    runner::{self, LocalProvider, OpenCode, Progress, Stop},
     settings::{self, Cli, Settings, Worker},
     verify::{Accepted, Verdict, Verifier},
     workspace::Workspace,
@@ -45,20 +45,28 @@ impl Place {
 
     /// The named worker, or the first one that can run tasks. Never swaps silently.
     pub fn worker(&self, name: Option<&str>) -> Result<&Worker, String> {
-        let able = |w: &Worker| w.cli == Cli::Opencode && !w.local;
+        let able = |w: &Worker| w.cli == Cli::Opencode;
+        // A machine of the user costs nothing, but it may be off. Then the next one works.
+        let awake = |w: &Worker| !w.local || self.local_answers(w);
         match name {
             Some(name) => {
                 let worker = self.settings.approved(name)?;
-                if able(worker) {
-                    Ok(worker)
-                } else {
-                    Err(format!("{} cannot run tasks yet", worker.name))
+                if !able(worker) {
+                    return Err(format!("{} cannot run tasks yet", worker.name));
                 }
+                if !awake(worker) {
+                    return Err(format!("{} does not answer. Is it running?", worker.name));
+                }
+                Ok(worker)
             }
-            None => self.settings.workers.iter().find(|w| able(w)).ok_or_else(|| {
+            None => self.settings.workers.iter().find(|w| able(w) && awake(w)).ok_or_else(|| {
                 "no approved worker can run tasks yet. Add one with cli = \"opencode\" to settings.toml".into()
             }),
         }
+    }
+
+    fn local_answers(&self, worker: &Worker) -> bool {
+        LocalProvider::read(&self.home, &worker.model).is_ok_and(|p| p.answers(&self.home))
     }
 
     pub fn run_dir(&self, task: i64, n: i64) -> PathBuf {
@@ -112,6 +120,15 @@ pub fn execute(
         &project.main_ref,
         &project.base_sha,
     )?;
+    if worker.local {
+        // In the CLI's private folder, so its login never lies between the project's files.
+        let config = ws.private.join("config/opencode");
+        let providers = LocalProvider::read(&place.home, &worker.model)?.config();
+        let text = json!({ "providers": providers }).to_string();
+        fs::create_dir_all(&config)
+            .and_then(|()| fs::write(config.join("opencode.json"), text))
+            .map_err(|e| format!("cannot set up the local model: {e}"))?;
+    }
     let mut progress = Progress::default();
     let outcome = attempt(
         &Job {

@@ -54,7 +54,7 @@ cargo install --path .
 conyard doctor --offline       # are the tools and locks fine?
 ```
 
-`conyard doctor` without `--offline` also makes one tiny call to each approved model. The approved models are in `~/.conyard/settings.toml`, created on the first run. Change the list to the ones you use: a model that is not listed cannot run. The first OpenCode worker in the list that is not `local` does the work, unless you add `--worker NAME`.
+`conyard doctor` without `--offline` also makes one tiny call to each approved model. The approved models are in `~/.conyard/settings.toml`, created on the first run. Change the list to the ones you use: a model that is not listed cannot run. The first OpenCode worker in the list does the work, unless you add `--worker NAME`. A model on your own machine (`local = true`) is skipped while it does not answer.
 
 Then, in a project of yours:
 

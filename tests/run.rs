@@ -549,4 +549,20 @@ esac
         let (ok, out) = conyard(&["sync"]);
         assert!(ok && out.contains("Task 1 is now merged"), "{out}");
     }
+
+    #[test]
+    fn a_local_model_that_is_off_is_skipped_unless_named() {
+        let s = Setup::new("fix");
+        s.enable();
+        let file = s.dir.path().join("home/settings.toml");
+        let working = fs::read_to_string(&file).unwrap();
+        let off =
+            "[[workers]]\nname='off'\ncli='opencode'\nmodel='no-such-provider/m'\nlocal=true\n";
+        fs::write(&file, format!("{off}{working}")).unwrap();
+        let named = s.conyard(&["run", "../task.toml", "--worker", "off"]);
+        assert_eq!(named.status.code(), Some(2));
+        assert!(text(&named).contains("off does not answer"));
+        let out = text(&s.conyard(&["run", "../task.toml"]));
+        assert!(out.contains("VERIFIED") && out.contains("fake ·"), "{out}");
+    }
 }

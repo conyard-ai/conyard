@@ -241,6 +241,48 @@ impl OpenCode<'_> {
     }
 }
 
+/// A model on a machine of the user, as set up in their own OpenCode config.
+pub struct LocalProvider {
+    name: String,
+    entry: Value,
+}
+
+impl LocalProvider {
+    pub fn read(home: &Path, model: &str) -> Result<Self, String> {
+        let (name, _) = model
+            .split_once('/')
+            .ok_or("the model needs the form provider/model")?;
+        let path = home.join("opencode.json");
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let config: Value = serde_json::from_str(&text)
+            .map_err(|_| format!("{} is not valid JSON", path.display()))?;
+        match &config["providers"][name] {
+            Value::Null => Err(format!("{} has no provider {name}", path.display())),
+            entry => Ok(LocalProvider {
+                name: name.into(),
+                entry: entry.clone(),
+            }),
+        }
+    }
+
+    /// The `providers` part of an OpenCode config with only this one.
+    pub fn config(&self) -> Value {
+        json!({ self.name.as_str(): self.entry })
+    }
+
+    /// False when nothing answers there, for example because it was stopped on purpose.
+    pub fn answers(&self, dir: &Path) -> bool {
+        let Some(base) = self.entry["settings"]["baseURL"].as_str() else {
+            return false;
+        };
+        let models = format!("{base}/models");
+        let ping = ["-s", "-f", "-o", "/dev/null", "--max-time", "6", &models];
+        process::run("/usr/bin/curl", &ping, dir, Duration::from_secs(10))
+            .is_ok_and(|out| out.code == Some(0))
+    }
+}
+
 /// Finds a program the way a shell would.
 pub fn find_program(name: &str) -> Result<PathBuf, String> {
     std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
@@ -279,6 +321,19 @@ mod tests {
         assert!(p.answer.contains("calc.py"));
         assert!(p.tokens_in > 0 && p.tokens_out > 0 && p.steps > 3);
         assert_eq!(p.unknown_events, 0);
+    }
+
+    #[test]
+    fn a_local_provider_is_read_alone() {
+        let home = tempfile::tempdir().unwrap();
+        let text =
+            r#"{"providers":{"mine":{"settings":{"baseURL":"http://127.0.0.1:9"}},"other":{}}}"#;
+        std::fs::write(home.path().join("opencode.json"), text).unwrap();
+        let mine = LocalProvider::read(home.path(), "mine/m").unwrap();
+        assert!(mine.config()["other"].is_null() && !mine.config()["mine"].is_null());
+        assert!(!mine.answers(home.path()), "nothing listens on this port");
+        assert!(LocalProvider::read(home.path(), "missing/m").is_err());
+        assert!(LocalProvider::read(home.path(), "no-slash").is_err());
     }
 
     #[test]

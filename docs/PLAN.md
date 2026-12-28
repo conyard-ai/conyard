@@ -144,6 +144,7 @@ When the limits leave no worker, `can_wait` tasks wait for the window to reset. 
 - Escalate only on hard signals: failed check, empty diff, timeout, loop. Never on model opinion or step count.
 - A model the CLI lists may still refuse: DeepSeek V4 Pro was listed but blocked by the account's region setting. So each approved worker must pass a tiny live test before it gets work.
 - Claude reports its 5-hour and weekly use in every run (`rate_limit_event`), so rule 4 uses real numbers. OpenCode Go reported a cost of 0 in our runs, so its percentage is an estimate: tokens we count against an allowance set in `settings.toml`, corrected when a limit error arrives.
+- Until the router exists (M3), the first OpenCode worker in `settings.toml` does the work, and a local one that does not answer is skipped. Its address and login go into the CLI's private folder, never between the project's files.
 - The Dell counts as busy when the portal's `/live/` shows an Android build. Conyard never starts Magnitude by itself. The Dell only serves the model; the agent, the files and the checks stay on the Mac, so no Linux sandbox is needed.
 - Each worker gets a tier in `settings.toml` (local, cheap or strong), so these rules also work for people with other models. The names here are the owner's.
 - Missing usage numbers count as unknown, not as zero: fall back to our own counts.
