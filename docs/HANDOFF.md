@@ -3,6 +3,7 @@
 This session owns Conyard. The other session covers only the user's local setup and Claude usage.
 
 ## State, 2026-12-28
+- Branches: work goes to `develop` (the default branch), releases go from `develop` to `master`. See AGENTS.md.
 - M0 and M1 are built. `conyard run` does one task with Hy4 Flash and proves the result. M2 is next: issues 10, 11, 12 and 16.
 - Routine work on Conyard goes to Hy4 Flash through OpenCode Go; Claude designs and checks.
 - Conyard cannot check itself yet: its own tests start locks, and macOS does not allow a lock inside a lock. Solve this before M6.

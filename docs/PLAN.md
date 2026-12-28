@@ -95,7 +95,7 @@ Every project carries its own `.conyard/` folder in its git, so the project can 
 | `tuning.toml` | Summary of results per model and kind of task, so routing experience travels too |
 | `local/` | Caches and logs that only make sense on one machine. The only part not in git |
 
-`project.toml` is always read from the project's main branch, never from the agent's copy.
+`project.toml` is always read from the project's main branch (GitHub's default branch, for Conyard itself `develop`), never from the agent's copy.
 
 ```toml
 private = true                     # missing means private; free models need an explicit false
