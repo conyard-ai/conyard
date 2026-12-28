@@ -247,6 +247,10 @@ pub fn sync(queue: &mut Queue) -> Result<(), String> {
             "CLOSED" => State::Rejected,
             _ => continue,
         };
+        if to == State::Merged {
+            // The next task must start from the merged code.
+            tool("git", &["fetch", "-q", "origin"], root)?;
+        }
         queue.decide(task.id, to, Some(&url))?;
         println!("Task {} is now {}.", task.id, to.name());
     }

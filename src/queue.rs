@@ -336,17 +336,26 @@ impl Queue {
         base_of: impl Fn(&Task) -> Result<(String, String), String>,
     ) -> Result<Option<Claim>, String> {
         let tx = self.write()?;
-        let busy = select(&tx, "WHERE t.state IN ('running', 'checking')", [])?;
+        // A result that waits for review counts too: a second change of the same files
+        // would start from old code and conflict with it. A task the user asks for by
+        // number runs anyway.
+        let busy = select(
+            &tx,
+            "WHERE t.state IN ('running', 'checking', 'review')",
+            [],
+        )?;
         let waiting = select(
             &tx,
             "WHERE t.state = 'queued' ORDER BY t.priority, t.id",
             [],
         )?;
         let next = waiting.into_iter().find(|t| {
-            only.is_none_or(|id| id == t.id)
-                && !busy.iter().any(|b| {
-                    b.project == t.project && overlap(&b.contract.paths, &t.contract.paths)
-                })
+            let blocks = |b: &&Task| {
+                (only.is_none() || b.state != Review)
+                    && b.project == t.project
+                    && overlap(&b.contract.paths, &t.contract.paths)
+            };
+            only.is_none_or(|id| id == t.id) && busy.iter().find(blocks).is_none()
         });
         let Some(task) = next else {
             return Ok(None);
@@ -848,6 +857,31 @@ mod tests {
         assert_eq!(claim(&mut q).unwrap().task.id, high);
         assert_eq!(claim(&mut q).unwrap().task.id, low);
         assert!(claim(&mut q).is_none(), "{same} overlaps {high}");
+    }
+
+    #[test]
+    fn a_result_in_review_holds_its_files() {
+        let (_home, mut q) = open();
+        let first = add(&mut q, "first", "'src/a.rs'", 1);
+        let second = add(&mut q, "second", "'src/'", 1);
+        let c = claim(&mut q).unwrap();
+        q.step(&c, Checking).unwrap();
+        q.finish(&c, &ending(Review)).unwrap();
+        assert!(claim(&mut q).is_none());
+        q.decide(first, Merged, None).unwrap();
+        let c = claim(&mut q).unwrap();
+        assert_eq!(c.task.id, second);
+        q.step(&c, Checking).unwrap();
+        q.finish(&c, &ending(Review)).unwrap();
+
+        let asked = add(&mut q, "asked", "'src/a.rs'", 1);
+        assert!(claim(&mut q).is_none());
+        let owner = Owner {
+            pid: 1,
+            started: "x".into(),
+        };
+        let base = |_: &Task| Ok(("w".into(), "sha".into()));
+        assert!(q.claim(Some(asked), &owner, base).unwrap().is_some());
     }
 
     #[test]

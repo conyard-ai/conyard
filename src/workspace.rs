@@ -82,14 +82,22 @@ pub fn main_ref(root: &Path) -> Result<String, String> {
         names.insert(0, name);
     }
     for name in names {
-        for r in [
-            format!("refs/heads/{name}"),
-            format!("refs/remotes/origin/{name}"),
-        ] {
-            if exists(&r) {
-                return Ok(r);
+        let here = format!("refs/heads/{name}");
+        let there = format!("refs/remotes/origin/{name}");
+        return Ok(match (exists(&here), exists(&there)) {
+            (true, true) => {
+                // After a merge on GitHub the user's own branch is often behind.
+                let behind = ["merge-base", "--is-ancestor", &here, &there];
+                if git(root, &behind).is_ok() {
+                    there
+                } else {
+                    here
+                }
             }
-        }
+            (true, false) => here,
+            (false, true) => there,
+            (false, false) => continue,
+        });
     }
     Err("cannot tell which branch is the main one".into())
 }
@@ -337,6 +345,25 @@ pub fn link_stays_inside(path: &str, target: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_newer_main_branch_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |args: &[&str]| {
+            let name = ["-c", "user.name=t", "-c", "user.email=t@localhost"];
+            git(dir.path(), &[&name[..], args].concat()).unwrap()
+        };
+        at(&["init", "-q", "-b", "main"]);
+        at(&["commit", "-q", "--allow-empty", "-m", "one"]);
+        assert_eq!(main_ref(dir.path()).unwrap(), "refs/heads/main");
+        at(&["commit", "-q", "--allow-empty", "-m", "two"]);
+        at(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        at(&["update-ref", "refs/heads/main", "HEAD~1"]);
+        assert_eq!(main_ref(dir.path()).unwrap(), "refs/remotes/origin/main");
+        // Work that was not pushed yet must not be lost from view.
+        at(&["commit", "-q", "--allow-empty", "-m", "mine"]);
+        assert_eq!(main_ref(dir.path()).unwrap(), "refs/heads/main");
+    }
 
     #[test]
     fn links_out_are_seen() {

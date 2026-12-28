@@ -65,12 +65,9 @@ jobs:
           sudo apt-get install -y -qq bubblewrap libsqlite3-dev
           # Ubuntu lets normal users create namespaces only after this.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - name: Format, clippy and all tests
+      - name: Format, clippy, all tests and the live test
         if: steps.changes.outputs.code == 'true'
         run: scripts/check.sh
-      - name: The built program, used like a new user would
-        if: steps.changes.outputs.code == 'true'
-        run: scripts/live-test.sh
       # Only merged code fills the cache, so a pull request cannot put anything into it.
       - if: github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
