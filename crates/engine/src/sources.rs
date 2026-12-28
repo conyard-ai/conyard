@@ -87,13 +87,14 @@ fn read(v: &Value, me: &str) -> Found {
     let priority = labels
         .iter()
         .map(String::as_str)
-        .find_map(|name| match name {
+        .filter_map(|name| match name {
             "P0" => Some(0),
             "P1" => Some(1),
             "P2" => Some(2),
             "P3" => Some(3),
             _ => None,
         })
+        .min()
         .unwrap_or(2);
     let author = v["author"]["login"].as_str().unwrap_or("").to_string();
     let mine = author == me;
@@ -208,5 +209,19 @@ mod tests {
         let found = parse_github(&json.to_string(), "me").unwrap();
         let order: Vec<(&str, i64)> = found.iter().map(|f| (f.key.as_str(), f.priority)).collect();
         assert_eq!(order, [("4", 0), ("11", 0), ("3", 2), ("20", 2), ("2", 3)]);
+    }
+
+    /// Several priority labels: the most urgent wins, whatever the order.
+    #[test]
+    fn several_priority_labels_take_the_most_urgent() {
+        // P3 then P1 must still give priority 1.
+        let json = serde_json::json!([issue(30, "me", &["P3", "P1"], BLOCK)]);
+        let found = parse_github(&json.to_string(), "me").unwrap();
+        assert_eq!(found[0].priority, 1);
+
+        // The other order gives the same.
+        let json = serde_json::json!([issue(31, "me", &["P1", "P3"], BLOCK)]);
+        let found = parse_github(&json.to_string(), "me").unwrap();
+        assert_eq!(found[0].priority, 1);
     }
 }
