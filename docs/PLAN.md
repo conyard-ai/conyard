@@ -1,7 +1,5 @@
 # Conyard plan
 
-> Pending: the per-project `.conyard/` folder and three open questions, see HANDOFF.md.
-
 Conyard takes a coding task, gives it to the cheapest model likely to finish it, proves the result with checks it runs itself, and opens a pull request. The user reviews and merges.
 
 **One rule above all: the agent proposes, Conyard decides.** A model's claim never changes a task's state. Only exit codes, diffs and recorded events do.
@@ -23,11 +21,11 @@ Expect the saving to come from cheaper workers and lean launches, not from escal
 
 ## 2. Shape
 
-One Rust binary, one SQLite file, one folder (`~/.conyard`). No Docker, Postgres, Redis or Node build.
+One Rust binary, one SQLite file, one home folder (`~/.conyard`) for this Mac, and one `.conyard/` folder inside each project (section 5). No Docker, Postgres, Redis or Node build.
 
 ```text
  CLI  ─┐                         ┌─ claude  (Haiku, Opus)
- MCP  ─┤→ intake → queue → router ┼─ opencode (Hy4 Flash, others)
+ MCP  ─┤→ intake → queue → router ┼─ opencode (Hy4 Flash)
  Web  ─┤             ▲            └─ opencode → Dell Qwen4
  Issues┘             │                    │ diff only
         dashboard ← events ← verifier ← clean checkout → pull request
@@ -50,19 +48,20 @@ A task is a contract. Small models do better with one, and it makes checking pos
 | not | What to leave alone |
 | kind | code, tests, docs, research |
 | hard | Yes for design, security, concurrency, unclear bugs |
-| can_wait | Yes if hours do not matter; allows the Dell |
+| can_wait | Yes if hours do not matter: it waits for the Dell or a fresh usage window instead of moving to a paid worker |
 
 Claude writes contracts from a loose request. A task touching more than about 5 files is split first. Missing `goal` or `done_when` means the task does not start.
 
 ### States
 
 ```text
-queued → running → checking → publishing → review → merged
-   ▲        │          │                       └→ rejected
-   └────────┴──────────┘ retry or escalate
+proposed → queued → running → checking → publishing → review → merged
+              ▲        │          │                       └→ rejected
+              └────────┴──────────┘ retry or escalate
 any → needs_you   any → cancelled
 ```
 
+- `proposed` is work Conyard found itself. **Only the user moves it to `queued`.** Tasks the user or Claude adds start in `queued`. The queue runs by priority.
 - Every transition is one database transaction that also writes an event. Only the queue module writes state.
 - Every run has an attempt number and a lease, renewed every 10 seconds. A finishing run must present both, or its result is dropped. An expired attempt is first marked dead in the database, then its process group is killed and confirmed gone, and only then may the task run again.
 - The exact patch and check results are saved before a task leaves `checking`, so finished work is never paid for twice.
@@ -80,9 +79,21 @@ any → needs_you   any → cancelled
 
 Raw agent output is a file per attempt, `runs/<task>/<n>/events.jsonl`. Keep 30 days.
 
-## 5. Project file
+## 5. Project folder
 
-`conyard.toml` lives on the project's main branch and is always read from there, never from the agent's copy.
+Every project carries its own `.conyard/` folder in its git, so the project can move to another machine or be imported later and any agent has what it needs. Nothing in it may depend on this Mac: no absolute paths, logins or secrets.
+
+| Part | Holds |
+|---|---|
+| `project.toml` | Checks, privacy, protected files, optional tighter limits |
+| `map.md` | Structure and where to find things |
+| `strategy.md` | How to work here, rules, priorities |
+| `knowledge/` | One file per finding, decision or past mistake, naming the files it rests on |
+| `playbooks/` | Steps for repeated jobs |
+| `tuning.toml` | Summary of results per model and kind of task, so routing experience travels too |
+| `local/` | Caches and logs that only make sense on one machine. The only part not in git |
+
+`project.toml` is always read from the project's main branch, never from the agent's copy.
 
 ```toml
 private = true                     # missing means private; free models need an explicit false
@@ -90,34 +101,48 @@ setup  = "..."                      # optional, cached
 checks = ["python3 -m unittest discover -s tests"]
 tests = ["tests/**"]               # new files allowed; existing ones only if the contract names them
 test_format = "unittest"           # how to read test names and results
-protected = [".github/**", "conyard.toml"]   # never changed by an agent
+protected = [".github/**", ".conyard/**"]   # never changed by an agent; .conyard/ is always protected
 timeout_s = 300
 max_diff_lines = 400
 ```
+
+- **`conyard init`** detects languages, tests and checks without AI. Then one approved cheap model drafts `map.md` and `strategy.md`, and the user approves the result.
+- **Importing:** a folder that comes with a project is untrusted, since its checks are commands and its notes go into prompts. Conyard shows the checks and privacy setting and does nothing until the user enables the project. A changed `project.toml` needs approval again.
+- **Approved models and usage limits live in `~/.conyard/settings.toml`**, on this Mac. A project may narrow them, never widen them.
+- **Task package:** each task gets only the parts that match its `paths` and `kind`, with a size limit, never the whole folder.
+- **Learning:** an agent may only suggest a finding, in its final answer. Conyard scans it for secrets, checks that the named files exist, and adds it as a suggestion. It counts only once the user accepts it.
+- **Stale:** each finding stores the hashes of the files it rests on. When they change, it is marked stale and left out of task packages until checked.
+
+This replaces the workbench notes. The context center indexes every project's folder.
 
 ## 6. Router
 
 Plain rules in one table, evaluated top to bottom. No model chooses the model.
 
+**Use as little paid usage as possible: local first, then OpenCode, then Claude.** The best fit still wins when a cheap start would only waste a run.
+
 First, who is allowed. These always win:
 
-1. Private project: remove free hosted models. The Dell is the user's own machine, so it may see private code.
-2. Remove workers that failed their last live test, are cooling down or are full.
-3. Remove workers past their usage limit: 85% of any window. Opus takes only hard tasks and escalations once Claude is past 60%, and stops at 95%.
+1. Remove every model not on the approved list: Opus, Haiku, Hy4 Flash (`opencode-go/hy4-flash`) and the Dell's Qwen4. An unapproved model cannot run, not even as a fallback or a live test. Only the user edits the list.
+2. Private project: remove free hosted models. The Dell is the user's own machine, so it may see private code.
+3. Remove workers that failed their last live test, are cooling down or are full.
+4. Remove workers past their usage limit. Hosted workers start nothing new at 50% of any usage window; a run already going may finish, but is stopped at 60%.
 
 Then, who is best among those left:
 
-4. The user named a worker: use it. If rules 1 to 3 removed it, go to `needs_you` with the reason; never swap silently.
-5. `hard`: Opus. Starting cheap on hard work wastes time and money. If Opus is past its limit, wait for the window to reset.
-6. `can_wait`, not hard, and the Dell is free: Dell Qwen4. Otherwise: Hy4 Flash; Haiku when Go is limited.
-7. Checks failed: one repair turn in the same session with the failing output. Still failing: one fresh start on Opus with a short note on what failed, if its limit allows; otherwise wait. A task with a named worker never escalates by itself. Then `needs_you`.
+5. The user named a worker: use it. If rules 1 to 4 removed it, go to `needs_you` with the reason; never swap silently.
+6. `hard`: Opus. Starting cheap on hard work wastes time and money.
+7. Everything else: Dell Qwen4. If the Dell is busy or off, a `can_wait` task waits for it. Other tasks go to Hy4 Flash, then Haiku.
+8. Checks failed: one repair turn in the same session with the failing output. Still failing: a fresh start one step up (Dell, Hy4 Flash, Opus) with a short note on what failed. A task with a named worker never escalates by itself. After Opus fails, `needs_you`.
+
+When the limits leave no worker, `can_wait` tasks wait for the window to reset. Others go to `needs_you`, asking whether to wait or go past the limit once.
 
 - Two tasks in one project run together only if their `paths` do not overlap.
 - Escalate only on hard signals: failed check, empty diff, timeout, loop. Never on model opinion or step count.
-- A listed model may still refuse: DeepSeek V4 Pro is in the list but blocked by the account's region setting. So each worker must pass a tiny live test before it gets work.
-- Claude reports its 5-hour and weekly use in every run (`rate_limit_event`), so rule 3 uses real numbers. OpenCode Go reported a cost of 0 in our runs, so count tokens ourselves and cool the worker down on a limit error.
+- A model the CLI lists may still refuse: DeepSeek V4 Pro was listed but blocked by the account's region setting. So each approved worker must pass a tiny live test before it gets work.
+- Claude reports its 5-hour and weekly use in every run (`rate_limit_event`), so rule 4 uses real numbers. OpenCode Go reported a cost of 0 in our runs, so its percentage is an estimate: tokens we count against an allowance set in `settings.toml`, corrected when a limit error arrives.
 - The Dell counts as busy when the portal's `/live/` shows an Android build. Conyard never starts Magnitude by itself. The Dell only serves the model; the agent, the files and the checks stay on the Mac, so no Linux sandbox is needed.
-- Rule 6 is a starting guess. The benchmark in M3 sets it, and results per kind of task keep it honest.
+- Rule 7 is a starting guess. The benchmark in M3 tests it, and `tuning.toml` keeps it honest per kind of task.
 
 ## 7. Running an agent
 
@@ -126,7 +151,7 @@ Then, who is best among those left:
 3. Launch lean, in its own process group:
    - `claude -p --output-format stream-json --verbose --model M --tools "Read,Edit,Write,Grep,Glob,Bash" --strict-mcp-config --setting-sources project --settings '{"disableAllHooks":true}' --max-budget-usd N`. Hooks must be off: in our test a project's own hook ran a command on launch.
    - `opencode run --standalone --format json -m M` with a permission file that denies everything not listed
-   - Conyard puts the project's rules (`AGENTS.md`, `CLAUDE.md`) into the prompt itself; with these options Claude ignored `CLAUDE.md` in our test
+   - Conyard puts the project's rules (`AGENTS.md`, `CLAUDE.md`) and the task package into the prompt itself; with these options Claude ignored `CLAUDE.md` in our test
    - Never with permission checks switched off. Leaving out user settings also stops the user's own "delegate to agents" rule from starting agents inside agents.
 4. **Lock the agent process too** with its own profile: it sees only its files, its own CLI's login and the network. Tested: Haiku and Hy4 Flash both finish an edit inside it, while other projects and SSH keys stay unreadable. Pass a clean environment. **Open point for M1:** the tested profile (`docs/evidence/agent-lock.sb`) still allows writing to all of `~/.claude`, which holds the user's settings. Narrow it to what a run needs. A hijacked agent could still leak its own files or its own CLI login over the network; that is the accepted risk, and why outside issue text is not run automatically.
 5. The only shell command allowed is `conyard-check`. It asks the service over a local socket to run the project's checks in the stricter, offline lock, because macOS does not allow one lock inside another. One fixed name avoids the denied-command loops we saw. Tested with Haiku and Hy4 Flash: the command ran; other commands, files outside the folder and `conyard-check; touch ...` were all denied.
@@ -162,7 +187,7 @@ On start: mark unfinished attempts `interrupted`, kill any surviving process gro
 
 ## 11. Dashboard
 
-The first screen answers three questions: what is running, what needs me, what did it cost. Then the queue, a live step view for each run (as `dell` shows now), the diff with check results, and usage per worker. Listens on 127.0.0.1 with a login token and an origin check. The portal gets a card later. Command & Conquer flavour in words only: missions, units, credits.
+The first screen answers three questions: what is running, what needs me, what did it cost. Then the board: tasks in columns by state, ordered by priority, where the user approves, reorders or drops proposed work. Then a live step view for each run (as `dell` shows now), the diff with check results, and usage per worker. Listens on 127.0.0.1 with a login token and an origin check. The portal gets a card later. Command & Conquer flavour in words only: missions, units, credits.
 
 ## 12. Using it while building it
 
@@ -177,12 +202,14 @@ Each ends with something usable and a check that proves it.
 | | Builds | Done when |
 |---|---|---|
 | M0 | Private repo, CI (fmt, clippy, tests), self-test for sandbox and CLIs | CI is green; self-test passes on this Mac |
-| M1 | `conyard run`: one task, Hy4 Flash, isolated copy, locked checks, diff | Fixes the planted bug in a Python app; a cheating fake agent is rejected |
-| M2 | Database, queue, attempts, recovery, Claude and Dell workers | Killing Conyard mid-run loses nothing and leaves no processes |
+| M1 | `project.toml`, `conyard init` without AI, `conyard run`: one task, Hy4 Flash, isolated copy, locked checks, diff | Fixes the planted bug in a Python app; a cheating fake agent is rejected |
+| M2 | Database, queue, attempts, recovery, Claude and Dell workers, project map and task packages | Killing Conyard mid-run loses nothing and leaves no processes |
 | M3 | Router, usage tracking, 20-task benchmark from the command line | Numbers for section 1: **go or stop** |
-| M4 | MCP for Claude, pull requests, GitHub issues, review limit | Claude hands over a task, and it becomes a pull request with evidence |
-| M5 | Dashboard, live view | The three questions are answered at a glance |
+| M4 | MCP for Claude, pull requests, GitHub issues, review limit, saved knowledge, proposed tasks | Claude hands over a task, and it becomes a pull request with evidence |
+| M5 | Dashboard, task board, live view | The three questions are answered at a glance |
 | M6 | Stable and dev, promote, rollback | Conyard fixes one of its own issues, and a rollback works |
+
+**After M6:** Conyard works from the board like a team member, taking tasks in priority order and starting small safe ones alone. Each step up in autonomy is a setting the user turns on, once results show it is safe.
 
 A fake agent (a script that replays recorded output, loops, cheats, hangs or crashes) is built in M1, so nearly all tests run without a model or any cost.
 
@@ -192,11 +219,11 @@ A fake agent (a script that replays recorded output, loops, cheats, hangs or cra
 |---|---|---|
 | Building it takes longer than it saves | M3 not reached, or numbers miss | Stop rule in section 1 |
 | Vague tasks | Many `needs_you` or rejected | Better contracts, not better models |
-| Check failures caused by setup | Baselines fail | Fix `conyard.toml` first |
+| Check failures caused by setup | Baselines fail | Fix `.conyard/project.toml` first |
 | CLI output changes | Unknown events rise | Pin versions, replay tests, tolerate unknown fields |
 | Subscription rules or limits change | Limit errors | Workers are replaceable; use only official CLIs with the user's own login |
 | Review pile-up | 5 waiting | Hold new work |
 
 ## 15. Not in version 1
 
-Automatic merging, several users, remote access, containers, plugins, model-chosen routing, own coding agent, memory (the context center covers it), Android builds and Jetson tests as checks.
+Automatic merging, several users, remote access, containers, plugins, model-chosen routing, own coding agent, starting self-found work without approval, Android builds and Jetson tests as checks.
