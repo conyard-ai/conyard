@@ -12,12 +12,13 @@ use crate::{
 };
 use std::{
     cell::RefCell,
+    collections::HashSet,
     fs,
     path::Path,
     process::{Child, Command, Stdio},
     sync::atomic::{AtomicBool, AtomicU32, Ordering},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 /// How often the user pressed Ctrl-C.
@@ -173,7 +174,70 @@ fn ready(place: &Place) -> Result<Queue, String> {
     place.locks_hold()?;
     let mut queue = Queue::open(&place.conyard_home)?;
     recover(place, &mut queue)?;
+    retire_runs(place, &queue)?;
     Ok(queue)
+}
+
+/// Raw agent output is kept for 30 days, then removed for finished tasks (PLAN section 4).
+/// The database is left alone: only `runs/<task id>` folders are removed.
+const KEEP_RUNS: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+fn retire_runs(place: &Place, queue: &Queue) -> Result<(), String> {
+    let ended: HashSet<i64> = queue
+        .tasks()?
+        .into_iter()
+        .filter(|t| matches!(t.state, State::Merged | State::Rejected | State::Cancelled))
+        .map(|t| t.id)
+        .collect();
+    let Ok(entries) = fs::read_dir(place.conyard_home.join("runs")) else {
+        return Ok(());
+    };
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+        let Ok(id) = name.parse::<i64>() else {
+            continue;
+        };
+        if id.to_string() != name || !ended.contains(&id) {
+            continue;
+        }
+        if !entry.file_type().is_ok_and(|f| f.is_dir()) {
+            continue;
+        }
+        let dir = entry.path();
+        let stale = newest_file(&dir).is_some_and(|at| {
+            SystemTime::now()
+                .duration_since(at)
+                .is_ok_and(|age| age > KEEP_RUNS)
+        });
+        if stale {
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+    Ok(())
+}
+
+/// The newest regular file below `dir`, at any attempt depth.
+fn newest_file(dir: &Path) -> Option<SystemTime> {
+    let mut newest = None;
+    for entry in fs::read_dir(dir).ok()?.flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let found = if kind.is_dir() {
+            newest_file(&entry.path())
+        } else if kind.is_file() {
+            entry.metadata().ok().and_then(|m| m.modified().ok())
+        } else {
+            None
+        };
+        if let Some(at) = found {
+            newest = Some(newest.map_or(at, |old: SystemTime| old.max(at)));
+        }
+    }
+    newest
 }
 
 /// Runs the next task. False when none may run now.
@@ -424,4 +488,236 @@ pub fn decide(id: i64, to: State, why: Option<&str>) -> Result<(), String> {
     open()?.decide(id, to, why)?;
     println!("Task {id} is now {}.", to.name());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::Settings;
+    use std::{fs::File, path::PathBuf};
+
+    const OLD: Duration = Duration::from_secs(31 * 24 * 60 * 60);
+    const RECENT: Duration = Duration::from_secs(2 * 24 * 60 * 60);
+
+    struct Fixture {
+        _home: tempfile::TempDir,
+        place: Place,
+        queue: Queue,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let home = tempfile::tempdir().unwrap();
+            let place = Place {
+                home: home.path().to_path_buf(),
+                conyard_home: home.path().join(".conyard"),
+                settings: Settings::load(home.path()).unwrap(),
+            };
+            let queue = Queue::open(&place.conyard_home).unwrap();
+            Self {
+                _home: home,
+                place,
+                queue,
+            }
+        }
+
+        fn folder(&self, task: i64) -> PathBuf {
+            self.place.run_dir(task, 1).parent().unwrap().to_path_buf()
+        }
+
+        fn add(&mut self, key: &str) -> i64 {
+            let text = format!("goal='g'\ndone_when='d'\nkind='code'\npaths=['{key}']");
+            let contract = Contract::parse(&text).unwrap();
+            self.queue
+                .add(&New {
+                    project: Path::new("/p"),
+                    source: "test",
+                    source_key: key,
+                    contract: &contract,
+                    worker: None,
+                    priority: 0,
+                })
+                .unwrap()
+                .0
+        }
+
+        fn claim(&mut self, id: i64) -> Claim {
+            let owner = Owner {
+                pid: 1,
+                started: "x".into(),
+            };
+            self.queue
+                .claim(Some(id), &owner, |_| Ok(("w".into(), "sha".into())))
+                .unwrap()
+                .unwrap()
+        }
+
+        /// Moves a new task into `state` through the queue's own transitions.
+        fn in_state(&mut self, state: State) -> i64 {
+            let id = self.add(state.name());
+            match state {
+                State::Queued | State::Proposed | State::Cancelled | State::NeedsYou => {
+                    if state == State::Cancelled {
+                        self.queue.decide(id, state, None).unwrap();
+                    }
+                    if state == State::NeedsYou {
+                        let c = self.claim(id);
+                        self.queue.step(&c, State::Checking).unwrap();
+                        self.queue
+                            .finish(
+                                &c,
+                                &Ending {
+                                    state,
+                                    reason: Some("question"),
+                                    session: None,
+                                    patch: None,
+                                    tokens_in: 0,
+                                    tokens_out: 0,
+                                },
+                            )
+                            .unwrap();
+                    }
+                }
+                State::Running => {
+                    self.claim(id);
+                }
+                State::Checking => {
+                    let c = self.claim(id);
+                    self.queue.step(&c, State::Checking).unwrap();
+                }
+                _ => {
+                    let c = self.claim(id);
+                    self.queue.step(&c, State::Checking).unwrap();
+                    self.queue
+                        .finish(
+                            &c,
+                            &Ending {
+                                state: State::Review,
+                                reason: None,
+                                session: None,
+                                patch: None,
+                                tokens_in: 0,
+                                tokens_out: 0,
+                            },
+                        )
+                        .unwrap();
+                    if state != State::Review {
+                        self.queue.decide(id, state, None).unwrap();
+                    }
+                }
+            }
+            id
+        }
+
+        /// Writes a file below the task's run folder with the given age.
+        fn file(&self, path: &Path, age: Duration) {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let f = File::create(path).unwrap();
+            f.set_modified(SystemTime::now() - age).unwrap();
+        }
+    }
+
+    #[test]
+    fn old_runs_of_merged_rejected_and_cancelled_tasks_are_removed() {
+        let mut f = Fixture::new();
+        let merged = f.in_state(State::Merged);
+        let rejected = f.in_state(State::Rejected);
+        let cancelled = f.in_state(State::Cancelled);
+        for id in [merged, rejected, cancelled] {
+            f.file(&f.place.run_dir(id, 1).join("events.jsonl"), OLD);
+        }
+        // Several attempts live under one task folder.
+        f.file(&f.place.run_dir(merged, 2).join("result.json"), OLD);
+
+        retire_runs(&f.place, &f.queue).unwrap();
+
+        for id in [merged, rejected, cancelled] {
+            assert!(!f.folder(id).exists(), "task {id} kept its old run folder");
+        }
+        // Database rows are untouched.
+        assert_eq!(f.queue.tasks().unwrap().len(), 3);
+        assert_eq!(f.queue.task(merged).unwrap().state, State::Merged);
+        assert_eq!(f.queue.task(rejected).unwrap().state, State::Rejected);
+        assert_eq!(f.queue.task(cancelled).unwrap().state, State::Cancelled);
+    }
+
+    #[test]
+    fn old_runs_of_other_tasks_stay() {
+        let mut f = Fixture::new();
+        let states = [
+            State::Queued,
+            State::Running,
+            State::Checking,
+            State::Review,
+            State::NeedsYou,
+        ];
+        let ids: Vec<i64> = states.iter().map(|s| f.in_state(*s)).collect();
+        for id in &ids {
+            f.file(&f.place.run_dir(*id, 1).join("events.jsonl"), OLD);
+        }
+
+        retire_runs(&f.place, &f.queue).unwrap();
+
+        for (id, state) in ids.iter().zip(states) {
+            assert!(
+                f.folder(*id).exists(),
+                "the {} task lost its run folder",
+                state.name()
+            );
+            assert_eq!(f.queue.task(*id).unwrap().state, state);
+        }
+    }
+
+    #[test]
+    fn folders_without_a_task_id_stay() {
+        let mut f = Fixture::new();
+        let merged = f.in_state(State::Merged);
+        f.file(&f.place.run_dir(merged, 1).join("events.jsonl"), OLD);
+        let runs = f.place.conyard_home.join("runs");
+        for name in ["notes", "1-old", "01", "999", "+1"] {
+            f.file(&runs.join(name).join("events.jsonl"), OLD);
+        }
+
+        retire_runs(&f.place, &f.queue).unwrap();
+
+        assert!(!f.folder(merged).exists());
+        for name in ["notes", "1-old", "01", "999", "+1"] {
+            assert!(runs.join(name).exists(), "{name} was removed");
+        }
+    }
+
+    #[test]
+    fn a_recent_file_in_any_attempt_keeps_the_run_folder() {
+        let mut f = Fixture::new();
+        let merged = f.in_state(State::Merged);
+        let rejected = f.in_state(State::Rejected);
+        f.file(&f.place.run_dir(merged, 1).join("events.jsonl"), OLD);
+        f.file(
+            &f.place.run_dir(merged, 2).join("events.jsonl"),
+            KEEP_RUNS - Duration::from_secs(60),
+        );
+        // Just over the 30 day limit is removed.
+        f.file(
+            &f.place.run_dir(rejected, 1).join("events.jsonl"),
+            KEEP_RUNS + Duration::from_secs(60),
+        );
+
+        retire_runs(&f.place, &f.queue).unwrap();
+
+        assert!(f.folder(merged).exists(), "a fresh attempt was still kept");
+        assert!(
+            !f.folder(rejected).exists(),
+            "a file older than 30 days was still kept"
+        );
+    }
+
+    #[test]
+    fn missing_runs_folder_is_fine_and_recent_runs_stay() {
+        let mut f = Fixture::new();
+        retire_runs(&f.place, &f.queue).unwrap();
+        let cancelled = f.in_state(State::Cancelled);
+        f.file(&f.place.run_dir(cancelled, 1).join("events.jsonl"), RECENT);
+        retire_runs(&f.place, &f.queue).unwrap();
+        assert!(f.folder(cancelled).exists());
+    }
 }
