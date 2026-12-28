@@ -198,6 +198,7 @@ fn ready(place: &Place) -> Result<Queue, String> {
     let mut queue = Queue::open(&place.conyard_home)?;
     recover(place, &mut queue)?;
     retire_runs(place, &queue)?;
+    retire_work(place, |pid| process::started(pid).is_some())?;
     Ok(queue)
 }
 
@@ -238,6 +239,29 @@ fn retire_runs(place: &Place, queue: &Queue) -> Result<(), String> {
         if stale {
             let _ = fs::remove_dir_all(&dir);
         }
+    }
+    Ok(())
+}
+
+/// Folders named by `run::new_id` (`<seconds>-<pid>`) belong to a `conyard check`
+/// or a lock self-test. When that process is gone, nothing can be using them (PLAN section 10).
+/// `alive` answers whether a process id still runs; `ready` passes `process::started`.
+fn retire_work(place: &Place, alive: impl Fn(u32) -> bool) -> Result<(), String> {
+    let Ok(entries) = fs::read_dir(place.conyard_home.join("work")) else {
+        return Ok(());
+    };
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+        let Some(pid) = run::work_id_pid(name) else {
+            continue;
+        };
+        if !entry.file_type().is_ok_and(|f| f.is_dir()) || alive(pid) {
+            continue;
+        }
+        let _ = fs::remove_dir_all(entry.path());
     }
     Ok(())
 }
@@ -598,7 +622,7 @@ pub fn decide(id: i64, to: State, why: Option<&str>) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::settings::Settings;
-    use std::{fs::File, path::PathBuf};
+    use std::{fs::File, path::PathBuf, time::UNIX_EPOCH};
 
     const OLD: Duration = Duration::from_secs(31 * 24 * 60 * 60);
     const RECENT: Duration = Duration::from_secs(2 * 24 * 60 * 60);
@@ -823,6 +847,59 @@ mod tests {
         f.file(&f.place.run_dir(cancelled, 1).join("events.jsonl"), RECENT);
         retire_runs(&f.place, &f.queue).unwrap();
         assert!(f.folder(cancelled).exists());
+    }
+
+    /// A name in the exact form made by `run::new_id`, for the given process id.
+    fn work_name(pid: u32) -> String {
+        let seconds = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        format!("{seconds}-{pid}")
+    }
+
+    #[test]
+    fn work_folders_of_stopped_checks_are_removed() {
+        let f = Fixture::new();
+        retire_work(&f.place, |_| false).unwrap();
+        let dead = f.place.conyard_home.join("work").join(work_name(u32::MAX));
+        f.file(&dead.join("1").join("files").join("x.txt"), RECENT);
+
+        retire_work(&f.place, |_| false).unwrap();
+
+        assert!(!dead.exists(), "the leftover check folder was kept");
+    }
+
+    #[test]
+    fn work_folders_with_other_names_stay() {
+        let f = Fixture::new();
+        let work = f.place.conyard_home.join("work");
+        let names = ["1", "1/1", "notes", "1-old", "01-2", "1798458377-1-2"];
+        for name in names {
+            f.file(&work.join(name).join("x.txt"), RECENT);
+        }
+
+        retire_work(&f.place, |_| false).unwrap();
+
+        for name in names {
+            assert!(work.join(name).exists(), "{name} was removed");
+        }
+    }
+
+    #[test]
+    fn work_folders_of_running_processes_stay() {
+        let f = Fixture::new();
+        let pid = std::process::id();
+        let live = f.place.conyard_home.join("work").join(work_name(pid));
+        f.file(&live.join("1").join("x.txt"), RECENT);
+
+        assert_eq!(
+            run::work_id_pid(live.file_name().unwrap().to_str().unwrap()),
+            Some(pid),
+        );
+        retire_work(&f.place, |p| p == pid).unwrap();
+
+        assert!(live.exists(), "the live process lost its folder");
     }
 
     #[test]
