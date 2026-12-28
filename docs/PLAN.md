@@ -35,7 +35,7 @@ One Rust binary, one SQLite file, one home folder (`~/.conyard`) for this Mac, a
 
 - **Claude talks to Conyard through MCP** (`task_add`, `task_status`, `task_result`). This makes it the daily tool: the main session plans, Conyard does the work, and only a short result returns to Claude's context.
 - Libraries: tokio, axum, rusqlite, serde, toml, askama, tracing, clap, each added when first needed. Git and GitHub through the `git` and `gh` commands.
-- One repository with three packages, so the compiler keeps the borders: `crates/engine` (queue, locks, verifier, workers) uses none of ours, `crates/web` (board, design system) may use the engine, and `crates/cli` is the `conyard` command. A part gets its own repository only when it has its own releases or its own people.
+- One repository with four packages, so the compiler keeps the borders: `crates/engine` (queue, locks, verifier, workers) uses none of ours, `crates/web` (board, design system) and `crates/tui` (the same board in a terminal) may use the engine, and `crates/cli` is the `conyard` command. A part gets its own repository only when it has its own releases or its own people.
 - The web page is server-rendered with server-sent events and a small script.
 
 ## 3. A task
