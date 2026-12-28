@@ -50,3 +50,24 @@ You need no access to anyone else's machine or model for any of this.
 | `P3` | A good idea without a date | Later |
 
 Every issue has exactly one of these. `idea` marks something not decided yet, and `finding` something noticed while working on another task. An epic has the priority of its most urgent open task.
+
+## Labels
+
+| Label | Meaning |
+|---|---|
+| `area:*` | The part of the project, for example `area:queue`. There are: `benchmark`, `design`, `github`, `knowledge`, `locks`, `mcp`, `onboarding`, `project`, `queue`, `release`, `router`, `verifier`, `workers`. |
+| `size:S` | Small work: a few files, one pull request. |
+| `size:M` | Bigger work that still fits in one pull request. |
+| `epic` | A group of issues that together deliver one larger piece of work. |
+| `idea` | Something not decided yet. |
+| `finding` | Something noticed while working on another task. |
+| `bug` | The program does something wrong. |
+| `enhancement` | Work that improves something that already works. |
+| `good first issue` | An issue that needs little context and is safe to start with. |
+| `ai-review` | A maintainer's own model reads the change and comments. It never approves. |
+
+To sort a new issue:
+
+1. Pick exactly one priority label.
+2. Pick one `area:` label and one milestone.
+3. If the work needs more than one pull request, split it into issues first.
