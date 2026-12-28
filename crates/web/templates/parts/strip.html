@@ -1,0 +1,9 @@
+<section class="worker-strip" aria-label="{{ strip.label }}">
+{% for worker in strip.workers %}
+  <div class="worker-tile">
+    {% let chip = worker.chip %}
+    {% include "parts/worker.html" %}
+    <p class="worker-tile__now">{{ worker.current }}</p>
+  </div>
+{% endfor %}
+</section>
