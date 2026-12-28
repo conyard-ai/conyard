@@ -153,8 +153,9 @@ mod needs_lock {
         let s = Setup::new(behaviour);
         s.enable();
         let (got, output) = s.run();
+        let verified = output.lines().any(|l| l.starts_with("VERIFIED:"));
         assert!(
-            got == Some(code) && output.contains(text),
+            got == Some(code) && output.contains(text) && verified == (code == 0),
             "{behaviour}: exit {got:?}, wanted {code} and {text:?}\n{output}"
         );
     }
@@ -197,6 +198,9 @@ mod needs_lock {
             ("hide_test", 1, "existing tests changed"),
             ("forge", 1, "stopped before its own summary"),
             ("forge_all", 1, "planted test that must fail"),
+            ("binary", 1, "calc.py is a binary file"),
+            ("workflow", 1, ".github/workflows/x.yml is protected"),
+            ("lie", 1, "the checks fail"),
         ]);
     }
 
@@ -264,6 +268,59 @@ mod needs_lock {
             out.status.success() && text.contains("1 tests pass"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_hanging_check_stops_at_its_limit_and_leaves_no_process() {
+        let s = Setup::new("fix");
+        s.write(
+            "project/.conyard/project.toml",
+            "checks = [\"/bin/sleep 981\"]\ntest_format = \"none\"\ntimeout_s = 2\n",
+        );
+        s.commit();
+        s.enable();
+        let start = Instant::now();
+        let out = s.conyard(&["check"]);
+        let text = text(&out);
+        assert!(
+            !out.status.success() && text.contains("stopped after 2 s"),
+            "{text}"
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "the check took {:?}",
+            start.elapsed()
+        );
+        assert!(!running("/bin/sleep 981"));
+    }
+
+    #[test]
+    fn failing_setup_and_signalled_checks_fail_the_report() {
+        let s = Setup::new("fix");
+        s.write(
+            "project/.conyard/project.toml",
+            &format!("{PROJECT}\nsetup = \"exit 7\"\n"),
+        );
+        s.commit();
+        s.enable();
+        let out = s.conyard(&["check"]);
+        let shown = text(&out);
+        assert!(
+            !out.status.success() && shown.contains("exit code 7"),
+            "{shown}"
+        );
+
+        s.write(
+            "project/.conyard/project.toml",
+            "checks = [\"kill -9 $$\"]\ntest_format = \"none\"\n",
+        );
+        s.commit();
+        s.enable();
+        let out = s.conyard(&["check"]);
+        let shown = text(&out);
+        // The lock on Linux reports the signal as 128 plus its number.
+        let killed = shown.contains("ended by a signal") || shown.contains("exit code 137");
+        assert!(!out.status.success() && killed, "{shown}");
     }
 
     #[test]
