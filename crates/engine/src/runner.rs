@@ -442,7 +442,7 @@ mod tests {
 
     #[test]
     fn config_allows_no_shell_except_conyard_check() {
-        let config: Value = serde_json::from_str(&opencode_config("hy4-flash")).unwrap();
+        let config: Value = serde_json::from_str(&opencode_config("provider/model")).unwrap();
         let rules = config["permissions"].as_array().unwrap();
         assert_eq!(
             rules[0],

@@ -185,6 +185,15 @@ fn body(place: &Place, queue: &Queue, id: i64, issue: Option<&str>) -> Result<St
     ))
 }
 
+/// How public texts name a worker.
+pub fn kind(local: bool) -> &'static str {
+    if local {
+        "a local model"
+    } else {
+        "a hosted model"
+    }
+}
+
 /// The evidence a reviewer needs, all from recorded facts.
 fn describe(c: &Contract, result: &Value, log: &str, issue: Option<&str>) -> String {
     let mut text = format!("**Goal:** {}\n\n**Done when:** {}\n", c.goal, c.done_when);
@@ -213,7 +222,8 @@ fn describe(c: &Contract, result: &Value, log: &str, issue: Option<&str>) -> Str
     let number = |name: &str| result[name].as_u64().unwrap_or(0);
     text += &format!(
         "\nMade by {} in {} s, attempt {}, {} tokens in and {} out. Checked by Conyard {}.\n",
-        result["model"].as_str().unwrap_or("an unknown model"),
+        // Which model someone uses is their own business, so public texts name only its kind.
+        kind(result["local"].as_bool().unwrap_or(false)),
         number("seconds"),
         number("attempt"),
         number("tokens_in"),
@@ -283,7 +293,8 @@ mod tests {
     fn the_description_holds_the_evidence() {
         let text = "goal='g'\ndone_when='d'\npaths=['a']\nkind='code'";
         let contract = Contract::parse(text).unwrap();
-        let result = serde_json::json!({"flags": ["it deletes a"], "model": "m", "attempt": 1});
+        let result =
+            serde_json::json!({"flags": ["it deletes a"], "model": "secret-model", "attempt": 1});
         let log = "$ cargo test\nnoise\ntest result: ok. 3 passed; 0 failed\n[exit code 0]";
         let body = describe(&contract, &result, log, Some("7"));
         for part in [
@@ -291,11 +302,11 @@ mod tests {
             "3 passed",
             "$ cargo test",
             "Closes #7",
-            "Made by m",
+            "Made by a hosted model",
         ] {
             assert!(body.contains(part), "{part} is missing in\n{body}");
         }
-        assert!(!body.contains("noise"));
+        assert!(!body.contains("noise") && !body.contains("secret-model"));
         assert!(!describe(&contract, &result, log, None).contains("Closes"));
     }
 

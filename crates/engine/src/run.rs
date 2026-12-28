@@ -214,6 +214,7 @@ pub fn execute(
         "base": project.base_sha,
         "worker": worker.name,
         "model": worker.model,
+        "local": worker.local,
         "verified": reason.is_none(),
         "reason": reason,
         "flags": outcome.as_ref().map(|a| a.flags.clone()).unwrap_or_default(),

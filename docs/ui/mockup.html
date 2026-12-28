@@ -203,7 +203,7 @@ td:last-child,th:last-child{text-align:right}
   <main class="view" id="view-board">
     <div class="view-head">
       <div class="filters">
-        <label for="fw">Worker <select id="fw" aria-label="Filter by worker"><option value="all">All workers</option><option>qwen-local</option><option>fast-hosted</option><option>strong-hosted</option><option>spare-local</option></select></label>
+        <label for="fw">Worker <select id="fw" aria-label="Filter by worker"><option value="all">All workers</option><option>local-coder</option><option>fast-hosted</option><option>strong-hosted</option><option>spare-local</option></select></label>
         <label for="fp">Priority <select id="fp" aria-label="Filter by priority"><option value="all">All priorities</option><option>P0</option><option>P1</option><option>P2</option><option>P3</option></select></label>
       </div>
       <span class="hint" id="board-hint">Drag a card or use its Actions button (keyboard accessible). Amber marks what needs you or is active.</span>
@@ -244,7 +244,7 @@ const COLS=[
   {k:'done',n:'Done',sub:'merged',locked:true}
 ];
 const WORKERS={
-  'qwen-local':{tier:'local',state:'working',now:'#311, #315 running'},
+  'local-coder':{tier:'local',state:'working',now:'#311, #315 running'},
   'fast-hosted':{tier:'hosted',state:'working',now:'#313 checking · #309 waiting'},
   'strong-hosted':{tier:'hosted',state:'cooling down',now:'52% window · ready 14:22'},
   'spare-local':{tier:'local',state:'off',now:'off · no slot'}
@@ -264,28 +264,28 @@ const DIFF=[
   ' }'
 ];
 const TASKS=[
-  {id:320,p:2,issue:126,worker:'qwen-local',col:'proposed',goal:'Add low-stock alerts when a SKU falls below 5 units',steps:['suggested from open issue #126','waiting for your approval','no baseline run yet'],checks:CHK.base},
+  {id:320,p:2,issue:126,worker:'local-coder',col:'proposed',goal:'Add low-stock alerts when a SKU falls below 5 units',steps:['suggested from open issue #126','waiting for your approval','no baseline run yet'],checks:CHK.base},
   {id:323,p:3,issue:129,worker:'spare-local',col:'proposed',goal:'Split checkout totals helper into its own module',steps:['suggested by Conyard','waiting for your approval'],checks:CHK.base},
   {id:314,p:0,issue:120,worker:'fast-hosted',col:'queued',goal:'Fix cart tax rounding on three-item orders',steps:['contract checked: bug = add failing test','waiting for a slot','baseline checks on clean copy'],checks:CHK.base},
-  {id:316,p:1,issue:122,worker:'qwen-local',col:'queued',goal:'Write unit tests for coupon expiry window',steps:['contract checked: break = off-by-one boundary','waiting for a slot'],checks:CHK.base},
+  {id:316,p:1,issue:122,worker:'local-coder',col:'queued',goal:'Write unit tests for coupon expiry window',steps:['contract checked: break = off-by-one boundary','waiting for a slot'],checks:CHK.base},
   {id:318,p:2,issue:124,worker:'fast-hosted',col:'queued',goal:'Rebuild search index after bulk price import',steps:['contract checked: paths = src/search/*','waiting for a slot'],checks:CHK.base},
-  {id:311,p:1,issue:113,worker:'qwen-local',col:'progress',goal:'Replace N+1 product queries in catalog view',stepIdx:0,elapsed:134,turn:1,phase:'running',steps:['reading src/catalog/queries.py','checking tests/test_catalog.py','editing src/catalog/queries.py','running cargo test --lib catalog','collecting diff'],checks:CHK.run,diff:DIFF},
+  {id:311,p:1,issue:113,worker:'local-coder',col:'progress',goal:'Replace N+1 product queries in catalog view',stepIdx:0,elapsed:134,turn:1,phase:'running',steps:['reading src/catalog/queries.py','checking tests/test_catalog.py','editing src/catalog/queries.py','running cargo test --lib catalog','collecting diff'],checks:CHK.run,diff:DIFF},
   {id:313,p:0,issue:115,worker:'fast-hosted',col:'progress',goal:'Add idempotency key to order submit endpoint',stepIdx:3,elapsed:242,turn:2,phase:'checking',steps:['reading src/orders/submit.rs','editing src/orders/submit.rs','repair turn after failed check','running cargo test --lib orders','checking diff guard'],checks:CHK.run,diff:DIFF},
-  {id:315,p:3,issue:117,worker:'qwen-local',col:'progress',goal:'Document webhook retry policy in docs',stepIdx:1,elapsed:48,turn:1,phase:'running',steps:['reading docs/webhooks.md','editing docs/webhooks.md','running docs link check','collecting diff'],checks:CHK.run,diff:DIFF},
+  {id:315,p:3,issue:117,worker:'local-coder',col:'progress',goal:'Document webhook retry policy in docs',stepIdx:1,elapsed:48,turn:1,phase:'running',steps:['reading docs/webhooks.md','editing docs/webhooks.md','running docs link check','collecting diff'],checks:CHK.run,diff:DIFF},
   {id:308,p:1,issue:108,worker:'strong-hosted',col:'needs',goal:'Upgrade stripe-rust to 0.18 for tax rates',question:'Approve adding stripe-rust 0.18 (dependency change)?',steps:['baseline checks on clean copy','attempt 1 rejected: dependency change','waiting for your answer'],checks:CHK.need},
   {id:309,p:0,issue:109,worker:'fast-hosted',col:'needs',goal:'Handle refund webhook with no order row',question:'Create a stub order or ignore unknown refunds?',steps:['baseline checks on clean copy','attempt 1 stopped: contract ambiguous','waiting for your answer'],checks:CHK.need},
-  {id:304,p:1,issue:104,worker:'qwen-local',col:'review',goal:'Cache category counts for storefront nav',pr:404,flags:'1 flag: deleted lines',files:4,steps:['baseline checks on clean copy','reading src/catalog/nav.py','editing src/catalog/nav.py','running checks on fresh copy','pull request opened'],checks:CHK.proof,diff:DIFF},
+  {id:304,p:1,issue:104,worker:'local-coder',col:'review',goal:'Cache category counts for storefront nav',pr:404,flags:'1 flag: deleted lines',files:4,steps:['baseline checks on clean copy','reading src/catalog/nav.py','editing src/catalog/nav.py','running checks on fresh copy','pull request opened'],checks:CHK.proof,diff:DIFF},
   {id:306,p:0,issue:106,worker:'fast-hosted',col:'review',goal:'Validate promo codes before checkout total',pr:406,flags:'no flags',files:3,steps:['baseline checks on clean copy','editing src/checkout/promo.rs','adding failing test for base','running checks on fresh copy','pull request opened'],checks:CHK.proof,diff:DIFF},
-  {id:298,p:1,issue:98,worker:'qwen-local',col:'done',goal:'Fix empty cart redirect after logout',pr:398,files:2,steps:['baseline checks on clean copy','patch applied in isolated copy','checks passed','pull request opened','merged by you'],checks:CHK.proof,diff:DIFF},
+  {id:298,p:1,issue:98,worker:'local-coder',col:'done',goal:'Fix empty cart redirect after logout',pr:398,files:2,steps:['baseline checks on clean copy','patch applied in isolated copy','checks passed','pull request opened','merged by you'],checks:CHK.proof,diff:DIFF},
   {id:301,p:2,issue:101,worker:'fast-hosted',col:'done',goal:'Add currency formatter for JPY totals',pr:401,files:3,steps:['baseline checks on clean copy','patch applied in isolated copy','checks passed','pull request opened','merged by you'],checks:CHK.proof,diff:DIFF}
 ];
 const INSIGHTS={
-  'qwen-local':{tried:11,proven:9,median:'3m 40s',tokens:'41.2k',reason:'protected file touched'},
+  'local-coder':{tried:11,proven:9,median:'3m 40s',tokens:'41.2k',reason:'protected file touched'},
   'fast-hosted':{tried:14,proven:11,median:'1m 12s',tokens:'28.6k',reason:'check failed: unit test'},
   'strong-hosted':{tried:4,proven:3,median:'6m 05s',tokens:'63.0k',reason:'empty diff'},
   'spare-local':{tried:2,proven:1,median:'8m 50s',tokens:'52.4k',reason:'timeout'}
 };
-const OUTCOMES=[{n:'Merged',v:{'qwen-local':9,'fast-hosted':11,'strong-hosted':3,'spare-local':1}},{n:'Rejected',v:{'qwen-local':1,'fast-hosted':2,'strong-hosted':1,'spare-local':0}},{n:'Needs you',v:{'qwen-local':1,'fast-hosted':1,'strong-hosted':0,'spare-local':0}},{n:'Cancelled',v:{'qwen-local':0,'fast-hosted':0,'strong-hosted':0,'spare-local':1}}];
+const OUTCOMES=[{n:'Merged',v:{'local-coder':9,'fast-hosted':11,'strong-hosted':3,'spare-local':1}},{n:'Rejected',v:{'local-coder':1,'fast-hosted':2,'strong-hosted':1,'spare-local':0}},{n:'Needs you',v:{'local-coder':1,'fast-hosted':1,'strong-hosted':0,'spare-local':0}},{n:'Cancelled',v:{'local-coder':0,'fast-hosted':0,'strong-hosted':0,'spare-local':1}}];
 const $=(s,r=document)=>r.querySelector(s);
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const clock=()=>new Date().toTimeString().slice(0,5);
@@ -472,8 +472,8 @@ const COMPONENTS=[
   ['Header','<div class="brand"><span>Conyard</span><span class="project-tag">demo-shop</span></div>'],
   ['Navigation','<nav aria-label="Example"><button type="button">Board</button><button type="button" aria-current="page">Insights</button><button type="button">Components</button></nav>'],
   ['Theme switch','<button type="button" class="theme-btn">Dark / Light</button>'],
-  ['Worker strip','<div class="worker-tile"><div class="row"><span class="name">qwen-local</span><span class="tier">local</span></div><div class="now">running #311</div></div>'],
-  ['Worker chip','<div class="chip" style="width:170px"><span class="wname">qwen-local</span><span class="state s-working"><i class="dot"></i>working</span></div>'],
+  ['Worker strip','<div class="worker-tile"><div class="row"><span class="name">local-coder</span><span class="tier">local</span></div><div class="now">running #311</div></div>'],
+  ['Worker chip','<div class="chip" style="width:170px"><span class="wname">local-coder</span><span class="state s-working"><i class="dot"></i>working</span></div>'],
   ['Filter bar','<div class="filters"><label>Worker <select aria-label="Example worker"><option>All workers</option></select></label><label>Priority <select aria-label="Example priority"><option>P0</option></select></label></div>'],
   ['Board column','<div class="col" style="min-height:84px;flex:none"><div class="col-head"><h2>Queued</h2><span class="count">1</span></div></div>'],
   ['Task card','<div class="card" style="width:190px"><div class="card-top"><span class="id">#314</span><span class="pri p0">P0</span></div><p class="goal">Fix cart tax rounding on three-item orders</p></div>'],
