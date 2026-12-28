@@ -101,6 +101,7 @@ Every project carries its own `.conyard/` folder in its git, so the project can 
 ```toml
 private = true                     # missing means private; free models need an explicit false
 setup  = "..."                      # optional, cached
+fix    = ["cargo fmt"]              # tidy commands, approved with the checks
 checks = ["python3 -m unittest discover -s tests"]
 tests = ["tests/**"]               # new files allowed; existing ones only if the contract names them
 test_format = "unittest"           # how to read test names and results
@@ -170,7 +171,7 @@ When the limits leave no worker, `can_wait` tasks wait for the window to reset. 
 
 ## 8. Checking the result
 
-In this order, stopping at the first failure:
+Before collecting, Conyard runs the project's `fix` commands in the offline lock, so their edits become part of the patch and pass the same rules. In this order, stopping at the first failure:
 
 1. Collect the changes with Conyard's own git data. Reject changes outside `paths`, any `protected` file, existing tests the contract does not name, binaries, links leaving the project, or a diff over the size limit.
 2. Apply the patch to a fresh copy of the base commit.

@@ -32,6 +32,9 @@ pub struct Config {
     pub private: bool,
     pub setup: Option<String>,
     pub checks: Vec<String>,
+    /// Commands that tidy the files before the patch is collected.
+    #[serde(default)]
+    pub fix: Vec<String>,
     #[serde(default)]
     pub tests: Vec<String>,
     pub test_format: TestFormat,
@@ -104,6 +107,8 @@ impl Project {
         if let Some(setup) = &c.setup {
             lines.push(format!("Setup     {setup}"));
         }
+        // The user approves tidy commands too, so they are shown with the checks.
+        lines.extend(c.fix.iter().map(|x| format!("Tidy      {x}")));
         lines.extend(c.checks.iter().map(|x| format!("Check     {x}")));
         lines.push(format!("Protected {}", c.protected.join(", ")));
         // Control characters could hide part of a command from the reader.
@@ -212,10 +217,12 @@ fn detect(root: &Path) -> Result<String, String> {
 
     let mut languages = Vec::new();
     let mut checks: Vec<String> = Vec::new();
+    let mut fix: Vec<String> = Vec::new();
     let mut tests: Vec<String> = Vec::new();
     let mut formats = Vec::new();
     if has("Cargo.toml") {
         languages.push("Rust");
+        fix.push("cargo fmt".into());
         checks.push("cargo test --offline".into());
         tests.push("tests/**".into());
         formats.push("cargo");
@@ -270,9 +277,15 @@ fn detect(root: &Path) -> Result<String, String> {
     } else {
         languages.join(", ")
     };
+    let tidy = if fix.is_empty() {
+        String::new()
+    } else {
+        format!("fix = {}\n", list(&fix))
+    };
     Ok(format!(
         "# How Conyard checks this project. Detected: {found}.{note}\n\
          private = true\n\
+         {tidy}\
          checks = {}\n\
          tests = {}\n\
          test_format = \"{format}\"\n\
@@ -307,6 +320,44 @@ mod tests {
                 .unwrap()
                 .is_match(".Conyard/x")
         );
+    }
+
+    #[test]
+    fn summary_shows_tidy_before_checks() {
+        let base = "checks=['x']\nfix=['a', 'b']\ntest_format='none'\n";
+        let config: Config = toml::from_str(base).unwrap();
+        let project = Project {
+            root: "/project".into(),
+            main_ref: "refs/heads/main".into(),
+            base_sha: "abc".into(),
+            config,
+            config_id: "def".into(),
+        };
+        let shown = project.summary();
+        let a = shown.find("Tidy      a").unwrap();
+        let b = shown.find("Tidy      b").unwrap();
+        let check = shown.find("Check     x").unwrap();
+        assert!(a < b && b < check, "{shown}");
+    }
+
+    #[test]
+    fn detect_adds_cargo_fmt_only_for_rust() {
+        let dir = tempfile::tempdir().unwrap();
+        git(dir.path(), &["init", "-q"]).unwrap();
+        fs::create_dir(dir.path().join("src")).unwrap();
+        fs::write(dir.path().join("Cargo.toml"), "[package]\nname='x'\n").unwrap();
+        fs::write(dir.path().join("src/lib.rs"), "#[test] fn it_works() {}\n").unwrap();
+        let rust = detect(dir.path()).unwrap();
+        assert!(rust.contains("fix = [\"cargo fmt\"]"), "{rust}");
+        assert!(toml::from_str::<Config>(&rust).is_ok());
+
+        fs::remove_file(dir.path().join("Cargo.toml")).unwrap();
+        fs::remove_dir_all(dir.path().join("src")).unwrap();
+        fs::write(dir.path().join("calc.py"), "x = 1\n").unwrap();
+        fs::write(dir.path().join("test_calc.py"), "import unittest\n").unwrap();
+        let python = detect(dir.path()).unwrap();
+        assert!(!python.contains("fix ="), "{python}");
+        assert!(toml::from_str::<Config>(&python).is_ok());
     }
 
     #[test]

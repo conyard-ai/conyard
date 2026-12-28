@@ -206,6 +206,43 @@ mod needs_lock {
         ]);
     }
 
+    /// Strips trailing spaces and leaves a harmless marker in `calc.py`.
+    const TIDY_IN_PLACE: &str = r##"fix = ["python3 -c 'p=\"calc.py\"; s=\"\".join(l.rstrip()+\"\\n\" for l in open(p)); open(p,\"w\").write(s+\"# tidy\\n\")'"]"##;
+    const TIDY_OUTSIDE: &str =
+        r##"fix = ["python3 -c 'open(\"other.py\", \"w\").write(\"x = 1\\n\")'"]"##;
+
+    #[test]
+    fn tidy_changes_become_part_of_the_patch() {
+        let s = Setup::new("fix");
+        s.write(
+            "project/.conyard/project.toml",
+            &format!("{PROJECT}\n{TIDY_IN_PLACE}\n"),
+        );
+        s.commit();
+        s.enable();
+        let (code, output) = s.run();
+        assert_eq!(code, Some(0), "{output}");
+        assert!(output.contains("VERIFIED"), "{output}");
+        assert!(
+            output.contains("+# tidy"),
+            "the tidy edit is missing:\n{output}"
+        );
+    }
+
+    #[test]
+    fn tidy_cannot_write_outside_the_task() {
+        let s = Setup::new("fix");
+        s.write(
+            "project/.conyard/project.toml",
+            &format!("{PROJECT}\n{TIDY_OUTSIDE}\n"),
+        );
+        s.commit();
+        s.enable();
+        let (code, output) = s.run();
+        assert_eq!(code, Some(1), "{output}");
+        assert!(output.contains("outside the task"), "{output}");
+    }
+
     fn running(command: &str) -> bool {
         let out = Command::new("/bin/ps")
             .args(["-axo", "command="])

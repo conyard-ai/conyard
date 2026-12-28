@@ -1,6 +1,7 @@
 # How Conyard checks itself. Tests that start a lock cannot run inside one, so they are
 # skipped here and run in CI. The files they guard are protected below.
 private = false
+fix = ["cargo fmt"]
 checks = [
     "cargo fmt --check",
     "cargo clippy --offline --locked --all-targets -- -D warnings",
