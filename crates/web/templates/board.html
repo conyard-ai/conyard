@@ -1,0 +1,15 @@
+{% extends "layout.html" %}
+{% block content %}
+<div class="view-head">
+  <h1>Board</h1>
+  <span class="hint">Amber marks active work and what needs you.</span>
+  <span class="head-counts">
+    <span class="tag">{{ board.active }} running</span>
+    <span class="tag{% if board.needs_you > 0 %} flag{% endif %}">{{ board.needs_you }} need you</span>
+    <span class="tag">{{ board.review }} ready for review</span>
+  </span>
+</div>
+<div id="live">
+  {% include "parts/live.html" %}
+</div>
+{% endblock %}

@@ -1,1 +1,168 @@
-//! A task card (#127).
+//! Pure view model for one task card (docs/UI.md).
+
+use crate::view::parts;
+use conyard_engine::{overview, queue};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardView {
+    pub id: i64,
+    pub priority: i64,
+    pub goal: String,
+    pub project: String,
+    pub issue: Option<u64>,
+    pub state: &'static str,
+    pub label: &'static str,
+    pub tone: &'static str,
+    pub worker: Option<String>,
+    pub local: Option<bool>,
+    pub chip_word: &'static str,
+    pub working: bool,
+    pub step: Option<String>,
+    pub seconds: Option<u64>,
+    pub elapsed: Option<String>,
+    pub attempt: Option<i64>,
+    pub reason: Option<String>,
+    pub show_progress: bool,
+    pub show_question: bool,
+    pub show_review: bool,
+    pub show_done: bool,
+    pub checks_label: Option<String>,
+    pub flag_text: String,
+    pub has_flags: bool,
+    pub pull_request: Option<String>,
+    pub changed_at: i64,
+    pub pull_request_url: Option<String>,
+}
+
+/// Elapsed running time as "2m 14s".
+pub fn format_time(seconds: u64) -> String {
+    format!("{}m {:02}s", seconds / 60, seconds % 60)
+}
+
+pub fn from_card(card: &overview::Card) -> CardView {
+    use queue::State::*;
+    let (chip_word, working) = match card.state {
+        Running | Checking => ("working", true),
+        Proposed => ("suggested", false),
+        Queued => ("planned", false),
+        NeedsYou => ("asked", false),
+        _ => ("did this", false),
+    };
+    let pull_request = pr_number(&card.pull_request);
+    let flag_text = if card.flags.is_empty() {
+        "no flags".to_string()
+    } else if card.flags.len() == 1 {
+        card.flags[0].clone()
+    } else {
+        format!("{} flags", card.flags.len())
+    };
+    CardView {
+        id: card.id,
+        priority: card.priority,
+        goal: card.goal.clone(),
+        project: card.project.clone(),
+        issue: card.issue,
+        state: card.state.name(),
+        label: parts::state_label(card.state),
+        tone: parts::state_tone(card.state),
+        worker: card.worker.clone(),
+        local: card.local,
+        chip_word,
+        working,
+        step: card.step.clone(),
+        seconds: card.seconds,
+        elapsed: card.seconds.map(format_time),
+        attempt: card.attempt,
+        reason: card.reason.clone(),
+        show_progress: working,
+        show_question: card.state == NeedsYou,
+        show_review: card.state == Review,
+        show_done: card.state == Merged,
+        checks_label: card.checks.map(|n| format!("{n} tests passed")),
+        flag_text,
+        has_flags: !card.flags.is_empty(),
+        pull_request,
+        changed_at: card.changed_at,
+        pull_request_url: github(&card.pull_request),
+    }
+}
+
+/// The only outside address a page may link to. Nothing is loaded from it.
+fn github(url: &Option<String>) -> Option<String> {
+    let url = url.as_deref()?;
+    url.starts_with("https://github.com/").then(|| url.into())
+}
+
+/// The number at the end of a pull request's address.
+fn pr_number(url: &Option<String>) -> Option<String> {
+    url.as_deref()?
+        .split('/')
+        .rev()
+        .find(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+        .map(String::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn card(state: queue::State) -> overview::Card {
+        overview::Card {
+            id: 42,
+            goal: "Fix cart tax rounding".into(),
+            priority: 0,
+            project: "demo-shop".into(),
+            issue: Some(126),
+            state,
+            reason: None,
+            worker: Some("local-w".into()),
+            local: Some(true),
+            seconds: None,
+            attempt: None,
+            step: None,
+            checks: None,
+            flags: Vec::new(),
+            pull_request: None,
+            changed_at: 100,
+        }
+    }
+
+    #[test]
+    fn times_are_short_and_padded() {
+        assert_eq!(format_time(0), "0m 00s");
+        assert_eq!(format_time(134), "2m 14s");
+        assert_eq!(format_time(3605), "60m 05s");
+    }
+
+    #[test]
+    fn a_running_card_keeps_step_time_and_turn() {
+        let mut c = card(queue::State::Running);
+        c.seconds = Some(134);
+        c.attempt = Some(2);
+        c.step = Some("edit src/work.rs".into());
+        let view = from_card(&c);
+        assert!(view.show_progress && view.working);
+        assert_eq!(view.elapsed.as_deref(), Some("2m 14s"));
+        assert_eq!(
+            (view.attempt, view.step.as_deref()),
+            (Some(2), Some("edit src/work.rs"))
+        );
+        assert_eq!(view.chip_word, "working");
+        assert_eq!(view.state, "running");
+    }
+
+    #[test]
+    fn a_review_card_shows_the_pull_request_number_and_flags() {
+        let mut c = card(queue::State::Review);
+        c.checks = Some(24);
+        c.flags = vec!["deleted lines".into()];
+        c.pull_request = Some("https://github.com/o/r/pull/404".into());
+        let view = from_card(&c);
+        assert!(view.show_review && !view.show_progress);
+        assert_eq!(view.pull_request.as_deref(), Some("404"));
+        assert_eq!(view.checks_label.as_deref(), Some("24 tests passed"));
+        assert_eq!(view.flag_text, "deleted lines");
+        assert!(view.has_flags);
+        assert_eq!(from_card(&card(queue::State::Review)).flag_text, "no flags");
+    }
+}

@@ -1,1 +1,277 @@
-//! The columns of the board (#123, #127).
+//! The columns of the board (#123, #127). Pure functions from Overview to view models.
+
+use crate::view::{
+    card::{self, CardView},
+    worker::{self, Strip},
+};
+use askama::Template;
+use conyard_engine::{overview, queue};
+
+/// Done stays short, so old merged work does not push the board down.
+pub const DONE_LIMIT: usize = 20;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Column {
+    pub key: &'static str,
+    pub title: &'static str,
+    pub subtitle: &'static str,
+    pub locked: bool,
+    pub empty: &'static str,
+    pub cards: Vec<CardView>,
+    /// Rejected and cancelled tasks count here only; they get no cards.
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Board {
+    pub columns: Vec<Column>,
+    pub active: usize,
+    pub needs_you: usize,
+    pub review: usize,
+}
+
+/// Six columns in the order of docs/UI.md.
+pub fn board(data: &overview::Overview) -> Board {
+    let mut proposed = Vec::new();
+    let mut queued = Vec::new();
+    let mut active = Vec::new();
+    let mut needs_you = Vec::new();
+    let mut review = Vec::new();
+    let mut merged = Vec::new();
+    for c in &data.cards {
+        let view = card::from_card(c);
+        match c.state {
+            queue::State::Proposed => proposed.push(view),
+            queue::State::Queued => queued.push(view),
+            queue::State::Running | queue::State::Checking => active.push(view),
+            queue::State::NeedsYou => needs_you.push(view),
+            queue::State::Review => review.push(view),
+            queue::State::Merged => merged.push(view),
+            queue::State::Rejected | queue::State::Cancelled => {}
+        }
+    }
+    let by_order = |list: &mut Vec<CardView>| list.sort_by_key(|c| (c.priority, c.id));
+    for list in [
+        &mut proposed,
+        &mut queued,
+        &mut active,
+        &mut needs_you,
+        &mut review,
+    ] {
+        by_order(list);
+    }
+    // Done is newest first, and folded-away states are a count only.
+    merged.sort_by(|a, b| {
+        b.changed_at
+            .cmp(&a.changed_at)
+            .then_with(|| b.id.cmp(&a.id))
+    });
+    merged.truncate(DONE_LIMIT);
+    let rejected = data
+        .cards
+        .iter()
+        .filter(|c| c.state == queue::State::Rejected)
+        .count();
+    let cancelled = data
+        .cards
+        .iter()
+        .filter(|c| c.state == queue::State::Cancelled)
+        .count();
+    let note = (rejected + cancelled > 0)
+        .then(|| format!("{rejected} rejected · {cancelled} cancelled folded away"));
+    let columns = vec![
+        Column {
+            key: "proposed",
+            title: "Proposed",
+            subtitle: "suggested",
+            locked: false,
+            empty: "No proposed work",
+            cards: proposed,
+            note: None,
+        },
+        Column {
+            key: "queued",
+            title: "Queued",
+            subtitle: "priority",
+            locked: false,
+            empty: "No tasks in this column",
+            cards: queued,
+            note: None,
+        },
+        Column {
+            key: "progress",
+            title: "In progress",
+            subtitle: "live",
+            locked: true,
+            empty: "Nothing running",
+            cards: active.clone(),
+            note: None,
+        },
+        Column {
+            key: "needs",
+            title: "Needs you",
+            subtitle: "question",
+            locked: false,
+            empty: "Nothing needs you — all clear",
+            cards: needs_you.clone(),
+            note: None,
+        },
+        Column {
+            key: "review",
+            title: "Ready for review",
+            subtitle: "proof",
+            locked: true,
+            empty: "No pull requests to review",
+            cards: review.clone(),
+            note: None,
+        },
+        Column {
+            key: "done",
+            title: "Done",
+            subtitle: "merged",
+            locked: true,
+            empty: "No merged tasks yet",
+            cards: merged,
+            note,
+        },
+    ];
+    Board {
+        columns,
+        active: active.len(),
+        needs_you: needs_you.len(),
+        review: review.len(),
+    }
+}
+
+#[derive(Template)]
+#[template(path = "board.html")]
+struct Page<'a> {
+    board: &'a Board,
+    strip: &'a Strip<'a>,
+}
+
+#[derive(Template)]
+#[template(path = "parts/live.html")]
+struct Live<'a> {
+    board: &'a Board,
+    strip: &'a Strip<'a>,
+}
+
+/// What each worker does now, in the order of the settings.
+fn current(data: &overview::Overview) -> Vec<String> {
+    let task = |w: &overview::WorkerInfo| {
+        w.task
+            .map_or("No task".to_string(), |id| format!("Task #{id}"))
+    };
+    data.workers.iter().map(task).collect()
+}
+
+fn strip_of<'a>(data: &'a overview::Overview, current: &'a [String]) -> Strip<'a> {
+    let state = |w: &overview::WorkerInfo| match w.state {
+        "working" => worker::State::Working,
+        _ => worker::State::Idle,
+    };
+    let tiles = data.workers.iter().zip(current);
+    worker::strip(
+        tiles
+            .map(|(w, now)| worker::worker(&w.name, w.local, state(w), now))
+            .collect(),
+    )
+}
+
+/// The whole board page, for a normal browser load.
+pub fn page(data: &overview::Overview) -> Result<String, String> {
+    let (board, now) = (&board(data), current(data));
+    let strip = &strip_of(data, &now);
+    Page { board, strip }
+        .render()
+        .map_err(|e| format!("cannot render the board: {e}"))
+}
+
+/// Only the strip and the columns inside `#live`, for a live update.
+pub fn live(data: &overview::Overview) -> Result<String, String> {
+    let (board, now) = (&board(data), current(data));
+    let strip = &strip_of(data, &now);
+    Live { board, strip }
+        .render()
+        .map_err(|e| format!("cannot render the live board: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn card(id: i64, state: queue::State, priority: i64, changed_at: i64) -> overview::Card {
+        overview::Card {
+            id,
+            goal: format!("Goal {id}"),
+            priority,
+            project: "demo-shop".into(),
+            issue: None,
+            state,
+            reason: None,
+            worker: Some("w".into()),
+            local: Some(true),
+            seconds: None,
+            attempt: None,
+            step: None,
+            checks: None,
+            flags: Vec::new(),
+            pull_request: None,
+            changed_at,
+        }
+    }
+
+    #[test]
+    fn six_columns_follow_docs_order() {
+        let view = board(&overview::Overview {
+            cards: Vec::new(),
+            workers: Vec::new(),
+        });
+        let keys: Vec<_> = view.columns.iter().map(|c| c.key).collect();
+        assert_eq!(
+            keys,
+            ["proposed", "queued", "progress", "needs", "review", "done"]
+        );
+        assert!(view.columns[3].empty.contains("Nothing needs you"));
+    }
+
+    #[test]
+    fn priority_orders_columns_and_done_shows_newest_twenty() {
+        let mut cards = vec![
+            card(1, queue::State::Queued, 2, 10),
+            card(2, queue::State::Queued, 0, 10),
+            card(3, queue::State::Queued, 2, 10),
+            card(4, queue::State::Rejected, 0, 100),
+            card(5, queue::State::Cancelled, 0, 100),
+        ];
+        for id in 10..35 {
+            cards.push(card(id, queue::State::Merged, 1, id * 10));
+        }
+        let view = board(&overview::Overview {
+            cards,
+            workers: Vec::new(),
+        });
+        let ids = |key: &str| {
+            view.columns
+                .iter()
+                .find(|c| c.key == key)
+                .unwrap()
+                .cards
+                .iter()
+                .map(|c| c.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids("queued"), [2, 1, 3]);
+        assert_eq!(ids("done").len(), DONE_LIMIT);
+        assert_eq!(ids("done"), (15..35).rev().collect::<Vec<_>>());
+        assert!(
+            view.columns[5]
+                .note
+                .as_deref()
+                .unwrap()
+                .contains("1 rejected · 1 cancelled")
+        );
+        assert!(!ids("done").contains(&4) && !ids("done").contains(&5));
+    }
+}

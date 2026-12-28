@@ -480,7 +480,7 @@ fn one_line(text: &str) -> &str {
 }
 
 /// The newest numbered run folder of a task, if any exists.
-fn newest_run(conyard_home: &Path, id: i64) -> Option<PathBuf> {
+pub(crate) fn newest_run(conyard_home: &Path, id: i64) -> Option<PathBuf> {
     let dir = conyard_home.join("runs").join(id.to_string());
     let Ok(entries) = fs::read_dir(&dir) else {
         return None;
@@ -510,7 +510,8 @@ fn recent_steps(conyard_home: &Path, id: i64) -> Vec<String> {
 
 /// Turns the text of one `events.jsonl` into the newest step lines. Pure: no files, no state.
 /// Unknown events, lines without a timestamp and a half-written last line are skipped.
-fn step_lines(text: &str) -> Vec<String> {
+/// Shared with `overview`, so the board shows the same steps as `conyard show`.
+pub(crate) fn step_lines(text: &str) -> Vec<String> {
     let mut first: Option<u64> = None;
     let mut lines = Vec::new();
     for raw in text.lines() {

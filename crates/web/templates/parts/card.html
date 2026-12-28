@@ -1,0 +1,44 @@
+<article class="card" data-id="{{ card.id }}" data-state="{{ card.state }}" aria-label="Task {{ card.id }}, P{{ card.priority }}, {{ card.goal }}, {{ card.project }}{% match card.worker %}{% when Some with (w) %}, {{ w }}{% when None %}{% endmatch %}">
+  <div class="card-top">
+    <span class="id">#{{ card.id }}</span>
+    <span class="pri p{{ card.priority }}">P{{ card.priority }}</span>
+  </div>
+  <span class="card-open"><span class="goal">{{ card.goal }}</span></span>
+  <div class="meta">
+    <span>{{ card.project }}</span>
+    {% match card.issue %}{% when Some with (n) %}<span>issue #{{ n }}</span>{% when None %}{% endmatch %}
+  </div>
+  {% match card.worker %}
+  {% when Some with (w) %}
+  <div class="chip">
+    <span class="wname">{{ w }}</span>
+    <span class="tier">{% if card.local.unwrap_or(false) %}local{% else %}hosted{% endif %}</span>
+    {% if card.working %}<span class="state s-working"><i class="dot" aria-hidden="true"></i>working</span>{% else %}<span class="state">{{ card.chip_word }}</span>{% endif %}
+  </div>
+  {% when None %}
+  {% endmatch %}
+  {% if card.show_progress %}
+  <div class="extra">
+    {% match card.step %}{% when Some with (s) %}<div class="step-line">{{ s }}</div>{% when None %}<div class="step-line muted">waiting for a step</div>{% endmatch %}
+    <div class="run-row">
+      <span>{{ card.label }} · turn {% match card.attempt %}{% when Some with (n) %}{{ n }}{% when None %}1{% endmatch %}</span>
+      <span class="mono" data-seconds="{{ card.seconds.unwrap_or(0) }}">{{ card.elapsed.as_deref().unwrap_or_default() }}</span>
+    </div>
+  </div>
+  {% endif %}
+  {% if card.show_question %}
+  <div class="extra"><div class="question"><b>Needs you</b>{{ card.reason.as_deref().unwrap_or_default() }}</div></div>
+  {% endif %}
+  {% if card.show_review %}
+  <div class="extra facts">
+    <div class="fact-row">{% match card.checks_label %}{% when Some with (c) %}<span class="tag ok">{{ c }}</span>{% when None %}<span class="tag ok">tests passed</span>{% endmatch %}</div>
+    <div class="fact-row">
+      <span class="tag{% if card.has_flags %} flag{% endif %}">{{ card.flag_text }}</span>
+      {% match card.pull_request %}{% when Some with (pr) %}{% match card.pull_request_url %}{% when Some with (url) %}<a class="link-btn" href="{{ url }}" target="_blank" rel="noreferrer">PR #{{ pr }}</a>{% when None %}<span class="tag">PR #{{ pr }}</span>{% endmatch %}{% when None %}{% endmatch %}
+    </div>
+  </div>
+  {% endif %}
+  {% if card.show_done %}
+  <div class="extra"><div class="fact-row"><span class="tag ok">merged</span>{% match card.pull_request %}{% when Some with (pr) %}{% match card.pull_request_url %}{% when Some with (url) %}<a class="link-btn" href="{{ url }}" target="_blank" rel="noreferrer">PR #{{ pr }}</a>{% when None %}<span class="tag">PR #{{ pr }}</span>{% endmatch %}{% when None %}{% endmatch %}</div></div>
+  {% endif %}
+</article>

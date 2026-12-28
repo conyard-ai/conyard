@@ -9,6 +9,8 @@
 /crates/engine/src/review.rs @masteroi
 /crates/engine/src/settings.rs @masteroi
 /crates/engine/src/setup.rs @masteroi
+/crates/web/src/server.rs @masteroi
+/crates/web/src/server/ @masteroi
 /Cargo.toml @masteroi
 /crates/*/Cargo.toml @masteroi
 /GOVERNANCE.md   @masteroi

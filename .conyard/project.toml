@@ -31,6 +31,8 @@ protected = [
     "crates/engine/src/setup.rs",
     "crates/engine/src/verify.rs",
     "crates/engine/src/workspace.rs",
+    "crates/web/src/server.rs",
+    "crates/web/src/server/**",
 ]
 timeout_s = 300
 max_diff_lines = 400

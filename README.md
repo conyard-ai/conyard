@@ -84,6 +84,12 @@ conyard work --publish         # opens a pull request for every proven task
 conyard sync                   # learns what you merged or closed
 ```
 
+To watch it all in the browser, start the board. It is reachable only from your own computer, and asks once for the token in `~/.conyard/web-token`:
+
+```sh
+conyard web                    # http://127.0.0.1:7700
+```
+
 `reject`, `retry` and `cancel` do what they say. Ctrl-C puts the running task back in the queue, and a crash loses nothing.
 
 A task is a short contract:
