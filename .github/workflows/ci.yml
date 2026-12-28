@@ -13,7 +13,7 @@ env:
   RUSTUP_TOOLCHAIN: "1.101.0"
 jobs:
   check:
-    runs-on: macos-latest # the locks need macOS
+    runs-on: macos-15 # the locks need macOS
     timeout-minutes: 15
     steps:
       - name: Only develop and hotfix branches may go to master
