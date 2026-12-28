@@ -35,6 +35,8 @@ fn card(id: i64, state: State, goal: &str) -> Card {
         flags: Vec::new(),
         pull_request: None,
         changed_at: id,
+        // Only what this test is about. New fields need no change here.
+        ..Card::default()
     }
 }
 
@@ -43,7 +45,7 @@ fn worker(name: &str, local: bool, state: &'static str, task: Option<i64>) -> Wo
         name: name.into(),
         local,
         state,
-        task,
+        tasks: task.into_iter().collect(),
     }
 }
 

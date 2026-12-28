@@ -87,9 +87,10 @@ CREATE TABLE publications (
     ",
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
     Proposed,
+    #[default]
     Queued,
     Running,
     Checking,
