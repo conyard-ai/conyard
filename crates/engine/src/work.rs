@@ -15,7 +15,7 @@ use std::{
     cell::RefCell,
     collections::HashSet,
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::atomic::{AtomicBool, AtomicU32, Ordering},
     thread,
@@ -479,13 +479,13 @@ fn one_line(text: &str) -> &str {
     text.trim().lines().next().unwrap_or("")
 }
 
-/// Up to 8 newest steps from the agent's raw output, in the same shape as queue events (PLAN section 11).
-fn recent_steps(conyard_home: &Path, id: i64) -> Vec<String> {
+/// The newest numbered run folder of a task, if any exists.
+fn newest_run(conyard_home: &Path, id: i64) -> Option<PathBuf> {
     let dir = conyard_home.join("runs").join(id.to_string());
     let Ok(entries) = fs::read_dir(&dir) else {
-        return Vec::new();
+        return None;
     };
-    let newest = entries
+    entries
         .flatten()
         .filter_map(|entry| {
             let name = entry.file_name();
@@ -493,11 +493,16 @@ fn recent_steps(conyard_home: &Path, id: i64) -> Vec<String> {
             let n = name.parse::<i64>().ok()?;
             (n.to_string() == name && entry.path().is_dir()).then_some(n)
         })
-        .max();
-    let Some(n) = newest else {
+        .max()
+        .map(|n| dir.join(n.to_string()))
+}
+
+/// Up to 8 newest steps from the agent's raw output, in the same shape as queue events (PLAN section 11).
+fn recent_steps(conyard_home: &Path, id: i64) -> Vec<String> {
+    let Some(dir) = newest_run(conyard_home, id) else {
         return Vec::new();
     };
-    let Ok(bytes) = fs::read(dir.join(n.to_string()).join("events.jsonl")) else {
+    let Ok(bytes) = fs::read(dir.join("events.jsonl")) else {
         return Vec::new();
     };
     step_lines(&String::from_utf8_lossy(&bytes))
@@ -554,6 +559,32 @@ fn step_line(seconds: u64, tool: &str, detail: &str) -> String {
     text.chars().filter(|c| !c.is_control()).take(80).collect()
 }
 
+/// Turns the text of one `result.json` into the review lines of `conyard show`:
+/// one `Look closer` per flag, then the worker with its token counts (PLAN section 8, step 6).
+/// Pure: no files, no state. Broken JSON gives no lines, and a missing file reads as empty.
+fn result_lines(text: &str) -> Vec<String> {
+    let Ok(result) = serde_json::from_str::<Value>(text) else {
+        return Vec::new();
+    };
+    let mut lines = Vec::new();
+    for flag in result["flags"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        lines.push(format!("Look closer: {flag}"));
+    }
+    let worker = result["worker"].as_str().unwrap_or("an unknown worker");
+    let count = |name: &str| result[name].as_u64().unwrap_or(0);
+    lines.push(format!(
+        "Worker {worker}: {} tokens in, {} tokens out.",
+        count("tokens_in"),
+        count("tokens_out"),
+    ));
+    lines
+}
+
 /// `conyard show`
 pub fn show(id: i64) -> Result<(), String> {
     let place = Place::find()?;
@@ -580,6 +611,13 @@ pub fn show(id: i64) -> Result<(), String> {
     }
     if let Some(patch) = queue.patch(id)? {
         println!("\nPatch: {patch}");
+    }
+    // A missing or unreadable result.json is silent, never an error.
+    if let Some(dir) = newest_run(&place.conyard_home, id) {
+        let text = fs::read_to_string(dir.join("result.json")).unwrap_or_default();
+        for line in result_lines(&text) {
+            println!("{line}");
+        }
     }
     match t.state {
         State::Review => {
@@ -968,6 +1006,74 @@ mod tests {
         assert_eq!(lines[1], "      1 s  says       hello[31m there");
         assert!(!lines.iter().any(|l| l.contains("second line")));
         assert!(!lines.iter().any(|l| l.chars().any(char::is_control)));
+    }
+
+    #[test]
+    fn result_lines_lists_each_flag_and_the_worker() {
+        use serde_json::json;
+        let text = json!({
+            "worker": "local",
+            "flags": ["it adds a marker that skips tests", "it deletes old/calc.py"],
+            "tokens_in": 1234_u64,
+            "tokens_out": 567_u64,
+        })
+        .to_string();
+        assert_eq!(
+            result_lines(&text),
+            vec![
+                "Look closer: it adds a marker that skips tests".to_string(),
+                "Look closer: it deletes old/calc.py".to_string(),
+                "Worker local: 1234 tokens in, 567 tokens out.".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn result_lines_without_flags_show_only_the_worker() {
+        use serde_json::json;
+        let text =
+            json!({"worker": "small", "tokens_in": 10_u64, "tokens_out": 20_u64}).to_string();
+        assert_eq!(
+            result_lines(&text),
+            vec!["Worker small: 10 tokens in, 20 tokens out.".to_string()]
+        );
+    }
+
+    #[test]
+    fn result_lines_of_broken_json_are_empty() {
+        assert!(result_lines("not json at all").is_empty());
+        assert!(result_lines("").is_empty());
+        assert!(result_lines("{\"worker\": \"local\", \"flags\": [").is_empty());
+    }
+
+    #[test]
+    fn the_newest_run_folder_result_is_read_and_broken_is_silent() {
+        let mut f = Fixture::new();
+        let id = f.add("flags");
+        // No run folder at all: nothing to read, and not an error.
+        assert!(newest_run(&f.place.conyard_home, id).is_none());
+        fs::create_dir_all(f.place.run_dir(id, 1)).unwrap();
+        fs::write(f.place.run_dir(id, 1).join("result.json"), "{broken").unwrap();
+        let dir = newest_run(&f.place.conyard_home, id).unwrap();
+        assert!(
+            result_lines(&fs::read_to_string(dir.join("result.json")).unwrap_or_default())
+                .is_empty()
+        );
+        // The newest folder wins.
+        fs::create_dir_all(f.place.run_dir(id, 2)).unwrap();
+        fs::write(
+            f.place.run_dir(id, 2).join("result.json"),
+            r#"{"worker": "local", "flags": ["it deletes x"], "tokens_in": 5, "tokens_out": 6}"#,
+        )
+        .unwrap();
+        let dir = newest_run(&f.place.conyard_home, id).unwrap();
+        assert_eq!(
+            result_lines(&fs::read_to_string(dir.join("result.json")).unwrap_or_default()),
+            vec![
+                "Look closer: it deletes x".to_string(),
+                "Worker local: 5 tokens in, 6 tokens out.".to_string(),
+            ]
+        );
     }
 
     #[test]
