@@ -1,0 +1,135 @@
+# Conyard UI
+
+## Goal
+When many tasks run, the user sees at a glance what runs, who does it, what needs them, and what is ready for review.
+The board is calm and dense, like a control room.
+Amber marks only what is active or needs a person.
+Colour is never the only sign.
+No emoji.
+
+## Style
+The four brand colours are Ink #0F172A, Paper #F8FAFC, Amber #F59E0B and Night #0B1220.
+They live in assets/brand and become CSS tokens in assets/web/tokens.css.
+Light and dark themes use the same tokens.
+Text pairs reach at least 4.5:1 contrast.
+
+## Screens
+- Board (/board): the first screen. A worker strip, six columns, and a small header for what runs, what needs you, and what it cost.
+- Task panel (/tasks/:id): opens at the side with its own URL. Shows contract, live steps, checks with output, diff, history, and buttons allowed now.
+- Insights (/insights): measured results per worker.
+- Components (/components): one example of every component.
+- Login (/login): the token form.
+- Issues tray (/issues): open GitHub issues. Step 6.
+- Automation (/automation): label rules, off by default. Step 7.
+Every screen can be read with JavaScript off.
+
+## Columns
+Tasks sit in columns by state, ordered by priority (0 runs first), then id.
+| Column | Queue states | Notes |
+|---|---|---|
+| Proposed | proposed | Work Conyard found. Only the user approves it. |
+| Queued | queued | Waiting to run. Order inside is priority. |
+| In progress | running, checking | An attempt holds a lease. |
+| Needs you | needs_you | One plain question. Always visible, also when empty. |
+| Ready for review | review | Checks passed. At most five pull requests wait. |
+| Done | merged | Rejected and cancelled are folded away. |
+Each column shows its count.
+
+## What a card shows
+Every card shows: id, goal (two lines at most), priority P0-P3, project, issue number, and worker chip.
+In progress also shows the current step (for example "reading src/work.rs"), elapsed time, turn 1 or 2, and a quiet line running -> checking.
+Needs you also shows the one-line question.
+Ready for review also shows tests passed, files changed, flags, and a pull request link.
+Clicking a card opens /tasks/:id.
+
+## Worker states
+A worker chip shows name, "local" or "hosted", and a dot plus a word.
+| Word | Meaning |
+|---|---|
+| working | Running an attempt now. |
+| idle | Ready for work. |
+| off | Local machine unavailable. |
+| cooling down | Usage window limit reached. |
+A strip above the board lists all workers and what each does now.
+Amber marks working and needs-you items only.
+
+## Insights
+One row per worker.
+Each row shows tasks proven of tasks tried, median time, tokens, and usual reasons for rejection.
+Each figure shows the number of tasks behind it.
+Under five tasks the row says "too few to judge".
+Insights come from attempts and events, never from model opinion.
+
+## Drag rules
+A drop is only a request to src/queue.rs, which decides.
+Places where a card may not go are dimmed.
+Every drag has a menu button and a keyboard way.
+| From | To | Allowed | Result |
+|---|---|---|---|
+| Proposed | Queued | Yes | Approve; queue puts it in order. |
+| Needs you | Queued | Yes | Retry the task. |
+| Queued | Queued | Yes | Change priority order. |
+| Most cards | Cancel | Yes | Ask queue to cancel; the attempt loses its lease. |
+| Any | In progress | No | Dimmed. Proof and the lease decide. |
+| Any | Ready for review | No | Dimmed. Checks decide. |
+| Any | Done | No | Dimmed. GitHub and the user decide. |
+
+## Layers
+Data and rules flow one way only: queue -> view -> web -> templates -> JavaScript.
+| Layer | Files | Job |
+|---|---|---|
+| queue | src/queue.rs | The only module that writes state and checks transitions. |
+| view | src/view/board.rs, src/view/card.rs, src/view/worker.rs, src/view/panel.rs, src/view/insights.rs, src/view/issues.rs | Pure functions from data to view models. Fully unit tested. |
+| web | src/web.rs, src/web/auth.rs, src/web/board.rs, src/web/panel.rs, src/web/stream.rs, src/web/insights.rs, src/web/issues.rs | Routes and auth. No rules. Calls queue and view. |
+| templates | templates/layout.html, templates/board.html, templates/panel.html, templates/insights.html, templates/issues.html, templates/components.html, templates/login.html, templates/parts/*.html | Loops and ifs only. |
+| assets/web | tokens.css, layout.css, parts.css, board.css, theme.js, board.js, panel.js, stream.js | Plain CSS tokens and one small JS file per feature. JS moves things, decides nothing. |
+Rust, axum, askama, and server-sent events.
+No Node build and no framework.
+
+## Live updates
+Server-sent events carry board changes, worker state, and task steps.
+Events are append-only in the events table and have an id cursor.
+A reconnect sends Last-Event-ID and receives only later events.
+JavaScript appends text with textContent, never innerHTML.
+A lost connection shows a plain error message and retries.
+With JavaScript off, a normal page load shows the same data.
+
+## Security
+The server binds 127.0.0.1 only, on port 7700 (7701 for conyard-dev).
+A generated token opens the session through an HttpOnly, SameSite=Strict cookie.
+Every POST and SSE stream checks the Origin header and the token.
+No token appears in a query string or a log.
+Askama escapes all untrusted fields, including patch text, reasons, and issue titles.
+Content-Security-Policy blocks outside scripts and styles.
+No page loads an external URL.
+
+## Accessibility
+Every page has a skip link, landmarks, and a clear heading order.
+Every control has a label, an accessible name, and a visible focus style.
+Every state badge has a text word beside its dot.
+Live regions announce SSE updates without stealing focus.
+Every drag has a menu button and a keyboard path.
+Theme follows prefers-color-scheme and can be switched and remembered.
+Tests check labels, heading order, live regions, and contrast in both themes.
+
+## Keeping control as it grows
+One topic per pull request, under 400 lines.
+A file over 400 lines is split.
+Each component has one owner file, one example on /components, and tests.
+No copy of a component.
+A hard-to-undo decision gets a short record in docs/decisions/.
+No unused options.
+A new dependency needs a reason in the pull request.
+fmt, clippy with -D warnings, and tests pass before a change is done.
+
+## Order of the seven steps
+Each step can be used by itself.
+| Step | Build | Use |
+|---|---|---|
+| 1 | Read-only board | Six columns, counts, cards, worker strip. |
+| 2 | Live updates | SSE board and steps, no refresh. |
+| 3 | Task panel | Contract, steps, checks, diff, history, own URL. |
+| 4 | Actions and drag and drop | Allowed requests to queue, with menu and keyboard ways. |
+| 5 | Insights | Proven rate, time, tokens, rejection reasons. |
+| 6 | Issues tray | Open GitHub issues, dragged onto Queued. |
+| 7 | Automation | Rules by label, off by default. |

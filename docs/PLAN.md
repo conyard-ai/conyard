@@ -210,6 +210,8 @@ Ctrl-C stops the agent and puts the task back in the queue. On start: mark unfin
 
 The first screen answers three questions: what is running, what needs me, what did it cost. Then the board: tasks in columns by state, ordered by priority, where the user approves, reorders or drops proposed work. Then a live step view for each run (as `dell` shows now), the diff with check results, and usage per worker. Listens on 127.0.0.1 with a login token and an origin check. The portal gets a card later. Command & Conquer flavour in words only: missions, units, credits.
 
+The full design is in [UI.md](UI.md), with a clickable [mockup](ui/mockup.html). Steps 1 to 3 (a board to look at, live updates, the task panel) come before the M3 decision, because they change nothing in how tasks run and the overview is needed now.
+
 ## 12. Using it while building it
 
 - `conyard` (stable, port 7700, `~/.conyard`) does daily work. `conyard-dev` (7701, `~/.conyard-dev`) is under development. Separate databases and work folders.
