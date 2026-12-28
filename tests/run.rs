@@ -592,7 +592,14 @@ here=$(dirname "$0")
 case "$*" in
 "api user"*) echo me ;;
 "pr list --label ai-review"*) echo "[{\"number\":7,\"headRefOid\":\"$(cat "$here/head")\"}]" ;;
-"pr view 7 --json reviews"*) [ -e "$here/posted" ] && echo "$(cat "$here/author") $(cat "$here/posted")"; true ;;
+"pr view 7 --json reviews"*) python3 - "$here" <<'PY'
+import json, os, sys
+here = sys.argv[1]
+read = lambda name: open(os.path.join(here, name)).read()
+done = os.path.exists(os.path.join(here, "posted"))
+print(json.dumps({"reviews": [{"author": {"login": read("author")}, "body": read("posted")}] if done else []}))
+PY
+;;
 "pr view 7 --json number"*) echo "{\"number\":7,\"title\":\"t\",\"state\":\"OPEN\",\"baseRefName\":\"main\",\"headRefOid\":\"$(cat "$here/head")\"}" ;;
 "pr review 7 --comment --body"*) printf '%s' "$6" > "$here/posted" ;;
 *) echo "unexpected: $*" >&2; exit 9 ;;

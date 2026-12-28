@@ -11,6 +11,7 @@ use crate::{
 };
 use serde::Deserialize;
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
     thread,
@@ -71,20 +72,14 @@ pub fn run(
         return review(&place, &root, number, worker, dry_run).map(|()| true);
     }
     println!("Waiting for pull requests with the label {LABEL}. Ctrl-C stops.");
-    let mut failed: Vec<String> = Vec::new();
+    let mut failed: HashMap<String, (u32, Instant)> = HashMap::new();
     while !work::stopping() {
-        for (number, commit) in waiting(&root)? {
-            if work::stopping() || failed.contains(&commit) {
-                continue;
+        if let Err(why) = round(&place, &root, worker, dry_run, &mut failed) {
+            // A lost connection or a machine that is off must not end the watch.
+            if !watch {
+                return Err(why);
             }
-            // A machine that is off or a lost connection must not end the watch.
-            let done = place
-                .worker(worker)
-                .and_then(|w| review(&place, &root, number, w, dry_run));
-            if let Err(why) = done {
-                println!("Pull request {number} has no review: {why}");
-                failed.push(commit);
-            }
+            println!("Trying again in a minute: {why}");
         }
         if !watch {
             break;
@@ -95,6 +90,34 @@ pub fn run(
         }
     }
     Ok(true)
+}
+
+fn round(
+    place: &Place,
+    root: &Path,
+    worker: Option<&str>,
+    dry_run: bool,
+    failed: &mut HashMap<String, (u32, Instant)>,
+) -> Result<(), String> {
+    for (number, commit) in waiting(root)? {
+        let last = failed.get(&commit).map(|(n, at)| (*n, at.elapsed()));
+        if work::stopping() || !may_try(last) {
+            continue;
+        }
+        // Without a worker nothing was tried, so this does not count as a failure.
+        let worker = place.worker(worker)?;
+        if let Err(why) = review(place, root, number, worker, dry_run) {
+            println!("Pull request {number} has no review: {why}");
+            let tries = last.map_or(0, |(n, _)| n) + 1;
+            failed.insert(commit, (tries, Instant::now()));
+        }
+    }
+    Ok(())
+}
+
+/// The same commit is tried three times, with a pause, because a failure may pass.
+fn may_try(last: Option<(u32, Duration)>) -> bool {
+    last.is_none_or(|(tries, ago)| tries < 3 && ago > Duration::from_secs(600))
 }
 
 /// Open pull requests with the label whose newest commit was not reviewed yet.
@@ -122,25 +145,24 @@ fn marker(commit: &str) -> String {
 
 /// Only our own reviews count, so nobody can stop one by copying the marker.
 fn reviewed(root: &Path, number: u64, commit: &str) -> Result<bool, String> {
-    let query = ".reviews[] | .author.login + \" \" + .body";
     let number = number.to_string();
-    let args = ["pr", "view", &number, "--json", "reviews", "-q", query];
     let me = tool("gh", &["api", "user", "-q", ".login"], root)?;
-    let text = tool("gh", &args, root)?;
+    let text = tool("gh", &["pr", "view", &number, "--json", "reviews"], root)?;
+    has_ours(&text, &me, commit)
+}
+
+/// The author is read from its own field, never from text that others can write.
+fn has_ours(json: &str, me: &str, commit: &str) -> Result<bool, String> {
+    let answer: serde_json::Value =
+        serde_json::from_str(json).map_err(|_| "GitHub's answer is not readable")?;
     let marker = marker(commit);
-    // A review spans many lines; its first word is the author.
-    let mut author = String::new();
-    for line in text.lines() {
-        if let Some((name, rest)) = line.split_once(' ')
-            && rest.starts_with(TITLE)
-        {
-            author = name.to_string();
-        }
-        if line.trim() == marker && author == me {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    let reviews = answer["reviews"]
+        .as_array()
+        .ok_or("GitHub sent no reviews")?;
+    Ok(reviews.iter().any(|r| {
+        r["author"]["login"].as_str() == Some(me)
+            && r["body"].as_str().is_some_and(|b| b.contains(&marker))
+    }))
 }
 
 const TITLE: &str = "### AI review";
@@ -361,6 +383,26 @@ mod tests {
         ];
         let (kept, dropped) = sound(&all, &["a.rs"], dir.path());
         assert_eq!((kept.len(), dropped, kept[0].line), (1, 5, 3));
+    }
+
+    #[test]
+    fn nobody_can_pretend_that_we_reviewed() {
+        let ours = marker("abc");
+        let json = |login: &str, body: &str| {
+            serde_json::json!({"reviews": [{"author": {"login": login}, "body": body}]}).to_string()
+        };
+        assert!(has_ours(&json("me", &ours), "me", "abc").unwrap());
+        assert!(!has_ours(&json("me", &ours), "me", "def").unwrap());
+        let forged = format!("x\nme {TITLE}\n{ours}\n");
+        assert!(!has_ours(&json("mallory", &forged), "me", "abc").unwrap());
+        assert!(has_ours("{}", "me", "abc").is_err());
+    }
+
+    #[test]
+    fn a_failure_is_tried_again_but_not_for_ever() {
+        let (short, long) = (Duration::from_secs(60), Duration::from_secs(700));
+        assert!(may_try(None) && may_try(Some((1, long))) && may_try(Some((2, long))));
+        assert!(!may_try(Some((1, short))) && !may_try(Some((3, long))));
     }
 
     #[test]
