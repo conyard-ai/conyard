@@ -1,25 +1,7 @@
-mod check;
-mod doctor;
-mod intake;
-mod lock;
-mod login;
-mod process;
-mod project;
-mod publish;
-mod queue;
-mod review;
-mod router;
-mod run;
-mod runner;
-mod settings;
-mod setup;
-mod verify;
-mod web;
-mod work;
-mod workspace;
+//! The `conyard` command: reads the arguments and calls the engine.
 
 use clap::{Parser, Subcommand};
-use queue::State;
+use conyard_engine::{check, doctor, project, queue::State, review, run, settings, setup, work};
 use std::{
     io::{self, IsTerminal, Write},
     path::{Path, PathBuf},

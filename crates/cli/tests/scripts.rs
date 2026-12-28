@@ -4,7 +4,7 @@ use std::{path::Path, process::Command};
 
 #[test]
 fn check_script_rejects_unknown_arguments() {
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/check.sh");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/check.sh");
     let out = Command::new("bash")
         .arg(&script)
         .arg("--wrong")

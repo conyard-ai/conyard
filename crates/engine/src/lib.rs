@@ -1,0 +1,20 @@
+//! The engine of Conyard: it runs tasks, keeps agents locked in, and proves results.
+//! It must never depend on the web page or the command line.
+
+pub mod check;
+pub mod doctor;
+pub mod intake;
+pub mod lock;
+pub mod login;
+pub mod process;
+pub mod project;
+pub mod publish;
+pub mod queue;
+pub mod review;
+pub mod run;
+pub mod runner;
+pub mod settings;
+pub mod setup;
+pub mod verify;
+pub mod work;
+pub mod workspace;

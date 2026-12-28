@@ -1,12 +1,17 @@
-[package]
-name = "conyard"
+# Three packages. The compiler keeps the borders: the engine knows nothing of the others.
+[workspace]
+members = ["crates/engine", "crates/web", "crates/cli"]
+resolver = "3"
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/conyard-ai/conyard"
 publish = false
 
-[dependencies]
+[workspace.dependencies]
+conyard-engine = { path = "crates/engine" }
 clap = { version = "4", features = ["derive"] }
 globset = { version = "0.4", default-features = false }
 ctrlc = { version = "3", features = ["termination"] }
@@ -14,6 +19,4 @@ rusqlite = "0.37"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.9"
-
-[dev-dependencies]
 tempfile = "3"

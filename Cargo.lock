@@ -149,6 +149,14 @@ name = "conyard"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "conyard-engine",
+ "tempfile",
+]
+
+[[package]]
+name = "conyard-engine"
+version = "0.1.0"
+dependencies = [
  "ctrlc",
  "globset",
  "rusqlite",
@@ -157,6 +165,10 @@ dependencies = [
  "tempfile",
  "toml",
 ]
+
+[[package]]
+name = "conyard-web"
+version = "0.1.0"
 
 [[package]]
 name = "ctrlc"

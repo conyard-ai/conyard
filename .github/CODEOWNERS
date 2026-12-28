@@ -1,14 +1,15 @@
 # The parts everything else depends on.
 /.github/        @masteroi
-/src/lock.rs     @masteroi
-/src/locks/      @masteroi
-/src/login.rs    @masteroi
-/src/process.rs  @masteroi
-/src/verify.rs   @masteroi
-/src/check.rs    @masteroi
-/src/review.rs   @masteroi
-/src/router.rs   @masteroi
-/src/settings.rs @masteroi
-/src/setup.rs    @masteroi
+/crates/engine/src/lock.rs @masteroi
+/crates/engine/src/locks/ @masteroi
+/crates/engine/src/login.rs @masteroi
+/crates/engine/src/process.rs @masteroi
+/crates/engine/src/verify.rs @masteroi
+/crates/engine/src/check.rs @masteroi
+/crates/engine/src/review.rs @masteroi
+/crates/engine/src/settings.rs @masteroi
+/crates/engine/src/setup.rs @masteroi
+/Cargo.toml @masteroi
+/crates/*/Cargo.toml @masteroi
 /GOVERNANCE.md   @masteroi
 /SECURITY.md     @masteroi

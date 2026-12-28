@@ -36,7 +36,9 @@ impl Setup {
         };
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
         let script = fs::read_to_string(source.join("fake_agent.py")).unwrap();
-        let sample = fs::read_to_string(source.join("fixtures/opencode-fix.jsonl")).unwrap();
+        let sample =
+            fs::read_to_string(source.join("../../engine/tests/fixtures/opencode-fix.jsonl"))
+                .unwrap();
         // The lock lets the agent read only its own program, so the sample goes inside.
         let recorded = format!("RECORDED = r\"\"\"{sample}\"\"\"");
         s.write("agent/fake", &script.replace("RECORDED = None", &recorded));
