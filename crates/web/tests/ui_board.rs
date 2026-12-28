@@ -27,6 +27,8 @@ fn card(id: i64, state: queue::State) -> overview::Card {
         flags: Vec::new(),
         pull_request: None,
         changed_at: 1000 + id,
+        review: None,
+        reviewers: Vec::new(),
     }
 }
 
@@ -59,7 +61,26 @@ fn fixture() -> overview::Overview {
     review.flags = vec!["deleted lines".into()];
     review.pull_request = Some("https://github.com/o/r/pull/404".into());
     review.took = Some(250);
+    review.review = Some(queue::Review::Changes);
+    review.reviewers = vec![queue::Reviewer {
+        login: "<img src=x onerror=alert(1)>".into(),
+        said: "changes".into(),
+    }];
     cards.push(review);
+    let mut approved = card(305, queue::State::Review);
+    approved.review = Some(queue::Review::Approved);
+    approved.reviewers = vec![queue::Reviewer {
+        login: "alice".into(),
+        said: "approved".into(),
+    }];
+    cards.push(approved);
+    let mut commented = card(306, queue::State::Review);
+    commented.review = Some(queue::Review::Commented);
+    commented.reviewers = vec![queue::Reviewer {
+        login: "carol".into(),
+        said: "commented".into(),
+    }];
+    cards.push(commented);
     for id in 400..425 {
         let mut merged = card(id, queue::State::Merged);
         if id == 424 {
@@ -89,9 +110,11 @@ fn fixture() -> overview::Overview {
 }
 
 #[test]
-fn six_columns_in_docs_order_with_counts_and_folded_done() {
+fn seven_columns_in_docs_order_with_counts_and_folded_done() {
     let html = board::page(&fixture()).unwrap();
-    let keys = ["proposed", "queued", "progress", "needs", "review", "done"];
+    let keys = [
+        "proposed", "queued", "progress", "needs", "review", "approved", "done",
+    ];
     let mut last = 0;
     for key in keys {
         let at = html
@@ -212,7 +235,9 @@ fn live_is_only_the_strip_and_the_columns() {
     assert!(!part.contains("<html") && !part.contains("<header"));
     assert!(!part.contains("id=\"live\""));
     assert!(part.contains("class=\"worker-strip\""));
-    for key in ["proposed", "queued", "progress", "needs", "review", "done"] {
+    for key in [
+        "proposed", "queued", "progress", "needs", "review", "approved", "done",
+    ] {
         assert!(part.contains(&format!("data-column=\"{key}\"")));
     }
     assert!(all.contains(&part), "the live part does not match the page");
@@ -243,4 +268,53 @@ fn the_worker_strip_shows_every_task_a_worker_does() {
         "{html}"
     );
     assert!(!html.contains("No task"), "{html}");
+}
+
+/// The markup of one column, up to the next column's opening tag.
+fn column_html<'a>(html: &'a str, key: &str) -> &'a str {
+    let start = html
+        .find(&format!("data-column=\"{key}\""))
+        .unwrap_or_else(|| panic!("missing column {key}"));
+    let rest = &html[start..];
+    let end = rest[1..]
+        .find("data-column=\"")
+        .map(|at| at + 1)
+        .unwrap_or(rest.len());
+    &rest[..end]
+}
+
+#[test]
+fn an_approved_card_is_in_approved_and_changes_asked_stays_in_review() {
+    let html = board::page(&fixture()).unwrap();
+    let review = column_html(&html, "review");
+    let approved = column_html(&html, "approved");
+    assert!(
+        review.contains("data-id=\"304\" data-state=\"review\""),
+        "{review}"
+    );
+    assert!(!review.contains("data-id=\"305\""), "{review}");
+    assert!(
+        approved.contains("data-id=\"305\" data-state=\"review\""),
+        "{approved}"
+    );
+    assert!(!approved.contains("data-id=\"304\""), "{approved}");
+    assert!(review.contains("changes asked by"), "{review}");
+    assert!(approved.contains("approved by alice"), "{approved}");
+    assert!(review.contains("commented by carol"), "{review}");
+    assert_eq!(
+        review.matches("class=\"review-line\"").count(),
+        2,
+        "changes and comment lines"
+    );
+    assert_eq!(approved.matches("class=\"review-line\"").count(), 1);
+}
+
+#[test]
+fn review_names_are_escaped_in_the_html() {
+    let html = board::page(&fixture()).unwrap();
+    assert!(
+        html.contains("changes asked by &#60;img src=x onerror=alert(1)&#62;"),
+        "{html}"
+    );
+    assert!(!html.contains("<img"), "untrusted markup in {html}");
 }
