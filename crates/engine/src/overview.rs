@@ -45,6 +45,9 @@ pub struct Card {
     pub flags: Vec<String>,
     pub pull_request: Option<String>,
     pub changed_at: i64,
+    /// What GitHub reports about the pull request, and who said it.
+    pub review: Option<queue::Review>,
+    pub reviewers: Vec<queue::Reviewer>,
 }
 
 #[derive(Debug, Clone)]
@@ -174,6 +177,8 @@ fn card(
         flags,
         pull_request,
         changed_at: s.changed_at,
+        review: s.review,
+        reviewers: s.reviewers,
     }
 }
 
@@ -388,6 +393,15 @@ mod tests {
         q.reserve(review, "branch", "commit").unwrap();
         q.record_pull_request(review, "https://github.com/o/r/pull/404")
             .unwrap();
+        q.record_review(
+            review,
+            Some(queue::Review::Approved),
+            &[queue::Reviewer {
+                login: "alice".into(),
+                said: "approved".into(),
+            }],
+        )
+        .unwrap();
         drop(q);
 
         let view = read(home.path()).unwrap();
@@ -419,6 +433,9 @@ mod tests {
             rev.pull_request.as_deref(),
             Some("https://github.com/o/r/pull/404")
         );
+        assert_eq!(rev.review, Some(queue::Review::Approved));
+        assert_eq!(rev.reviewers.len(), 1);
+        assert_eq!(rev.reviewers[0].login, "alice");
 
         assert_eq!(view.workers.len(), 2);
         assert_eq!(view.workers[0].state, "working");
@@ -454,6 +471,8 @@ mod tests {
             flags: Vec::new(),
             pull_request: None,
             changed_at: 0,
+            review: None,
+            reviewers: Vec::new(),
         };
         let cards = vec![
             card(10, queue::State::Running, Some("w")),

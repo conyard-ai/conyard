@@ -14,7 +14,7 @@ Light and dark themes use the same tokens.
 Text pairs reach at least 4.5:1 contrast.
 
 ## Screens
-- Board (/board): the first screen. A worker strip, six columns, and a small header for what runs, what needs you, and what it cost.
+- Board (/board): the first screen. A worker strip, seven columns, and a small header for what runs, what needs you, and what it cost.
 - Task panel (/tasks/:id): opens at the side with its own URL. Shows contract, live steps, checks with output, diff, history, and buttons allowed now.
 - Insights (/insights): measured results per worker.
 - Components (/components): one example of every component.
@@ -31,15 +31,17 @@ Tasks sit in columns by state, ordered by priority (0 runs first), then id.
 | Queued | queued | Waiting to run. Order inside is priority. |
 | In progress | running, checking | An attempt holds a lease. |
 | Needs you | needs_you | One plain question. Always visible, also when empty. |
-| Ready for review | review | Checks passed. At most five pull requests wait. |
+| Ready for review | review | Checks passed, no approval yet. At most five pull requests wait. |
+| Approved | review (approved) | GitHub shows an approval; ready to merge. Only the user merges. |
 | Done | merged | Rejected and cancelled are folded away. |
-Each column shows its count.
+Each column shows its count. Seven columns fit at 1440 px and scroll sideways below 1280 px.
 
 ## What a card shows
 Every card shows: id, goal (two lines at most), priority P0-P3, project, issue number, and worker chip.
 In progress also shows the current step (for example "reading crates/engine/src/work.rs"), elapsed time, turn 1 or 2, and a quiet line running -> checking.
 Needs you also shows the one-line question.
 Ready for review also shows tests passed, files changed, flags, and a pull request link.
+Every card in review shows what a person said in words: "changes asked by NAME", "commented by NAME" or "approved by NAME". Colour is never the only sign.
 Clicking a card opens /tasks/:id.
 
 ## Worker states
@@ -72,6 +74,7 @@ Every drag has a menu button and a keyboard way.
 | Most cards | Cancel | Yes | Ask queue to cancel; the attempt loses its lease. |
 | Any | In progress | No | Dimmed. Proof and the lease decide. |
 | Any | Ready for review | No | Dimmed. Checks decide. |
+| Any | Approved | No | Dimmed. GitHub reviews decide. |
 | Any | Done | No | Dimmed. GitHub and the user decide. |
 
 ## Layers
@@ -126,7 +129,7 @@ fmt, clippy with -D warnings, and tests pass before a change is done.
 Each step can be used by itself.
 | Step | Build | Use |
 |---|---|---|
-| 1 | Read-only board | Six columns, counts, cards, worker strip. |
+| 1 | Read-only board | Seven columns, counts, cards, worker strip. |
 | 2 | Live updates | SSE board and steps, no refresh. |
 | 3 | Task panel | Contract, steps, checks, diff, history, own URL. |
 | 4 | Actions and drag and drop | Allowed requests to queue, with menu and keyboard ways. |

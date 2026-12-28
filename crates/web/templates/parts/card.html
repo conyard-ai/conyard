@@ -44,6 +44,7 @@
       <span class="tag{% if card.has_flags %} flag{% endif %}">{{ card.flag_text }}</span>
       {% match card.pull_request %}{% when Some with (pr) %}{% match card.pull_request_url %}{% when Some with (url) %}<a class="link-btn" href="{{ url }}" target="_blank" rel="noreferrer">PR #{{ pr }}</a>{% when None %}<span class="tag">PR #{{ pr }}</span>{% endmatch %}{% when None %}{% endmatch %}
     </div>
+    {% match card.review_line %}{% when Some with (line) %}<div class="review-line">{{ line }}</div>{% when None %}{% endmatch %}
   </div>
   {% endif %}
   {% if card.show_done %}

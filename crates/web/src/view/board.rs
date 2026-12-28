@@ -30,13 +30,14 @@ pub struct Board {
     pub review: usize,
 }
 
-/// Six columns in the order of docs/UI.md.
+/// Seven columns in the order of docs/UI.md.
 pub fn board(data: &overview::Overview) -> Board {
     let mut proposed = Vec::new();
     let mut queued = Vec::new();
     let mut active = Vec::new();
     let mut needs_you = Vec::new();
     let mut review = Vec::new();
+    let mut approved = Vec::new();
     let mut merged = Vec::new();
     for c in &data.cards {
         let view = card::from_card(c);
@@ -45,6 +46,10 @@ pub fn board(data: &overview::Overview) -> Board {
             queue::State::Queued => queued.push(view),
             queue::State::Running | queue::State::Checking => active.push(view),
             queue::State::NeedsYou => needs_you.push(view),
+            // Approval is a fact from GitHub; the task's state stays review.
+            queue::State::Review if c.review == Some(queue::Review::Approved) => {
+                approved.push(view)
+            }
             queue::State::Review => review.push(view),
             queue::State::Merged => merged.push(view),
             queue::State::Rejected | queue::State::Cancelled => {}
@@ -57,6 +62,7 @@ pub fn board(data: &overview::Overview) -> Board {
         &mut active,
         &mut needs_you,
         &mut review,
+        &mut approved,
     ] {
         by_order(list);
     }
@@ -123,6 +129,15 @@ pub fn board(data: &overview::Overview) -> Board {
             locked: true,
             empty: "No pull requests to review",
             cards: review.clone(),
+            note: None,
+        },
+        Column {
+            key: "approved",
+            title: "Approved",
+            subtitle: "ready to merge",
+            locked: true,
+            empty: "No approved pull requests yet",
+            cards: approved,
             note: None,
         },
         Column {
@@ -236,11 +251,13 @@ mod tests {
             flags: Vec::new(),
             pull_request: None,
             changed_at,
+            review: None,
+            reviewers: Vec::new(),
         }
     }
 
     #[test]
-    fn six_columns_follow_docs_order() {
+    fn seven_columns_follow_docs_order() {
         let view = board(&overview::Overview {
             cards: Vec::new(),
             workers: Vec::new(),
@@ -248,9 +265,13 @@ mod tests {
         let keys: Vec<_> = view.columns.iter().map(|c| c.key).collect();
         assert_eq!(
             keys,
-            ["proposed", "queued", "progress", "needs", "review", "done"]
+            [
+                "proposed", "queued", "progress", "needs", "review", "approved", "done"
+            ]
         );
         assert!(view.columns[3].empty.contains("Nothing needs you"));
+        assert_eq!(view.columns[5].title, "Approved");
+        assert_eq!(view.columns[5].subtitle, "ready to merge");
     }
 
     #[test]
@@ -283,13 +304,58 @@ mod tests {
         assert_eq!(ids("done").len(), DONE_LIMIT);
         assert_eq!(ids("done"), (15..35).rev().collect::<Vec<_>>());
         assert!(
-            view.columns[5]
+            view.columns[6]
                 .note
                 .as_deref()
                 .unwrap()
                 .contains("1 rejected · 1 cancelled")
         );
         assert!(!ids("done").contains(&4) && !ids("done").contains(&5));
+    }
+
+    #[test]
+    fn approval_moves_a_card_to_approved_but_changes_asked_stays_in_review() {
+        let mut ok = card(1, queue::State::Review, 1, 10);
+        ok.review = Some(queue::Review::Approved);
+        ok.reviewers = vec![queue::Reviewer {
+            login: "alice".into(),
+            said: "approved".into(),
+        }];
+        let mut changes = card(2, queue::State::Review, 0, 10);
+        changes.review = Some(queue::Review::Changes);
+        changes.reviewers = vec![queue::Reviewer {
+            login: "bob".into(),
+            said: "changes".into(),
+        }];
+        let view = board(&overview::Overview {
+            cards: vec![ok, changes],
+            workers: Vec::new(),
+        });
+        let column = |key: &str| {
+            view.columns
+                .iter()
+                .find(|c| c.key == key)
+                .unwrap()
+                .cards
+                .clone()
+        };
+        assert_eq!(
+            column("approved").iter().map(|c| c.id).collect::<Vec<_>>(),
+            [1]
+        );
+        assert_eq!(
+            column("review").iter().map(|c| c.id).collect::<Vec<_>>(),
+            [2]
+        );
+        assert_eq!(view.review, 1);
+        assert_eq!(
+            column("review")[0].review_line.as_deref(),
+            Some("changes asked by bob")
+        );
+        assert_eq!(
+            column("approved")[0].review_line.as_deref(),
+            Some("approved by alice")
+        );
     }
 
     #[test]

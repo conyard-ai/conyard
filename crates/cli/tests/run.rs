@@ -589,7 +589,12 @@ case "$1 $2" in
     [ -e "$here/offline" ] && { echo "no network" >&2; exit 1; }
     printf '%s\n' "$@" > "$here/created"
     echo https://example.test/pull/1 | tee "$here/pr" ;;
-"pr view") cat "$here/state" ;;
+"pr view")
+    case "$*" in
+      *"--json state,reviewDecision,latestReviews"*)
+        printf '{"state":"%s","reviewDecision":null,"latestReviews":[]}' "$(cat "$here/state")" ;;
+      *) cat "$here/state" ;;
+    esac ;;
 *) echo "unexpected: $*" >&2; exit 9 ;;
 esac
 "#;

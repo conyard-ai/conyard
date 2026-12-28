@@ -5,6 +5,7 @@ use crate::intake::Contract;
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
 };
+use serde::{Deserialize, Serialize};
 use std::{
     fs,
     os::unix::fs::PermissionsExt,
@@ -21,7 +22,7 @@ const MAX_INTERRUPTED: i64 = 3;
 const MAX_WAITING: i64 = 5;
 
 /// One step per version. Never change a step that was released; add a new one.
-const MIGRATIONS: [&str; 2] = [
+const MIGRATIONS: [&str; 3] = [
     "
 CREATE TABLE projects (
     id INTEGER PRIMARY KEY,
@@ -80,6 +81,10 @@ CREATE TABLE publications (
     pr_url TEXT
 );
 ",
+    "
+    ALTER TABLE publications ADD COLUMN review TEXT;
+    ALTER TABLE publications ADD COLUMN reviewers TEXT;
+    ",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -209,6 +214,40 @@ pub struct Publication {
     pub url: Option<String>,
 }
 
+/// What a person said on the pull request, as GitHub reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Review {
+    Approved,
+    Changes,
+    Commented,
+}
+
+impl Review {
+    pub fn name(self) -> &'static str {
+        match self {
+            Review::Approved => "approved",
+            Review::Changes => "changes",
+            Review::Commented => "commented",
+        }
+    }
+
+    fn parse(name: &str) -> Option<Self> {
+        match name {
+            "approved" => Some(Review::Approved),
+            "changes" => Some(Review::Changes),
+            "commented" => Some(Review::Commented),
+            _ => None,
+        }
+    }
+}
+
+/// One person's review of a pull request: who, and what they said.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reviewer {
+    pub login: String,
+    pub said: String,
+}
+
 /// Read-only task fields for the board.
 #[derive(Debug, Clone)]
 pub struct Summary {
@@ -222,6 +261,9 @@ pub struct Summary {
     pub priority: i64,
     /// Time of the newest event, or when the task was added.
     pub changed_at: i64,
+    /// What GitHub reports about the pull request, and who said it.
+    pub review: Option<Review>,
+    pub reviewers: Vec<Reviewer>,
 }
 
 /// One recorded attempt, read only (for the task panel).
@@ -293,8 +335,10 @@ impl Queue {
             .db
             .prepare(
                 "SELECT t.id, t.contract_json, p.path, t.worker, t.state, t.reason, t.priority,
-                        COALESCE((SELECT MAX(e.at) FROM events e WHERE e.task_id = t.id), t.created_at)
+                        COALESCE((SELECT MAX(e.at) FROM events e WHERE e.task_id = t.id), t.created_at),
+                        publications.review, publications.reviewers
                  FROM tasks t JOIN projects p ON p.id = t.project_id
+                 LEFT JOIN publications ON publications.task_id = t.id
                  ORDER BY t.priority, t.id",
             )
             .map_err(text)?;
@@ -305,6 +349,8 @@ impl Queue {
             let parsed = serde_json::from_str::<serde_json::Value>(&contract).unwrap_or_default();
             let field = |name: &str| parsed[name].as_str().map(String::from).unwrap_or_default();
             let state: String = r.get(4).map_err(text)?;
+            let review: Option<String> = r.get(8).map_err(text)?;
+            let reviewers: Option<String> = r.get(9).map_err(text)?;
             out.push(Summary {
                 id: r.get(0).map_err(text)?,
                 goal: field("goal"),
@@ -315,6 +361,12 @@ impl Queue {
                 reason: r.get(5).map_err(text)?,
                 priority: r.get(6).map_err(text)?,
                 changed_at: r.get(7).map_err(text)?,
+                // A broken review row leaves the board partial, never in error.
+                review: review.as_deref().and_then(Review::parse),
+                reviewers: reviewers
+                    .as_deref()
+                    .and_then(|s| serde_json::from_str::<Vec<Reviewer>>(s).ok())
+                    .unwrap_or_default(),
             });
         }
         Ok(out)
@@ -727,6 +779,40 @@ impl Queue {
         )
         .map_err(text)?;
         event(&tx, id, None, "pull_request", url)?;
+        tx.commit().map_err(text)
+    }
+
+    /// Records what people said on the pull request. Approval is a fact about GitHub,
+    /// never a state change here: only the user decides about merging.
+    pub fn record_review(
+        &mut self,
+        id: i64,
+        review: Option<Review>,
+        reviewers: &[Reviewer],
+    ) -> Result<(), String> {
+        let tx = self.write()?;
+        let old: Option<(Option<String>, Option<String>)> = tx
+            .query_row(
+                "SELECT review, reviewers FROM publications WHERE task_id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(text)?;
+        let (old_review, old_reviewers) =
+            old.ok_or_else(|| format!("task {id} has no publication yet"))?;
+        let name = review.map(Review::name);
+        let json =
+            serde_json::to_string(reviewers).map_err(|e| format!("cannot store reviews: {e}"))?;
+        if old_review.as_deref() == name && old_reviewers.as_deref().unwrap_or("[]") == json {
+            return Ok(());
+        }
+        tx.execute(
+            "UPDATE publications SET review = ?1, reviewers = ?2 WHERE task_id = ?3",
+            params![name, json, id],
+        )
+        .map_err(text)?;
+        event(&tx, id, None, "reviewed", name.unwrap_or(""))?;
         tx.commit().map_err(text)
     }
 
@@ -1159,13 +1245,14 @@ mod tests {
         let steps = [
             MIGRATIONS[0],
             MIGRATIONS[1],
+            MIGRATIONS[2],
             "CREATE TABLE more (id INTEGER)",
         ];
         migrate(&mut db, &steps, home.path()).unwrap();
         let backups = fs::read_dir(home.path())
             .unwrap()
             .flatten()
-            .filter(|f| f.file_name().to_string_lossy().contains("backup-v2"))
+            .filter(|f| f.file_name().to_string_lossy().contains("backup-v3"))
             .count();
         assert_eq!(backups, 1);
         drop(db);
@@ -1173,5 +1260,73 @@ mod tests {
             Queue::open(home.path()).is_err(),
             "it is from a newer version"
         );
+    }
+
+    #[test]
+    fn the_third_migration_adds_review_columns() {
+        let (_home, q) = open();
+        let columns: Vec<String> =
+            q.db.prepare("PRAGMA table_info(publications)")
+                .unwrap()
+                .query_map([], |r| r.get(1))
+                .unwrap()
+                .map(|c| c.unwrap())
+                .collect();
+        assert!(columns.contains(&"review".to_string()));
+        assert!(columns.contains(&"reviewers".to_string()));
+    }
+
+    #[test]
+    fn a_review_is_recorded_once_per_change_and_never_merges_the_task() {
+        let (_home, mut q) = open();
+        let id = add(&mut q, "a", "'a'", 2);
+        let c = claim(&mut q).unwrap();
+        q.step(&c, Checking).unwrap();
+        q.finish(&c, &ending(Review)).unwrap();
+        q.reserve(id, "b", "c").unwrap();
+        q.record_pull_request(id, "https://github.com/o/r/pull/7")
+            .unwrap();
+
+        let alice = Reviewer {
+            login: "alice".into(),
+            said: Review::Approved.name().into(),
+        };
+        q.record_review(id, Some(Review::Approved), std::slice::from_ref(&alice))
+            .unwrap();
+        let summary = q.summaries().unwrap().remove(0);
+        assert_eq!(summary.review, Some(Review::Approved));
+        assert_eq!(summary.reviewers, vec![alice.clone()]);
+        assert_eq!(q.task(id).unwrap().state, Review, "only GitHub decides");
+
+        // Asking again with the same answer writes nothing.
+        q.record_review(id, Some(Review::Approved), &[alice])
+            .unwrap();
+        assert_eq!(
+            q.events(id)
+                .unwrap()
+                .into_iter()
+                .filter(|e| e.1 == "reviewed")
+                .count(),
+            1
+        );
+
+        let bob = Reviewer {
+            login: "bob".into(),
+            said: Review::Changes.name().into(),
+        };
+        q.record_review(id, Some(Review::Changes), std::slice::from_ref(&bob))
+            .unwrap();
+        assert_eq!(q.task(id).unwrap().state, Review);
+        let reviewed: Vec<_> = q
+            .events(id)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.1 == "reviewed")
+            .collect();
+        assert_eq!(reviewed.len(), 2);
+        assert_eq!(reviewed[1].2, "changes");
+        let summary = q.summaries().unwrap().remove(0);
+        assert_eq!(summary.review, Some(Review::Changes));
+        assert_eq!(summary.reviewers, vec![bob]);
     }
 }

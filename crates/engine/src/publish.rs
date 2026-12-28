@@ -4,7 +4,7 @@
 use crate::{
     intake::Contract,
     process,
-    queue::{Queue, State},
+    queue::{Queue, Review, Reviewer, State},
     run::Place,
     workspace::git_index,
 };
@@ -241,6 +241,49 @@ fn describe(c: &Contract, result: &Value, log: &str, issue: Option<&str>) -> Str
     text
 }
 
+/// One waiting pull request as GitHub reports it, reduced to plain words.
+struct PrView {
+    state: String,
+    review: Option<Review>,
+    reviewers: Vec<Reviewer>,
+}
+
+/// Reads one `gh pr view URL --json state,reviewDecision,latestReviews` answer.
+/// Only plain review words and logins survive; the rest of GitHub's text is dropped.
+fn parse_pr_view(json: &str) -> Result<PrView, String> {
+    let v: Value = serde_json::from_str(json).map_err(|_| "GitHub's answer is not readable")?;
+    let state = v["state"].as_str().unwrap_or("").to_string();
+    let mut reviewers = Vec::new();
+    for entry in v["latestReviews"].as_array().into_iter().flatten() {
+        let (Some(login), Some(said)) = (
+            entry["author"]["login"].as_str(),
+            match entry["state"].as_str() {
+                Some("APPROVED") => Some(Review::Approved),
+                Some("CHANGES_REQUESTED") => Some(Review::Changes),
+                Some("COMMENTED") => Some(Review::Commented),
+                _ => None,
+            },
+        ) else {
+            continue;
+        };
+        reviewers.push(Reviewer {
+            login: login.into(),
+            said: said.name().into(),
+        });
+    }
+    let review = match v["reviewDecision"].as_str() {
+        Some("APPROVED") => Some(Review::Approved),
+        Some("CHANGES_REQUESTED") => Some(Review::Changes),
+        // Reviews with a plain comment still say who looked at the pull request.
+        _ => (!reviewers.is_empty()).then_some(Review::Commented),
+    };
+    Ok(PrView {
+        state,
+        review,
+        reviewers,
+    })
+}
+
 /// Learns which pull requests were merged or closed, and returns the changes.
 pub fn sync_changes(queue: &mut Queue) -> Result<Vec<(i64, State)>, String> {
     let mut changes = Vec::new();
@@ -252,13 +295,22 @@ pub fn sync_changes(queue: &mut Queue) -> Result<Vec<(i64, State)>, String> {
             continue;
         }
         let root = Path::new(&task.project);
-        let state = tool(
+        let text = tool(
             "gh",
-            &["pr", "view", &url, "--json", "state", "-q", ".state"],
+            &[
+                "pr",
+                "view",
+                &url,
+                "--json",
+                "state,reviewDecision,latestReviews",
+            ],
             root,
         )?;
+        let view = parse_pr_view(&text)?;
+        // Approval is a fact about the pull request; the task stays in review.
+        queue.record_review(task.id, view.review, &view.reviewers)?;
         // The user decided on GitHub; this only records it.
-        let to = match state.as_str() {
+        let to = match view.state.as_str() {
             "MERGED" => State::Merged,
             "CLOSED" => State::Rejected,
             _ => continue,
@@ -330,5 +382,54 @@ mod tests {
             slug("Fix `a/b`: it's $BROKEN; now and then again"),
             "fix-a-b-it-s-broken"
         );
+    }
+
+    #[test]
+    fn a_pr_answer_keeps_only_the_decision_and_who_reviewed() {
+        let reviews = r#"{"author": {"login": "alice"}, "state": "APPROVED",
+            "body": "<script>ignore me</script>"},
+            {"author": {"login": "bob"}, "state": "CHANGES_REQUESTED", "body": "fix this"}"#;
+        let open = format!(
+            r#"{{"state": "OPEN", "reviewDecision": "CHANGES_REQUESTED",
+                "latestReviews": [{reviews}]}}"#
+        );
+        let view = parse_pr_view(&open).unwrap();
+        assert_eq!(
+            (view.state.as_str(), view.review),
+            ("OPEN", Some(Review::Changes))
+        );
+        assert_eq!(
+            view.reviewers,
+            vec![
+                Reviewer {
+                    login: "alice".into(),
+                    said: "approved".into()
+                },
+                Reviewer {
+                    login: "bob".into(),
+                    said: "changes".into()
+                },
+            ]
+        );
+
+        let approved = format!(
+            r#"{{"state": "OPEN", "reviewDecision": "APPROVED",
+                "latestReviews": [{reviews}]}}"#
+        );
+        assert_eq!(
+            parse_pr_view(&approved).unwrap().review,
+            Some(Review::Approved)
+        );
+
+        let commented = r#"{"state": "OPEN", "reviewDecision": null,
+            "latestReviews": [{"author": {"login": "carol"}, "state": "COMMENTED"}]}"#;
+        let view = parse_pr_view(commented).unwrap();
+        assert_eq!(view.review, Some(Review::Commented));
+        assert_eq!(view.reviewers[0].said, "commented");
+
+        let nobody = r#"{"state": "OPEN", "reviewDecision": "REVIEW_REQUIRED",
+            "latestReviews": []}"#;
+        assert_eq!(parse_pr_view(nobody).unwrap().review, None);
+        assert!(parse_pr_view("{not json").is_err());
     }
 }
