@@ -121,7 +121,12 @@ fn workers(list: &[WorkerInfo]) -> String {
             s.push_str("  |  ");
         }
         let tier = if w.local { "local" } else { "hosted" };
-        let task = w.task.map_or("-".into(), |id| format!("#{id}"));
+        let tasks: Vec<String> = w.tasks.iter().map(|id| format!("#{id}")).collect();
+        let task = if tasks.is_empty() {
+            "-".to_string()
+        } else {
+            tasks.join(" ")
+        };
         s.push_str(&format!(
             "{} {} {} {}",
             clean(&w.name),
