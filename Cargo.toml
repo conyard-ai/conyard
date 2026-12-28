@@ -11,6 +11,7 @@ repository = "https://github.com/conyard-ai/conyard"
 publish = false
 
 [workspace.dependencies]
+askama = "0.14"
 conyard-engine = { path = "crates/engine" }
 clap = { version = "4", features = ["derive"] }
 globset = { version = "0.4", default-features = false }
