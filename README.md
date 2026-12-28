@@ -37,17 +37,10 @@ Coding agents are quick to say "done, all tests pass". Sometimes that is not tru
 
 ## How it works
 
-```mermaid
-flowchart LR
-    T([Task]) --> B{Checks pass<br>before any change?}
-    B -- no --> Y([Needs you])
-    B -- yes --> A[Agent works<br>in a locked copy]
-    A --> V{Conyard's<br>own checks}
-    V -- rejected --> R[One repair turn]
-    R --> V
-    V -- still rejected --> Y
-    V -- proven --> P([Verified patch])
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/how-it-works-dark.svg">
+  <img src="assets/how-it-works-light.svg" alt="A first check on untouched code, the agent works in a locked copy, Conyard checks the result, and only a proven patch comes out. Rejected work gets one repair turn, then it needs you." width="100%">
+</picture>
 
 Nothing is applied to your project by itself. You get a patch, the check results and the reasons.
 
