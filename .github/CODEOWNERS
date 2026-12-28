@@ -1,0 +1,11 @@
+# The parts everything else depends on.
+/.github/        @masteroi
+/src/lock.rs     @masteroi
+/src/locks/      @masteroi
+/src/process.rs  @masteroi
+/src/verify.rs   @masteroi
+/src/check.rs    @masteroi
+/src/router.rs   @masteroi
+/src/settings.rs @masteroi
+/GOVERNANCE.md   @masteroi
+/SECURITY.md     @masteroi

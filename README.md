@@ -1,41 +1,117 @@
-# Conyard
+<div align="center">
 
-Takes a coding task, gives it to the cheapest model likely to finish it, proves the result with its own checks, and opens a pull request for review.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/brand/logo-dark.svg">
+  <img src="assets/brand/logo-light.svg" alt="Conyard" width="440">
+</picture>
 
-Status: M1 is built: one task, Hy4 Flash, checked in a locked copy. M2 (queue and more workers) is next.
+### AI agents propose. Conyard proves.
 
-- [docs/PLAN.md](docs/PLAN.md): design, rules and milestones. Read this first.
-- [docs/brief.md](docs/brief.md): goals, machines and measurements.
-- [docs/evidence](docs/evidence): independent designs, reviews and the two tested lock profiles.
+Give it a coding task. It hands the work to an AI agent you approved, locked in a copy of your project,<br>
+and accepts the result only when its own checks prove it.
 
-Tasks are GitHub issues, grouped by milestone.
+[![CI](https://github.com/masteroi/conyard/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/masteroi/conyard/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-Apache--2.0-F59E0B)](LICENSE)
+![Rust](https://img.shields.io/badge/Rust-1.101-0F172A?logo=rust)
+![Platform](https://img.shields.io/badge/platform-macOS-0F172A?logo=apple)
+![Status](https://img.shields.io/badge/status-early%20development-F59E0B)
 
-## Self-test
+[Quick start](#quick-start) · [How it works](#how-it-works) · [Roadmap](#roadmap) · [Contributing](CONTRIBUTING.md) · [Plan](docs/PLAN.md)
 
-```sh
-cargo run -- doctor            # tools, locks and one tiny call per approved worker
-cargo run -- doctor --offline  # the same without model calls
+</div>
+
+---
+
+## Why
+
+Coding agents are quick to say "done, all tests pass". Sometimes that is not true: a test was deleted, skipped or emptied, or the change does something else.
+
+**Conyard never takes an agent's word for it.** Plain code runs the process, the agent only does the work, and exit codes and diffs decide what counts.
+
+| | |
+|---|---|
+| 🔒 **Locked in** | The agent works in a copy, inside a macOS sandbox. Your other projects, SSH keys and git settings stay out of reach. |
+| 🧪 **Proven, not promised** | Checks run again on a clean copy, offline. A bug fix must bring a test that fails on the old code. |
+| 🕵️ **Hard to cheat** | Deleted, skipped, emptied or silenced tests are found and rejected, with the reason. |
+| 💸 **Small models first** | The goal is to use the cheapest model that fits, and to run a model only if you approved it. |
+
+## How it works
+
+```mermaid
+flowchart LR
+    T([Task]) --> B{Checks pass<br>before any change?}
+    B -- no --> Y([Needs you])
+    B -- yes --> A[Agent works<br>in a locked copy]
+    A --> V{Conyard's<br>own checks}
+    V -- rejected --> R[One repair turn]
+    R --> V
+    V -- still rejected --> Y
+    V -- proven --> P([Verified patch])
 ```
 
-The approved workers are listed in `~/.conyard/settings.toml`, created on the first run. A model that is not listed cannot run. A stopped Dell shows as `skip`, not as a failure.
+Nothing is applied to your project by itself. You get a patch, the check results and the reasons.
 
-## Run a task
+## Quick start
 
-Start inside the project folder. See `docs/task.example.toml` for the task file.
+You need macOS, Rust 1.101 and the [OpenCode](https://opencode.ai) CLI, signed in.
 
 ```sh
-conyard init
-git add .conyard/ && git commit -m "Add Conyard checks"
-conyard enable
-conyard run task.toml --project PATH
+git clone https://github.com/masteroi/conyard && cd conyard
+cargo install --path .
+conyard doctor --offline       # are the tools and locks fine?
 ```
 
-`conyard init` writes `.conyard/project.toml` with the checks. Commit `.conyard/` on the main branch so Conyard can read it. `conyard enable` shows the checks and asks you to approve them.
+`conyard doctor` without `--offline` also makes one tiny call to each approved model. The approved models are in `~/.conyard/settings.toml`, created on the first run. Change the list to the ones you use: a model that is not listed cannot run. `conyard run` uses the worker named `hy4-flash` unless you add `--worker NAME`.
 
-Exit code 0 means the result is verified. Exit code 1 means it needs you. Exit code 2 means Conyard could not run.
+Then, in a project of yours:
 
-The patch and logs are in `~/.conyard/runs`. Nothing is applied to the project automatically.
+```sh
+conyard init                                  # finds your tests, writes .conyard/
+git add .conyard && git commit -m "Add Conyard checks"   # on the main branch
+conyard enable                                # shows the checks and asks for approval
+conyard run task.toml
+```
 
-## Contributing
+A task is a short contract:
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems privately, see [SECURITY.md](SECURITY.md). Licensed under [Apache-2.0](LICENSE).
+```toml
+goal = "Session.is_expired treats a session that ends right now as expired."
+done_when = "A new test shows a session whose end time equals now is expired."
+paths = ["app/session.py"]
+kind = "code"
+bug = true
+```
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Verified |
+| 1 | Needs you, with the reason |
+| 2 | Conyard could not run |
+
+Patches and logs are kept in `~/.conyard/runs`. More options are in [docs/task.example.toml](docs/task.example.toml).
+
+## Roadmap
+
+Conyard is young. What works today is one task at a time, from the command line, with OpenCode.
+
+| | Milestone | Status |
+|---|---|---|
+| M0 | Foundation, CI, self-test | ✅ Done |
+| M1 | One task from start to finish | ✅ Done |
+| M2 | Queue, recovery, more workers, project map | ⏭️ Next |
+| M3 | Router and a 20-task benchmark: go or stop | Planned |
+| M4 | Claude through MCP, pull requests, GitHub issues | Planned |
+| M5 | Dashboard, task board, live view | Planned |
+| M6 | Conyard improves itself, releases | Planned |
+
+Follow it in the [milestones](https://github.com/masteroi/conyard/milestones). The design and the reasons behind it are in [docs/PLAN.md](docs/PLAN.md).
+
+## Join in
+
+Start with [CONTRIBUTING.md](CONTRIBUTING.md) and the [open issues](https://github.com/masteroi/conyard/issues). Tests use a fake agent, so working on Conyard costs no model usage. How decisions are made is in [GOVERNANCE.md](GOVERNANCE.md).
+
+Found a way out of a lock, or a cheat that passes? Please [report it privately](SECURITY.md).
+
+## License
+
+[Apache-2.0](LICENSE)
