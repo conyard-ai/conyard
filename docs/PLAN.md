@@ -1,5 +1,7 @@
 # Conyard plan
 
+> Pending: the per-project `.conyard/` folder and three open questions, see HANDOFF.md.
+
 Conyard takes a coding task, gives it to the cheapest model likely to finish it, proves the result with checks it runs itself, and opens a pull request. The user reviews and merges.
 
 **One rule above all: the agent proposes, Conyard decides.** A model's claim never changes a task's state. Only exit codes, diffs and recorded events do.
