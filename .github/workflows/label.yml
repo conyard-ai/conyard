@@ -1,13 +1,20 @@
 name: Labels
-# This event may write to pull requests from forks too. So it must never check out or run
-# anything from the pull request: the checkout below is our own develop branch.
+# Gives new pull requests an assignee, labels and a milestone. It runs our own code from
+# develop, reads only numbers and labels, and never checks out a pull request. GitHub blocks
+# the more direct pull_request_target on public repositories, for good reason.
 on:
-  pull_request_target:
-    types: [opened, reopened]
+  workflow_run:
+    workflows: [CI]
+    types: [requested]
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
 permissions:
   contents: read
   issues: write
   pull-requests: write
+concurrency:
+  group: labels
 jobs:
   label:
     runs-on: ubuntu-latest
@@ -17,10 +24,8 @@ jobs:
         with:
           ref: develop
           persist-credentials: false
-      - run: scripts/label-pr.sh "$NUMBER"
+      - run: scripts/label-new-prs.sh
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          NUMBER: ${{ github.event.pull_request.number }}
           ASSIGNEE: ${{ vars.PR_ASSIGNEE }}
-          AI_REVIEW: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
