@@ -206,7 +206,7 @@ Each ends with something usable and a check that proves it.
 
 | | Builds | Done when |
 |---|---|---|
-| M0 | Private repo, CI (fmt, clippy, tests), self-test for sandbox and CLIs | CI is green; self-test passes on this Mac |
+| M0 | Repo, CI (fmt, clippy, tests), self-test for sandbox and CLIs | CI is green; self-test passes on this Mac |
 | M1 | `project.toml`, `conyard init` without AI, `conyard run`: one task, Hy4 Flash, isolated copy, locked checks, diff | Fixes the planted bug in a Python app; a cheating fake agent is rejected |
 | M2 | Database, queue, attempts, recovery, Claude and Dell workers, project map and task packages | Killing Conyard mid-run loses nothing and leaves no processes |
 | M3 | Router, usage tracking, 20-task benchmark from the command line | Numbers for section 1: **go or stop** |
