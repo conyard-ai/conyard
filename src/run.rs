@@ -432,6 +432,14 @@ fn new_id() -> String {
     format!("{}-{}", now.as_secs(), std::process::id())
 }
 
+/// The process id in a `<seconds>-<pid>` name made by `new_id`, or None for any other name.
+pub fn work_id_pid(name: &str) -> Option<u32> {
+    let (seconds, pid) = name.split_once('-')?;
+    let seconds: u64 = seconds.parse().ok()?;
+    let pid: u32 = pid.parse().ok()?;
+    (format!("{seconds}-{pid}") == name).then_some(pid)
+}
+
 fn print_accepted(a: &Accepted, patch: &Path, id: i64) {
     let diff = fs::read(patch).unwrap_or_default();
     println!("\n{}", String::from_utf8_lossy(&diff).trim_end());
