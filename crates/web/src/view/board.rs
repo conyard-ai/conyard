@@ -157,13 +157,24 @@ struct Live<'a> {
     strip: &'a Strip<'a>,
 }
 
+/// The plain text for every task a worker does now.
+fn task_line(tasks: &[i64]) -> String {
+    match tasks {
+        [] => "No task".into(),
+        [id] => format!("Task #{id}"),
+        ids => format!(
+            "Tasks {}",
+            ids.iter()
+                .map(|id| format!("#{id}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
 /// What each worker does now, in the order of the settings.
 fn current(data: &overview::Overview) -> Vec<String> {
-    let task = |w: &overview::WorkerInfo| {
-        w.task
-            .map_or("No task".to_string(), |id| format!("Task #{id}"))
-    };
-    data.workers.iter().map(task).collect()
+    data.workers.iter().map(|w| task_line(&w.tasks)).collect()
 }
 
 fn strip_of<'a>(data: &'a overview::Overview, current: &'a [String]) -> Strip<'a> {
@@ -205,6 +216,7 @@ mod tests {
         overview::Card {
             id,
             goal: format!("Goal {id}"),
+            done_when: "checks pass".into(),
             priority,
             project: "demo-shop".into(),
             issue: None,
@@ -213,10 +225,14 @@ mod tests {
             worker: Some("w".into()),
             local: Some(true),
             seconds: None,
+            waiting: Some(10),
             attempt: None,
             step: None,
+            recent_steps: Vec::new(),
             took: None,
             checks: None,
+            tokens_in: 0,
+            tokens_out: 0,
             flags: Vec::new(),
             pull_request: None,
             changed_at,
@@ -274,5 +290,13 @@ mod tests {
                 .contains("1 rejected · 1 cancelled")
         );
         assert!(!ids("done").contains(&4) && !ids("done").contains(&5));
+    }
+
+    #[test]
+    fn the_strip_names_every_task_a_worker_does() {
+        assert_eq!(task_line(&[]), "No task");
+        assert_eq!(task_line(&[8]), "Task #8");
+        assert_eq!(task_line(&[8, 9]), "Tasks #8, #9");
+        assert_eq!(task_line(&[8, 9, 10]), "Tasks #8, #9, #10");
     }
 }

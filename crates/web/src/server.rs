@@ -13,22 +13,34 @@ use axum::{
     response::{Html, IntoResponse, Response},
     routing::{get, post},
 };
-use conyard_engine::overview;
+use conyard_engine::{
+    overview, publish,
+    queue::{Queue, State as TaskState},
+    story,
+};
 use std::{
+    collections::HashSet,
     net::SocketAddr,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
+/// The first look comes soon after start; later looks are a minute apart.
+const FIRST_LOOK: Duration = Duration::from_secs(5);
+const LOOK_EVERY: Duration = Duration::from_secs(60);
+
 /// Built into the program, so nothing on disk can change them.
-const CSS: [(&str, &str); 5] = [
+const CSS: [(&str, &str); 6] = [
     ("tokens.css", include_str!("../assets/tokens.css")),
     ("parts.css", include_str!("../assets/parts.css")),
     ("layout.css", include_str!("../assets/layout.css")),
     ("strip.css", include_str!("../assets/strip.css")),
     ("board.css", include_str!("../assets/board.css")),
+    ("panel.css", include_str!("../assets/panel.css")),
 ];
 const FAVICON: &[u8] = include_bytes!("../../../assets/brand/favicon.ico");
 const BOARD_JS: &str = include_str!("../assets/board.js");
+const PANEL_JS: &str = include_str!("../assets/panel.js");
 const CSP: &str = "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
 /// Shared state for the router. Never derive Debug: it holds the login token.
@@ -69,6 +81,7 @@ pub async fn start(home: &Path, port: u16) -> Result<(), String> {
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .map_err(|e| format!("cannot listen on {addr}: {e}"))?;
+    tokio::spawn(watch_pull_requests(home.into()));
     axum::serve(listener, router(state))
         .with_graceful_shutdown(shutdown())
         .await
@@ -79,12 +92,63 @@ async fn shutdown() {
     let _ = tokio::signal::ctrl_c().await;
 }
 
+/// Watches GitHub for merged pull requests without ever stopping the server.
+async fn watch_pull_requests(home: PathBuf) {
+    tokio::time::sleep(FIRST_LOOK).await;
+    let mut seen = HashSet::new();
+    loop {
+        let here = home.clone();
+        let done = tokio::task::spawn_blocking(move || ask_about_pull_requests(&here)).await;
+        match done {
+            Ok(Ok(())) => {}
+            Ok(Err(why)) => print_once(&mut seen, &why),
+            Err(why) => print_once(&mut seen, &format!("the pull request check failed: {why}")),
+        }
+        tokio::time::sleep(LOOK_EVERY).await;
+    }
+}
+
+/// Opens the queue and asks GitHub only when a task in review has a pull request.
+fn ask_about_pull_requests(home: &Path) -> Result<(), String> {
+    let cards = overview::read(home)?.cards;
+    let waiting: Vec<_> = cards
+        .iter()
+        .map(|c| (c.state, c.pull_request.is_some()))
+        .collect();
+    if !anything_to_ask(&waiting) {
+        return Ok(());
+    }
+    publish::sync(&mut Queue::open(home)?)
+}
+
+/// The decision to ask GitHub, pure so it needs neither a queue nor a network.
+fn anything_to_ask(waiting: &[(TaskState, bool)]) -> bool {
+    waiting
+        .iter()
+        .any(|(state, has_pr)| *state == TaskState::Review && *has_pr)
+}
+
+/// The stable part of an error, before the details that change between tries.
+fn error_kind(why: &str) -> &str {
+    why.split(':').next().unwrap_or(why).trim()
+}
+
+/// Prints each kind of error once, so a long outage does not flood the log.
+fn print_once(seen: &mut HashSet<String>, why: &str) {
+    let kind = error_kind(why);
+    if !kind.is_empty() && seen.insert(kind.to_string()) {
+        eprintln!("{why}");
+    }
+}
+
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/", get(board))
         .route("/login", get(auth::login_page).post(auth::login))
         .route("/logout", post(auth::logout))
         .route("/events", get(stream::events))
+        .route("/tasks/{id}", get(task))
+        .route("/tasks/{id}/events", get(stream::task_events))
         .route("/favicon.ico", get(favicon))
         .route("/assets/{name}", get(asset))
         .layer(middleware::from_fn_with_state(state.clone(), guard))
@@ -200,6 +264,36 @@ async fn board(State(state): State<AppState>) -> Response {
     }
 }
 
+/// One task's panel. Unknown or non-numeric ids get a 404 page.
+async fn task(State(state): State<AppState>, UrlPath(id): UrlPath<String>) -> Response {
+    let Ok(id) = id.parse::<i64>() else {
+        return not_found();
+    };
+    let home = state.home;
+    let made = tokio::task::spawn_blocking(move || -> Result<Option<String>, String> {
+        if !story::exists(&home, id).unwrap_or(false) {
+            return Ok(None);
+        }
+        view::panel::page(&story::read(&home, id)?).map(Some)
+    });
+    match made.await {
+        Ok(Ok(Some(html))) => Html(html).into_response(),
+        Ok(Ok(None)) => not_found(),
+        _ => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "The task cannot be read.",
+        )
+            .into_response(),
+    }
+}
+
+fn not_found() -> Response {
+    match view::panel::not_found() {
+        Ok(html) => (StatusCode::NOT_FOUND, Html(html)).into_response(),
+        Err(_) => (StatusCode::NOT_FOUND, "Not found.").into_response(),
+    }
+}
+
 async fn favicon() -> Response {
     ([(header::CONTENT_TYPE, "image/x-icon")], FAVICON).into_response()
 }
@@ -207,10 +301,44 @@ async fn favicon() -> Response {
 async fn asset(UrlPath(name): UrlPath<String>) -> Response {
     let (kind, body) = if name == "board.js" {
         ("text/javascript; charset=utf-8", BOARD_JS)
+    } else if name == "panel.js" {
+        ("text/javascript; charset=utf-8", PANEL_JS)
     } else if let Some((_, css)) = CSS.iter().find(|(n, _)| *n == name) {
         ("text/css; charset=utf-8", *css)
     } else {
         return (StatusCode::NOT_FOUND, "Not found.").into_response();
     };
     ([(header::CONTENT_TYPE, kind)], body).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn asks_github_only_for_review_tasks_with_a_pull_request() {
+        assert!(!anything_to_ask(&[]));
+        assert!(!anything_to_ask(&[
+            (TaskState::Review, false),
+            (TaskState::Running, true),
+            (TaskState::Merged, true),
+        ]));
+        assert!(anything_to_ask(&[
+            (TaskState::Running, true),
+            (TaskState::Review, true)
+        ]));
+    }
+
+    #[test]
+    fn each_kind_of_error_is_remembered_once() {
+        assert_eq!(
+            error_kind("gh pr view failed: network down"),
+            "gh pr view failed"
+        );
+        let mut seen = HashSet::new();
+        print_once(&mut seen, "gh pr view failed: network down");
+        print_once(&mut seen, "gh pr view failed: timed out");
+        print_once(&mut seen, "cannot open the task database: locked");
+        assert_eq!(seen.len(), 2);
+    }
 }

@@ -1,0 +1,99 @@
+'use strict';
+
+// Task panel: filter and order the log locally, live update #live-story from SSE.
+// JS only moves things; all untrusted text is escaped by Askama.
+const status = () => document.getElementById('status');
+const story = () => document.getElementById('live-story');
+const KEY = 'conyard-theme';
+
+function openDetails(host) {
+  const keys = new Set();
+  host.querySelectorAll('details').forEach(d => {
+    if (d.open) keys.add(d.querySelector('summary').textContent.trim());
+  });
+  return keys;
+}
+
+function apply(html) {
+  const host = story();
+  const oldOpen = openDetails(host);
+  const top = host.scrollTop;
+  const pageY = scrollY;
+  const tpl = document.createElement('template');
+  tpl.innerHTML = html;
+  host.replaceChildren(tpl.content);
+  host.querySelectorAll('details').forEach(d => {
+    if (oldOpen.has(d.querySelector('summary').textContent.trim())) d.open = true;
+  });
+  host.scrollTop = top;
+  scrollTo(0, pageY);
+  filterLog();
+  orderLog();
+}
+
+const KINDS = { all: null, step: 'step', check: 'check', decision: 'decision' };
+
+function filterLog() {
+  const want = KINDS[document.getElementById('log-filter').value];
+  document.querySelectorAll('#log > li').forEach(li => {
+    li.hidden = want !== null && li.dataset.kind !== want;
+  });
+}
+
+let newest = false;
+
+function orderLog() {
+  const log = document.getElementById('log');
+  if (!log) return;
+  const rows = Array.from(log.children);
+  rows.sort((a, b) => newest
+    ? Number(b.dataset.at) - Number(a.dataset.at)
+    : Number(a.dataset.at) - Number(b.dataset.at));
+  rows.forEach(r => log.append(r));
+}
+
+function connect() {
+  const address = story().dataset.events;
+  if (!address) return;
+  const es = new EventSource(address);
+  es.onopen = () => {
+    status().textContent = 'Live';
+    status().classList.remove('offline');
+  };
+  es.onmessage = e => {
+    try { apply(JSON.parse(e.data)); } catch (_) { /* keep the last story */ }
+  };
+  es.onerror = () => {
+    status().textContent = 'Not connected, trying again';
+    status().classList.add('offline');
+  };
+}
+
+function setTheme(dark) {
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  const btn = document.getElementById('theme');
+  btn.setAttribute('aria-label', dark ? 'Switch to light theme' : 'Switch to dark theme');
+  document.getElementById('theme-text').textContent = dark ? 'Light' : 'Dark';
+}
+
+const saved = (() => {
+  try { return localStorage.getItem(KEY); } catch (_) { return null; }
+})();
+setTheme(saved ? saved === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches);
+document.getElementById('theme').addEventListener('click', () => {
+  const dark = document.documentElement.dataset.theme !== 'dark';
+  setTheme(dark);
+  try { localStorage.setItem(KEY, dark ? 'dark' : 'light'); } catch (_) { /* private mode */ }
+});
+
+document.getElementById('log-filter').addEventListener('change', filterLog);
+document.getElementById('log-order').addEventListener('click', () => {
+  newest = !newest;
+  const btn = document.getElementById('log-order');
+  btn.textContent = newest ? 'Oldest first' : 'Newest first';
+  btn.setAttribute('aria-label', newest ? 'Show oldest entries first' : 'Show newest entries first');
+  orderLog();
+});
+filterLog();
+orderLog();
+connect();

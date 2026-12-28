@@ -18,6 +18,7 @@ pub mod runner;
 pub mod settings;
 pub mod setup;
 pub mod sources;
+pub mod story;
 pub mod usage;
 pub mod verify;
 pub mod work;

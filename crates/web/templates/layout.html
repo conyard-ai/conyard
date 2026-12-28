@@ -3,24 +3,24 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Conyard — board</title>
+  <title>{% block title %}Conyard — board{% endblock %}</title>
   <link rel="stylesheet" href="/assets/tokens.css">
   <link rel="stylesheet" href="/assets/parts.css">
   <link rel="stylesheet" href="/assets/layout.css">
-  <link rel="stylesheet" href="/assets/strip.css">
-  <link rel="stylesheet" href="/assets/board.css">
-  <script src="/assets/board.js" defer></script>
+  {% block styles %}<link rel="stylesheet" href="/assets/strip.css">
+  <link rel="stylesheet" href="/assets/board.css">{% endblock %}
+  {% block scripts %}<script src="/assets/board.js" defer></script>{% endblock %}
 </head>
 <body>
-  <a class="skip" href="#board">Skip to board</a>
+  <a class="skip" href="{% block skip %}#board{% endblock %}">Skip to content</a>
   <div class="app">
     <header class="top">
       <div class="brand">
         <svg class="mark" viewBox="0 0 64 64" role="img" aria-label="Conyard"><title>Conyard</title><path d="M45 13.500L32 6 9.500 19v26L32 58 54.500 45" fill="none" stroke="var(--mark-ink)" stroke-width="8" stroke-linejoin="round" stroke-linecap="round"/><path d="M22 32l9 9 26-23" fill="none" stroke="var(--amber)" stroke-width="8" stroke-linejoin="round" stroke-linecap="round" transform="translate(0 1)"/></svg>
         <span>Conyard</span>
       </div>
-      <span class="project-tag">board</span>
-      <nav aria-label="Primary"><a href="/" aria-current="page">Board</a></nav>
+      <span class="project-tag">{% block tag %}board{% endblock %}</span>
+      <nav aria-label="Primary">{% block nav %}<a href="/" aria-current="page">Board</a>{% endblock %}</nav>
       <span class="spacer"></span>
       <span id="status" class="status" role="status" aria-live="polite">Live</span>
       <form method="post" action="/logout"><button type="submit" class="theme-btn">Sign out</button></form>
