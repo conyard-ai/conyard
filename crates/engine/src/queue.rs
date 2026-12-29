@@ -534,6 +534,21 @@ impl Queue {
         owner: &Owner,
         base_of: impl Fn(&Task) -> Result<(String, String), String>,
     ) -> Result<Option<Claim>, String> {
+        self.claim_only(only, None, owner, base_of)
+    }
+
+    /// Takes the next task that this worker may run now, or the given one.
+    /// `worker` is the name and model of the one worker named by `conyard work --only`.
+    /// A queued task that names another worker is left where it is and blocks nothing:
+    /// the tasks behind it are the next to be considered. A task without a named
+    /// worker runs with it. `None` lets every task run, as before.
+    pub fn claim_only(
+        &mut self,
+        only: Option<i64>,
+        worker: Option<(&str, &str)>,
+        owner: &Owner,
+        base_of: impl Fn(&Task) -> Result<(String, String), String>,
+    ) -> Result<Option<Claim>, String> {
         let tx = self.write()?;
         // A result that waits for review counts too: a second change of the same files
         // would start from old code and conflict with it. A task the user asks for by
@@ -548,14 +563,20 @@ impl Queue {
             "WHERE t.state = 'queued' ORDER BY t.priority, t.id",
             [],
         )?;
-        let next = waiting.into_iter().find(|t| {
-            let blocks = |b: &&Task| {
-                (only.is_none() || b.state != Review)
-                    && b.project == t.project
-                    && overlap(&b.contract.paths, &t.contract.paths)
-            };
-            only.is_none_or(|id| id == t.id) && busy.iter().find(blocks).is_none()
-        });
+        let next = waiting
+            .into_iter()
+            .filter(|t| match worker {
+                None => true,
+                Some((name, model)) => t.worker.as_deref().is_none_or(|w| w == name || w == model),
+            })
+            .find(|t| {
+                let blocks = |b: &&Task| {
+                    (only.is_none() || b.state != Review)
+                        && b.project == t.project
+                        && overlap(&b.contract.paths, &t.contract.paths)
+                };
+                only.is_none_or(|id| id == t.id) && busy.iter().find(blocks).is_none()
+            });
         let Some(task) = next else {
             return Ok(None);
         };
@@ -1041,12 +1062,22 @@ mod tests {
     }
 
     fn add(q: &mut Queue, key: &str, paths: &str, priority: i64) -> i64 {
+        add_worker(q, key, paths, priority, None)
+    }
+
+    fn add_worker(
+        q: &mut Queue,
+        key: &str,
+        paths: &str,
+        priority: i64,
+        worker: Option<&str>,
+    ) -> i64 {
         let new = New {
             project: Path::new("/p"),
             source: "test",
             source_key: key,
             contract: &contract(paths),
-            worker: None,
+            worker,
             priority,
         };
         q.add(&new).unwrap().0
@@ -1058,6 +1089,15 @@ mod tests {
             started: "x".into(),
         };
         q.claim(None, &owner, |_| Ok(("w".into(), "sha".into())))
+            .unwrap()
+    }
+
+    fn claim_only(q: &mut Queue, worker: Option<(&str, &str)>) -> Option<Claim> {
+        let owner = Owner {
+            pid: 1,
+            started: "x".into(),
+        };
+        q.claim_only(None, worker, &owner, |_| Ok(("w".into(), "sha".into())))
             .unwrap()
     }
 
@@ -1090,6 +1130,28 @@ mod tests {
         assert_eq!(claim(&mut q).unwrap().task.id, high);
         assert_eq!(claim(&mut q).unwrap().task.id, low);
         assert!(claim(&mut q).is_none(), "{same} overlaps {high}");
+    }
+
+    #[test]
+    fn a_named_worker_runs_its_tasks_and_the_ones_without_a_worker() {
+        let (_home, mut q) = open();
+        // Most urgent, but it names another worker and touches the same files as `mine`.
+        let other = add_worker(&mut q, "other", "'src/m.rs'", 0, Some("bob"));
+        let mine = add_worker(&mut q, "mine", "'src/m.rs'", 1, Some("fix"));
+        let free = add_worker(&mut q, "free", "'src/f.rs'", 2, None);
+        let worker = Some(("fix", "the-model"));
+
+        // The other worker's task is skipped, and it must not block the next one.
+        assert_eq!(claim_only(&mut q, worker).unwrap().task.id, mine);
+        // A task without a named worker runs with the named one.
+        assert_eq!(claim_only(&mut q, worker).unwrap().task.id, free);
+        // Nothing else belongs to this worker.
+        assert!(claim_only(&mut q, worker).is_none());
+        assert_eq!(
+            q.task(other).unwrap().state,
+            State::Queued,
+            "{other} must wait for its own worker"
+        );
     }
 
     #[test]

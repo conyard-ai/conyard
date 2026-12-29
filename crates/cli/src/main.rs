@@ -92,6 +92,9 @@ enum Command {
         /// Open a pull request for every proven task
         #[arg(long)]
         publish: bool,
+        /// Run only the tasks of this approved worker
+        #[arg(long)]
+        only: Option<String>,
     },
     /// Open a pull request for a proven task
     Publish { id: i64 },
@@ -168,7 +171,11 @@ fn main() -> ExitCode {
             (None, None) => Err("name a task file or an issue".into()),
         }
         .map(|()| true),
-        Command::Work { watch, publish } => work::work(watch, publish),
+        Command::Work {
+            watch,
+            publish,
+            only,
+        } => work::work(watch, publish, only.as_deref()),
         Command::Publish { id } => work::publish(id).map(|()| true),
         Command::Review {
             number,
