@@ -25,28 +25,29 @@
 .part-empty { background: var(--surface-2); border: 1px dashed var(--line); color: var(--muted); }
 .part-error { background: var(--bad-soft); border: 1px solid var(--bad); color: var(--bad); }
 .part-empty__msg, .part-error__msg { margin: 0; font-size: 11px; line-height: 1.4; }
+
 /* Login page (docs/UI.md). Colours only from tokens.css, so both themes work. */
 .login { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 var(--sans); }
 .login__main { min-height: 100vh; box-sizing: border-box; display: flex; flex-direction: column;
   align-items: center; justify-content: center; gap: 12px; padding: 24px 16px; }
-.card { width: 100%; max-width: 340px; box-sizing: border-box; display: flex; flex-direction: column;
+.login-card { width: 100%; max-width: 340px; box-sizing: border-box; display: flex; flex-direction: column;
   gap: 12px; padding: 24px; text-align: center; background: var(--surface);
   border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow); }
-.card .mark { width: 40px; height: 40px; margin: 0 auto; }
-.card__name { margin: 0; font: 700 18px/1.3 var(--sans); }
-.card__line { margin: 0; color: var(--muted); font-size: 12px; }
-.card label { align-self: flex-start; font: 600 12px/1.35 var(--sans); }
-.card__field { width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid var(--line);
+.login-card .mark { width: 40px; height: 40px; margin: 0 auto; }
+.login-card__name { margin: 0; font: 700 18px/1.3 var(--sans); }
+.login-card__line { margin: 0; color: var(--muted); font-size: 12px; }
+.login-card label { align-self: flex-start; font: 600 12px/1.35 var(--sans); }
+.login-card__field { width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid var(--line);
   border-radius: 5px; background: var(--surface-2); color: var(--text); font: 14px/1.4 var(--sans); }
-.card__field:focus-visible { outline: 2px solid var(--amber-text); outline-offset: 2px; }
-.card__error { margin: 0; padding: 8px 10px; text-align: left; font-size: 12px; line-height: 1.4;
+.login-card__field:focus-visible { outline: 2px solid var(--amber-text); outline-offset: 2px; }
+.login-card__error { margin: 0; padding: 8px 10px; text-align: left; font-size: 12px; line-height: 1.4;
   background: var(--bad-soft); border: 1px solid var(--bad); border-radius: 5px; color: var(--bad); }
-.card__submit { width: 100%; }
-.card__hint { margin: 0; max-width: 340px; text-align: center; color: var(--muted); font-size: 12px; }
+.login-card__submit { width: 100%; }
+.login-card__hint { margin: 0; max-width: 340px; text-align: center; color: var(--muted); font-size: 12px; }
 /* Keeps the username field out of sight but inside the form, so password managers can save it. */
 .visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
   border: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 @media (max-width: 420px) {
   .login__main { padding: 16px 12px; }
-  .card { padding: 16px; }
+  .login-card { padding: 16px; }
 }

@@ -46,10 +46,10 @@ fn login_card_shows_the_mark_the_name_and_one_short_sentence() {
         "the mark of parts/mark.html is missing: {html}"
     );
     assert!(
-        html.contains("<h1 class=\"card__name\">Conyard</h1>"),
+        html.contains("<h1 class=\"login-card__name\">Conyard</h1>"),
         "{html}"
     );
-    let open = "card__line\">";
+    let open = "login-card__line\">";
     let at = html.find(open).expect("the card has one sentence");
     let sentence = html[at + open.len()..].split_once("</p>").unwrap().0;
     assert!(
@@ -77,9 +77,9 @@ fn token_field_and_hidden_username_work_for_password_managers() {
     );
     assert!(html.contains("autocomplete=\"username\""), "{html}");
     assert!(html.contains("class=\"visually-hidden\""), "{html}");
-    assert!(html.contains("card__submit"), "{html}");
+    assert!(html.contains("login-card__submit"), "{html}");
     assert!(
-        rule(&css(PARTS_CSS), ".card__submit").contains("width: 100%"),
+        rule(&css(PARTS_CSS), ".login-card__submit").contains("width: 100%"),
         "button not full width"
     );
     assert!(
@@ -140,4 +140,26 @@ fn login_styles_use_only_tokens_and_fit_a_narrow_screen() {
         parts_css.contains("@media"),
         "no narrow-screen rule in {PARTS_CSS}"
     );
+}
+
+/// parts.css is on every page, so a name from the board would change its cards.
+#[test]
+fn login_styles_do_not_touch_the_board() {
+    let board = css("assets/board.css");
+    let parts_css = css(PARTS_CSS);
+    let login = parts_css.split("/* Login page").nth(1).unwrap();
+    for name in login.split('.').skip(1) {
+        let name: String = name
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || "-_".contains(*c))
+            .collect();
+        // Numbers such as `1.4` are no class names.
+        if !name.starts_with(|c: char| c.is_alphabetic()) || name == "css" {
+            continue;
+        }
+        assert!(
+            !board.contains(&format!(".{name} ")),
+            "the board uses .{name} too"
+        );
+    }
 }

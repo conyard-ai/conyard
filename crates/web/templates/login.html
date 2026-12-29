@@ -10,20 +10,20 @@
 <body class="login">
 <a class="skip" href="#main">Skip to sign in</a>
 <main id="main" class="login__main">
-  <form method="post" action="/login" class="card">
+  <form method="post" action="/login" class="login-card">
     <svg class="mark" viewBox="0 0 64 64" role="img" aria-label="Conyard"><title>Conyard</title><path d="M45 13.500L32 6 9.500 19v26L32 58 54.500 45" fill="none" stroke="var(--mark-ink)" stroke-width="8" stroke-linejoin="round" stroke-linecap="round"/><path d="M22 32l9 9 26-23" fill="none" stroke="var(--amber)" stroke-width="8" stroke-linejoin="round" stroke-linecap="round" transform="translate(0 1)"/></svg>
-    <h1 class="card__name">Conyard</h1>
-    <p class="card__line">Enter your login token to open the board.</p>
+    <h1 class="login-card__name">Conyard</h1>
+    <p class="login-card__line">Enter your login token to open the board.</p>
     {% if !error.is_empty() %}
-    <p id="token-error" role="alert" class="card__error">{{ error }}</p>
+    <p id="token-error" role="alert" class="login-card__error">{{ error }}</p>
     {% endif %}
     <label for="token">Login token</label>
-    <input id="token" name="token" type="password" class="card__field" autocomplete="current-password" required
+    <input id="token" name="token" type="password" class="login-card__field" autocomplete="current-password" required
       {% if !error.is_empty() %}aria-invalid="true" aria-describedby="token-error"{% endif %}>
-    <input name="username" value="conyard" autocomplete="username" class="visually-hidden">
-    <button type="submit" class="btn btn--primary card__submit">Sign in</button>
+    <input name="username" value="conyard" autocomplete="username" class="visually-hidden" tabindex="-1" aria-hidden="true">
+    <button type="submit" class="btn btn--primary login-card__submit">Sign in</button>
   </form>
-  <p class="card__hint">The token is in the file web-token in the Conyard folder, usually ~/.conyard/web-token.</p>
+  <p class="login-card__hint">The token is in the file web-token in the Conyard folder, usually ~/.conyard/web-token.</p>
 </main>
 </body>
 </html>
