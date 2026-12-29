@@ -8,6 +8,7 @@ use crate::{
     login,
     project::{Config, Project, TestFormat},
     queue::{Claim, Queue, State},
+    refusal::Refusal,
     runner::{self, LocalProvider, OpenCode, Progress, Reply, Stop},
     settings::{self, Cli, Settings, Worker},
     verify::{Accepted, Verdict, Verifier},
@@ -190,6 +191,8 @@ pub fn agent<'a>(
 pub enum Halt {
     /// One plain reason or question for the user.
     Ask(String),
+    /// Only the connection failed: try the same task again after a pause.
+    Later(String),
     /// Conyard is stopping, or the task was cancelled.
     Told,
 }
@@ -238,7 +241,7 @@ pub fn execute(
     )?;
     let reason = match &outcome {
         Ok(_) => None,
-        Err(Halt::Ask(why)) => Some(why.as_str()),
+        Err(Halt::Ask(why)) | Err(Halt::Later(why)) => Some(why.as_str()),
         Err(Halt::Told) => Some("stopped"),
     };
     let result = json!({
@@ -262,6 +265,8 @@ pub fn execute(
     match &outcome {
         Ok(accepted) => print_accepted(accepted, &run_dir.join(PATCH), claim.task.id),
         Err(Halt::Ask(reason)) => println!("\nNEEDS YOU: {reason}"),
+        // `next` prints the one line about the pause and when the task goes on.
+        Err(Halt::Later(_)) => {}
         Err(Halt::Told) => println!("\nStopped."),
     }
     println!(
@@ -395,6 +400,8 @@ fn attempt(job: &Job, progress: &mut Progress) -> Result<Result<Accepted, Halt>,
             verifier.keep_unfinished();
             return if stop == Stop::Told {
                 Ok(Err(Halt::Told))
+            } else if let Some(why) = later_reason(&stop, progress) {
+                Ok(Err(Halt::Later(why)))
             } else {
                 ask(stop.reason())
             };
@@ -423,6 +430,24 @@ fn attempt(job: &Job, progress: &mut Progress) -> Result<Result<Accepted, Halt>,
     ask(format!(
         "{last}\nThe agent's last words, not checked: {said}"
     ))
+}
+
+/// Sorts a stop into a connection problem to retry later, or nothing to postpone.
+/// Only silence and a provider that is down or too fast get another try by themselves:
+/// wrong keys, used-up plans, loops and limits need the user. The reason is fixed
+/// wording, never the provider's message, which may hold a key. Pure: no files, no state.
+fn later_reason(stop: &Stop, progress: &Progress) -> Option<String> {
+    if *stop == Stop::Silence {
+        return Some(stop.reason());
+    }
+    if matches!(stop, Stop::Crash(_)) {
+        return match progress.refusal {
+            Some(Refusal::ProviderDown) => Some("the provider was down".into()),
+            Some(Refusal::TooFast) => Some("the provider was answering too fast".into()),
+            _ => None,
+        };
+    }
+    None
 }
 
 fn baseline(job: &Job) -> Result<Report, String> {
@@ -565,6 +590,44 @@ mod tests {
         let why = choose(Some("mine"), Reply::Silent).unwrap_err();
         assert!(why.contains("does not answer"), "{why}");
         assert_eq!(choose(Some("hosted"), Reply::Refused).unwrap(), "hosted");
+    }
+
+    #[test]
+    fn only_silence_and_connection_refusals_are_sorted_to_later() {
+        let crash = || Stop::Crash("the agent failed: boom".into());
+        for (refusal, later) in [
+            (Some(Refusal::ProviderDown), true),
+            (Some(Refusal::TooFast), true),
+            (Some(Refusal::WrongKey), false),
+            (Some(Refusal::UsedUp), false),
+            (Some(Refusal::NoMoney), false),
+            (Some(Refusal::Unknown), false),
+            (None, false),
+        ] {
+            let mut progress = Progress::default();
+            progress.refusal = refusal;
+            assert_eq!(
+                later_reason(&crash(), &progress).is_some(),
+                later,
+                "{refusal:?}"
+            );
+        }
+        let plain = Progress::default();
+        assert_eq!(
+            later_reason(&Stop::Silence, &plain).as_deref(),
+            Some("the agent stopped answering")
+        );
+        for stop in [
+            Stop::Finished,
+            Stop::Time,
+            Stop::Loop("x".into()),
+            Stop::Tokens,
+            Stop::Told,
+        ] {
+            let mut progress = Progress::default();
+            progress.refusal = Some(Refusal::ProviderDown);
+            assert_eq!(later_reason(&stop, &progress), None, "{stop:?}");
+        }
     }
 
     #[test]

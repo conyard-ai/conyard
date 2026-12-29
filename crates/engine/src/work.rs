@@ -19,7 +19,7 @@ use std::{
     process::{Child, Command, Stdio},
     sync::atomic::{AtomicBool, AtomicU32, Ordering},
     thread,
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 /// Whether a task still counts as open: not merged, rejected or cancelled.
@@ -70,6 +70,34 @@ impl Backoff {
         self.errors = 0;
         self.last = None;
     }
+}
+
+/// Connection pauses start at one minute, doubled each time up to 30 minutes.
+/// After 8 in a row there is no pause: ask the user instead. Pure: no files, no state.
+const FIRST_LATER: u64 = 60;
+const MAX_LATER: u64 = 30 * 60;
+const MAX_LATER_TRIES: i64 = 8;
+
+fn later_pause(tries: i64) -> Option<Duration> {
+    (tries < MAX_LATER_TRIES).then(|| {
+        let doubled = 2_u64.saturating_pow(tries.clamp(0, 10) as u32);
+        Duration::from_secs(FIRST_LATER.saturating_mul(doubled).min(MAX_LATER))
+    })
+}
+
+/// One line with the reason and how long until the task goes on. Pure: no files, no state.
+fn later_line(id: i64, why: &str, pause: Duration) -> String {
+    format!(
+        "Task {id} tries again in {} min because {why}.",
+        pause.as_secs() / 60
+    )
+}
+
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
 }
 
 /// Sleeps through `seconds`, and leaves at once when the user presses Ctrl-C.
@@ -430,15 +458,45 @@ fn next(
     let patch = fs::metadata(&patch)
         .is_ok_and(|m| m.len() > 0)
         .then(|| patch.display().to_string());
+    // A task that stopped only because of the connection keeps its worker and gets another try.
+    let later = match &result {
+        Ok(done) => match &done.outcome {
+            Err(Halt::Later(why)) => Some((why.as_str(), queue.postponements(claim.task.id)?)),
+            _ => None,
+        },
+        _ => None,
+    };
+    let pause = later.and_then(|(_, tries)| later_pause(tries));
+    let ask_later = later.and_then(|(why, tries)| {
+        (pause.is_none()).then(|| {
+            format!("{why}; tried {tries} times in a row, so check the connection and retry")
+        })
+    });
     let (state, reason, progress) = match &result {
         Ok(d) => match &d.outcome {
             Ok(_) => (State::Review, None, Some(&d.progress)),
             Err(Halt::Ask(why)) => (State::NeedsYou, Some(why.as_str()), Some(&d.progress)),
+            Err(Halt::Later(_)) => (
+                if ask_later.is_some() {
+                    State::NeedsYou
+                } else {
+                    State::Queued
+                },
+                ask_later.as_deref().or_else(|| later.map(|(why, _)| why)),
+                Some(&d.progress),
+            ),
             Err(Halt::Told) => (State::Queued, None, Some(&d.progress)),
         },
         Err(why) => (State::NeedsYou, Some(why.as_str()), None),
     };
     let ended = queue.renew(&claim).and_then(|()| {
+        if let (Some((why, _)), Some(pause)) = (later, pause) {
+            return queue.postpone(
+                &claim,
+                why,
+                unix_now().saturating_add(pause.as_secs() as i64),
+            );
+        }
         queue.finish(
             &claim,
             &Ending {
@@ -455,6 +513,11 @@ fn next(
         // Cancelled, or taken over after a long sleep. The database already knows better.
         println!("The result is dropped: {why}.");
         return Ok(true);
+    }
+    if let (Some((why, _)), Some(pause)) = (later, pause) {
+        println!("{}", later_line(claim.task.id, why, pause));
+    } else if let Some(ask) = &ask_later {
+        println!("\nNEEDS YOU: {ask}");
     }
     result
         .map(|_| true)
@@ -965,6 +1028,32 @@ mod tests {
         let (wait, fresh) = b.error("boom");
         assert_eq!(wait, Duration::from_secs(2));
         assert!(fresh, "after a success the message is new again");
+    }
+
+    #[test]
+    fn later_pause_doubles_up_to_thirty_minutes_then_asks() {
+        for (tries, want) in [1, 2, 4, 8, 16, 30, 30, 30].iter().enumerate() {
+            assert_eq!(
+                later_pause(tries as i64),
+                Some(Duration::from_secs(want * 60)),
+                "tries {tries}"
+            );
+        }
+        for tries in [8, 9, 100, i64::MAX] {
+            assert_eq!(later_pause(tries), None, "tries {tries}");
+        }
+    }
+
+    #[test]
+    fn later_line_says_why_and_when_it_goes_on() {
+        assert_eq!(
+            later_line(7, "the provider was down", Duration::from_secs(60)),
+            "Task 7 tries again in 1 min because the provider was down."
+        );
+        assert_eq!(
+            later_line(7, "the agent stopped answering", Duration::from_secs(1800)),
+            "Task 7 tries again in 30 min because the agent stopped answering."
+        );
     }
 
     #[test]

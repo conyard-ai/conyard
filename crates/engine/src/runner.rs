@@ -4,6 +4,7 @@
 use crate::{
     lock::{Lock, SANDBOX},
     process::{self, Family},
+    refusal::{self, Refusal},
     secrets::Secrets,
 };
 use serde_json::{Value, json};
@@ -58,6 +59,8 @@ pub struct Progress {
     pub steps: u32,
     pub unknown_events: u32,
     pub answer: String,
+    /// What the last error line read as in `refusal.rs`, if anything.
+    pub refusal: Option<Refusal>,
     error: Option<String>,
     recent: Vec<String>,
 }
@@ -96,7 +99,10 @@ impl Progress {
                     return Some(Stop::Tokens);
                 }
             }
-            Some("error") => self.error = Some(event["error"].to_string()),
+            Some("error") => {
+                self.error = Some(event["error"].to_string());
+                self.refusal = refusal::read(line);
+            }
             Some("step_start" | "reasoning") => {}
             _ => self.unknown_events += 1,
         }
@@ -163,6 +169,7 @@ impl OpenCode<'_> {
     fn run(&self, more: &[&str], prompt: &str, progress: &mut Progress) -> Result<Stop, String> {
         progress.recent.clear();
         progress.error = None;
+        progress.refusal = None;
         let program = self.program.display().to_string();
         let mut command = vec![program.as_str(), "run", "--standalone", "--format", "json"];
         command.extend(["-m", &self.model]);
@@ -450,6 +457,37 @@ mod tests {
         assert_eq!(p.read("not json"), None);
         assert_eq!(p.read(r#"{"type":"brand_new"}"#), None);
         assert_eq!(p.unknown_events, 2);
+    }
+
+    #[test]
+    fn an_error_line_is_sorted_by_refusal_rs() {
+        let cases = [
+            (
+                r#"{"type":"error","error":{"status":503}}"#,
+                Some(Refusal::ProviderDown),
+            ),
+            (
+                r#"{"type":"error","error":{"status":429}}"#,
+                Some(Refusal::TooFast),
+            ),
+            (
+                r#"{"type":"error","error":{"status":401}}"#,
+                Some(Refusal::WrongKey),
+            ),
+            (
+                r#"{"type":"error","error":{"message":"Quota exceeded"}}"#,
+                Some(Refusal::UsedUp),
+            ),
+            (
+                r#"{"type":"error","error":{"status":418}}"#,
+                Some(Refusal::Unknown),
+            ),
+        ];
+        for (line, expected) in cases {
+            let mut p = Progress::default();
+            assert_eq!(p.read(line), None);
+            assert_eq!(p.refusal, expected, "{line}");
+        }
     }
 
     fn tool_use(tool: &str, command: &str) -> String {
