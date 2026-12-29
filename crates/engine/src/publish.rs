@@ -6,10 +6,17 @@ use crate::{
     process,
     queue::{Queue, Review, Reviewer, State},
     run::Place,
-    workspace::git_index,
+    workspace::{git, git_index},
 };
 use serde_json::Value;
-use std::{ffi::OsStr, fs, path::Path, time::Duration};
+use std::{
+    collections::BTreeSet,
+    ffi::OsStr,
+    fs,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
+};
 
 /// Runs `git` or `gh` with the user's own settings and login, but without git hooks.
 pub fn tool(program: &str, args: &[&str], dir: &Path) -> Result<String, String> {
@@ -162,6 +169,40 @@ pub fn publish(place: &Place, queue: &mut Queue, id: i64) -> Result<Published, S
     Ok(Published::Url(url))
 }
 
+/// An index file of our own, named with the process number so no other process uses
+/// it. Removed on every path, including an error or a panic.
+struct TempIndex(PathBuf);
+
+impl Drop for TempIndex {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+static INDEX_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Writes the patch onto the base in an index file of our own, and returns the tree.
+fn tree(place: &Place, id: i64, root: &Path, base: &str, patch: &str) -> Result<String, String> {
+    let index = TempIndex(place.conyard_home.join(format!(
+        "publish-{id}-{}-{}.index",
+        std::process::id(),
+        INDEX_SEQ.fetch_add(1, Ordering::Relaxed)
+    )));
+    git_index(root, &["read-tree", base], &index.0)?;
+    git_index(
+        root,
+        &[
+            "apply",
+            "--cached",
+            "--binary",
+            "--whitespace=nowarn",
+            patch,
+        ],
+        &index.0,
+    )?;
+    git_index(root, &["write-tree"], &index.0)
+}
+
 fn commit(
     place: &Place,
     queue: &Queue,
@@ -171,31 +212,46 @@ fn commit(
 ) -> Result<String, String> {
     let patch = queue.patch(id)?.ok_or("the patch is gone")?;
     let base = queue.base(id)?;
-    let index = place.conyard_home.join(format!("publish-{id}.index"));
-    let made = (|| {
-        git_index(root, &["read-tree", &base], &index)?;
-        git_index(
-            root,
-            &[
-                "apply",
-                "--cached",
-                "--binary",
-                "--whitespace=nowarn",
-                &patch,
-            ],
-            &index,
-        )?;
-        git_index(root, &["write-tree"], &index)
-    })();
-    let _ = fs::remove_file(&index);
-    let tree = made?;
+    let tree = tree(place, id, root, &base, &patch)?;
     let message = format!("{title}\n\nMade and checked by Conyard, task {id}.");
     // With the user's settings, because the commit carries the user's name.
-    tool(
+    let commit = tool(
         "git",
         &["commit-tree", tree.trim(), "-p", &base, "-m", &message],
         root,
-    )
+    )?;
+    matches_patch(root, &base, &commit, &patch)?;
+    Ok(commit)
+}
+
+/// Files named by the patch, as git itself lists them.
+fn patch_files(root: &Path, patch: &str) -> Result<BTreeSet<String>, String> {
+    let out = git(root, &["apply", "--numstat", "-z", patch])?;
+    // Each NUL-terminated record is "<added>\t<deleted>\t<path>".
+    Ok(out
+        .split('\0')
+        .filter_map(|record| record.splitn(3, '\t').nth(2))
+        .filter(|path| !path.is_empty())
+        .map(String::from)
+        .collect())
+}
+
+/// Refuses a commit that differs from the proven patch, before anything is reserved or pushed.
+fn matches_patch(root: &Path, base: &str, commit: &str, patch: &str) -> Result<(), String> {
+    let named = patch_files(root, patch)?;
+    // A patch with rename headers names the new path, like git's rename-detecting diff;
+    // a patch that shows a rename as a deletion and an addition names both paths.
+    let renames = git(root, &["apply", "--summary", patch])?.contains("rename ");
+    let mode = if renames { "-M" } else { "--no-renames" };
+    let changed: BTreeSet<String> = git(root, &["diff", "--name-only", "-z", mode, base, commit])?
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .map(String::from)
+        .collect();
+    if changed != named {
+        return Err("the commit does not match the proven change".into());
+    }
+    Ok(())
 }
 
 fn slug(title: &str) -> String {
@@ -661,5 +717,151 @@ mod tests {
 
         let free = fs::File::open(f.lock_file(id)).unwrap();
         free.try_lock().unwrap();
+    }
+
+    const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+    const IDENT: [&str; 4] = ["-c", "user.name=t", "-c", "user.email=t@localhost"];
+
+    /// Builds a tree object in a small git repository from plain files.
+    fn tree(root: &Path, files: &[(&str, &str)], index: &Path) -> String {
+        git_index(root, &["read-tree", EMPTY_TREE], index).unwrap();
+        for (name, body) in files {
+            let blob_file = index.with_extension("blob");
+            fs::write(&blob_file, body).unwrap();
+            let blob = git(
+                root,
+                &["hash-object", "-w", &blob_file.display().to_string()],
+            )
+            .unwrap();
+            git_index(
+                root,
+                &[
+                    "update-index",
+                    "--add",
+                    "--cacheinfo",
+                    "100644",
+                    blob.trim(),
+                    name,
+                ],
+                index,
+            )
+            .unwrap();
+        }
+        git_index(root, &["write-tree"], index)
+            .unwrap()
+            .trim()
+            .into()
+    }
+
+    /// A small git repository with a base commit.
+    struct Repo {
+        home: tempfile::TempDir,
+        root: PathBuf,
+        base: String,
+    }
+
+    impl Repo {
+        fn new(base_files: &[(&str, &str)]) -> Self {
+            let home = tempfile::tempdir().unwrap();
+            let root = home.path().join("repo");
+            fs::create_dir(&root).unwrap();
+            git(&root, &["init", "-q"]).unwrap();
+            let base_tree = tree(&root, base_files, &home.path().join("t.index"));
+            let base = git(
+                &root,
+                &[&IDENT[..], &["commit-tree", &base_tree, "-m", "base"]].concat(),
+            )
+            .unwrap()
+            .trim()
+            .into();
+            Self { home, root, base }
+        }
+
+        fn tree(&self, files: &[(&str, &str)]) -> String {
+            tree(&self.root, files, &self.home.path().join("t.index"))
+        }
+
+        fn patch(&self, to: &str, name: &str) -> String {
+            let out = self.home.path().join(name);
+            let text = git(
+                &self.root,
+                &["diff", "--binary", "--no-ext-diff", "-M", &self.base, to],
+            )
+            .unwrap();
+            fs::write(&out, text).unwrap();
+            out.display().to_string()
+        }
+
+        fn commit(&self, tree: &str) -> String {
+            git(
+                &self.root,
+                &[
+                    &IDENT[..],
+                    &["commit-tree", tree, "-p", &self.base, "-m", "c"],
+                ]
+                .concat(),
+            )
+            .unwrap()
+            .trim()
+            .into()
+        }
+    }
+
+    #[test]
+    fn a_matching_commit_is_made_and_leaves_no_index() {
+        let r = Repo::new(&[("a", "one\n"), ("b", "two\n")]);
+        let after = r.tree(&[("a", "one\n"), ("b", "three\n")]);
+        let patch = r.patch(&after, "ok.patch");
+        let place = Place {
+            home: r.home.path().into(),
+            conyard_home: r.home.path().join(".conyard"),
+            settings: Settings::load(r.home.path()).unwrap(),
+        };
+        fs::create_dir(&place.conyard_home).unwrap();
+        let made = super::tree(&place, 1, &r.root, &r.base, &patch).unwrap();
+        let left: Vec<_> = fs::read_dir(&place.conyard_home)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".index"))
+            .collect();
+        assert!(left.is_empty(), "index files left behind: {left:?}");
+        let sha = r.commit(made.trim());
+        assert!(matches_patch(&r.root, &r.base, &sha, &patch).is_ok());
+    }
+
+    #[test]
+    fn a_commit_from_an_empty_tree_is_accepted() {
+        let r = Repo::new(&[]);
+        let after = r.tree(&[("a", "one\n")]);
+        let patch = r.patch(&after, "empty.patch");
+        let sha = r.commit(&after);
+        assert!(matches_patch(&r.root, &r.base, &sha, &patch).is_ok());
+        assert!(matches_patch(&r.root, EMPTY_TREE, &sha, &patch).is_ok());
+    }
+
+    #[test]
+    fn one_file_too_many_is_refused_before_reserving() {
+        let r = Repo::new(&[("a", "one\n"), ("b", "two\n")]);
+        let patch = r.patch(&r.tree(&[("a", "one\n"), ("b", "three\n")]), "one.patch");
+        let extra = r.tree(&[("a", "one\n"), ("b", "three\n"), ("extra", "four\n")]);
+        let why = matches_patch(&r.root, &r.base, &r.commit(&extra), &patch).unwrap_err();
+        assert!(
+            why.contains("the commit does not match the proven change"),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn a_renamed_and_a_deleted_file_in_the_patch_are_checked() {
+        let r = Repo::new(&[("a", "one\n"), ("b", "two\n"), ("c", "three\n")]);
+        let after = r.tree(&[("b", "two\n"), ("d", "one\n")]);
+        let patch = r.patch(&after, "ren.patch");
+        assert!(matches_patch(&r.root, &r.base, &r.commit(&after), &patch).is_ok());
+        let kept = r.tree(&[("b", "two\n"), ("c", "three\n"), ("d", "one\n")]);
+        let why = matches_patch(&r.root, &r.base, &r.commit(&kept), &patch).unwrap_err();
+        assert!(
+            why.contains("the commit does not match the proven change"),
+            "{why}"
+        );
     }
 }
