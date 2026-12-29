@@ -1,0 +1,153 @@
+# Commands
+
+Every command of `conyard`, grouped by what you use it for. Run `conyard <command> --help` for its options.
+
+## Set up
+
+### conyard setup
+
+Choose which models may do your tasks.
+```sh
+conyard setup
+```
+
+### conyard doctor
+
+Check the tools, the locks and one tiny live call per approved worker.
+```sh
+conyard doctor
+```
+
+### conyard init
+
+Create the project's `.conyard/` folder by detecting its tests and checks, without using a model.
+```sh
+conyard init
+```
+
+### conyard enable
+
+Show a project's checks and approve them.
+```sh
+conyard enable --yes
+```
+
+### conyard check
+
+Run a project's checks in the lock, without an agent.
+```sh
+conyard check
+```
+
+## Tasks
+
+### conyard run
+
+Run one task from a task file and prove the result.
+```sh
+conyard run task.toml
+```
+
+### conyard add
+
+Put a task from a file or from your own GitHub issue into the queue.
+```sh
+conyard add task.toml -p 1
+```
+
+### conyard work
+
+Work through the queue, most urgent first.
+```sh
+conyard work --watch --publish
+```
+
+### conyard apply
+
+Put a proven patch into the project's files.
+```sh
+conyard apply 1
+```
+
+### conyard reject
+
+Turn a proven patch down, with an optional reason.
+```sh
+conyard reject 1 "wrong approach"
+```
+
+### conyard retry
+
+Let a task that needs you run again.
+```sh
+conyard retry 1
+```
+
+### conyard cancel
+
+Cancel a task, also while it runs.
+```sh
+conyard cancel 1
+```
+
+## GitHub
+
+### conyard publish
+
+Open a pull request for a proven task.
+```sh
+conyard publish 1
+```
+
+### conyard review
+
+Let an approved model read a pull request and post what it finds.
+```sh
+conyard review --watch
+```
+
+### conyard sync
+
+Learn from GitHub which pull requests were merged or closed.
+```sh
+conyard sync
+```
+
+## Board
+
+### conyard web
+
+Serve the local board on 127.0.0.1.
+```sh
+conyard web --port 7700
+```
+
+### conyard status
+
+Show whether the board and the worker run in the background.
+```sh
+conyard status
+```
+
+### conyard list
+
+List all tasks, or only the open ones with `--open`.
+```sh
+conyard list --open
+```
+
+### conyard show
+
+Show one task and what happened to it.
+```sh
+conyard show 1
+```
+
+## Keys
+
+### conyard key
+
+Store your own keys of model providers, typed hidden or piped in with `key add`.
+```sh
+conyard key add --provider groq
+```
