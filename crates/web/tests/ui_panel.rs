@@ -82,8 +82,14 @@ fn the_panel_has_header_contract_attempts_checks_diff_and_log() {
     assert!(html.contains("<h1 id=\"task-title\">Task #311</h1>"));
     assert!(html.contains("badge--ok") && html.contains("Ready for review"));
     assert!(html.contains("local-w") && html.contains("local"));
-    assert!(html.contains("started 10:00:00 UTC · +0m 00s"), "{html}");
-    assert!(html.contains("ended 10:02:14 UTC · +2m 14s"), "{html}");
+    assert!(
+        html.contains("started <time data-unix=\"36000\">10:00:00 UTC</time> · +0m 00s"),
+        "{html}"
+    );
+    assert!(
+        html.contains("ended <time data-unix=\"36134\">10:02:14 UTC</time> · +2m 14s"),
+        "{html}"
+    );
     assert!(html.contains("three-item totals match"));
     assert!(html.contains("src/tax.rs, tests/tax.rs"));
     assert!(html.contains("120 tokens in · 30 tokens out"));
@@ -97,7 +103,28 @@ fn the_panel_has_header_contract_attempts_checks_diff_and_log() {
     assert!(html.contains("data-events=\"/tasks/311/events\""));
     assert!(html.contains("data-kind=\"decision\"") && html.contains("data-kind=\"step\""));
     assert!(html.contains("data-kind=\"check\"") && html.contains("data-kind=\"link\""));
-    assert!(html.contains("10:00:00 UTC · +0m 00s"));
+    assert!(html.contains("<time data-unix=\"36000\">10:00:00 UTC</time> · +0m 00s"));
+}
+
+#[test]
+fn clock_times_are_time_elements_with_unix_seconds() {
+    let html = panel::page(&story()).unwrap();
+    // The start of the task.
+    assert!(
+        html.contains("started <time data-unix=\"36000\">10:00:00 UTC</time>"),
+        "{html}"
+    );
+    // A log entry, and its end time in the attempt line.
+    assert!(
+        html.contains("<time data-unix=\"36100\">10:01:40 UTC</time> · +1m 40s"),
+        "{html}"
+    );
+    assert!(
+        html.contains("ended <time data-unix=\"36134\">10:02:14 UTC</time>"),
+        "{html}"
+    );
+    // Every time element carries its unix seconds, so JS can localise it.
+    assert_eq!(html.matches("<time data-unix=").count(), 8, "{html}");
 }
 
 #[test]
