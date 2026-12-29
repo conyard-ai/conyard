@@ -28,6 +28,7 @@ Colour is never the only sign: every state has a word beside its dot.
 
 ## Screens
 - Board (/board): the first screen. A worker strip, seven columns, and a small header for what runs, what needs you, and what it cost.
+- Archive (/archive): every merged, rejected and cancelled task by day, with a search and pages of 50. It does not update by itself.
 - Task panel (/tasks/:id): opens at the side with its own URL. Shows contract, live steps, checks with output, diff, history, and buttons allowed now.
 - Insights (/insights): measured results per worker.
 - Components (/components): one example of every component.

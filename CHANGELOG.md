@@ -28,6 +28,7 @@ There is no release yet. Everything so far is collected under Unreleased and bec
 - `conyard web` shows all tasks and workers live, only on your own computer and after a login. ([#149])
 - A page for each task with its contract, attempts, checks, change and full log. ([#174])
 - A column for approved pull requests that wait for the merge. ([#185])
+- An archive in the menu with every finished task, a search and pages. ([#393])
 - Light and dark theme, and the time a finished task took. ([#137], [#157])
 
 ### Changed
@@ -90,3 +91,4 @@ There is no release yet. Everything so far is collected under Unreleased and bec
 [#225]: https://github.com/conyard-ai/conyard/pull/225
 [#229]: https://github.com/conyard-ai/conyard/pull/229
 [#230]: https://github.com/conyard-ai/conyard/pull/230
+[#393]: https://github.com/conyard-ai/conyard/issues/393

@@ -7,7 +7,7 @@ use axum::{
 };
 use conyard_engine::{
     intake::Contract,
-    queue::{New, Queue},
+    queue::{New, Queue, State as TaskState},
 };
 use conyard_web::server::auth::{COOKIE, Sources, TOKEN_FILE};
 use conyard_web::server::{AppState, address, auth, router};
@@ -406,7 +406,7 @@ async fn logout_ends_only_that_session() {
 #[tokio::test]
 async fn without_a_session_pages_redirect_and_other_requests_are_unauthorized() {
     let h = Harness::new();
-    for path in ["/", "/board", "/tasks/1"] {
+    for path in ["/", "/board", "/tasks/1", "/archive", "/archive?q=x&page=2"] {
         let resp = h.get(path, None).await;
         assert_eq!(resp.status(), StatusCode::SEE_OTHER, "{path}");
         assert_eq!(resp.headers().get(header::LOCATION).unwrap(), "/login");
@@ -552,10 +552,60 @@ async fn task_panel_escapes_task_text_and_serves_its_assets_and_stream() {
         ("/assets/panel.js", include_str!("../assets/panel.js")),
         ("/assets/board.css", include_str!("../assets/board.css")),
         ("/assets/board.js", include_str!("../assets/board.js")),
+        ("/assets/archive.js", include_str!("../assets/archive.js")),
+        ("/assets/archive.css", include_str!("../assets/archive.css")),
+        (
+            "/assets/archive-page.css",
+            include_str!("../assets/archive-page.css"),
+        ),
     ] {
         let resp = h.get(path, None).await;
         assert_eq!(resp.status(), StatusCode::OK, "{path}");
         assert_headers(&resp);
         assert_eq!(text(resp).await, expected, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn the_archive_opens_from_the_menu_and_reads_its_search_from_the_address() {
+    let home = tempfile::tempdir().unwrap();
+    let mut q = Queue::open(home.path()).unwrap();
+    let contract =
+        Contract::parse("goal='Fix tax'\ndone_when='ok'\nkind='code'\npaths=['a.rs']").unwrap();
+    let (id, _) = q
+        .add(&New {
+            project: Path::new("/projects/demo"),
+            source: "github",
+            source_key: "42",
+            contract: &contract,
+            worker: None,
+            priority: 0,
+        })
+        .unwrap();
+    q.decide(id, TaskState::Cancelled, None).unwrap();
+    drop(q);
+
+    let h = Harness::with_home(home.path().to_path_buf());
+    let cookie = h.signed_in().await;
+    let board = text(h.get("/", Some(&cookie)).await).await;
+    assert!(
+        board.contains("<a href=\"/archive\">Archive</a>"),
+        "{board}"
+    );
+
+    let row = format!("href=\"/tasks/{id}\"");
+    for (path, shown) in [
+        ("/archive", true),
+        ("/archive?q=fix+tax", true),
+        ("/archive?q=%23999", false),
+        ("/archive?page=wrong", true),
+        ("/archive?page=-1&other=x", true),
+    ] {
+        let resp = h.get(path, Some(&cookie)).await;
+        assert_eq!(resp.status(), StatusCode::OK, "{path}");
+        assert_headers(&resp);
+        let html = text(resp).await;
+        assert_eq!(html.contains(&row), shown, "{path}: {html}");
+        assert!(html.contains("aria-current=\"page\">Archive</a>"));
     }
 }
