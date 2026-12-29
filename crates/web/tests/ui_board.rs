@@ -407,3 +407,60 @@ fn card_edge_and_dot_colours_come_from_state_tokens() {
         assert!(dot.contains(&format!("var({token})")), "{dot}");
     }
 }
+
+#[test]
+fn a_changed_card_flashes_in_the_colour_of_its_new_state() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let board = std::fs::read_to_string(dir.join("assets/board.css")).unwrap();
+    let js = std::fs::read_to_string(dir.join("assets/board.js")).unwrap();
+    let rule = |selector: &str| {
+        board
+            .split('}')
+            .find(|r| r.contains(selector))
+            .unwrap_or_else(|| panic!("missing {selector}"))
+    };
+    let highlight = js.split("function highlight").nth(1).unwrap();
+    assert!(
+        highlight.contains("card--changed") && highlight.contains("900"),
+        "{highlight}"
+    );
+    let line = |needle: &str| {
+        board
+            .lines()
+            .find(|l| l.contains(needle))
+            .unwrap_or_else(|| panic!("missing {needle}"))
+    };
+    assert!(rule(".card--changed {").contains("animation-duration: .9s"));
+    for (state, name, soft) in [
+        ("review", "card-flash-ok", Some("--ok-soft")),
+        ("merged", "card-flash-ok", Some("--ok-soft")),
+        ("needs_you", "card-flash-amber", Some("--amber-soft")),
+        ("running", "card-flash-work", Some("--work-soft")),
+        ("checking", "card-flash-work", Some("--work-soft")),
+        ("queued", "none", None),
+    ] {
+        let r = rule(&format!(".card--changed[data-state=\"{state}\"]"));
+        assert!(r.contains(&format!("animation-name: {name}")), "{r}");
+        if let Some(soft) = soft {
+            let kf = line(&format!("@keyframes {name}"));
+            assert!(
+                kf.contains(&format!("var({soft})")) && kf.contains("var(--surface)"),
+                "{kf}"
+            );
+        }
+    }
+    let reduced = board
+        .split("@media (prefers-reduced-motion: reduce)")
+        .nth(1)
+        .unwrap()
+        .split("\n}\n")
+        .next()
+        .unwrap();
+    assert!(
+        reduced.contains(".card--changed") && reduced.contains("animation: none"),
+        "{reduced}"
+    );
+    for soft in ["--ok-soft", "--amber-soft", "--work-soft"] {
+        assert!(reduced.contains(&format!("var({soft})")), "{reduced}");
+    }
+}

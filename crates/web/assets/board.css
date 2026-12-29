@@ -78,7 +78,17 @@
 .pop-row { margin: 0 0 4px; word-break: break-word; }
 .pop-row b { color: var(--muted); font-weight: 650; }
 .pop-row:last-child { margin-bottom: 0; }
-.card--changed { background: var(--amber-soft); border-color: var(--amber); }
+/* A changed card flashes once in the colour of its new state, then settles. */
+.card--changed { animation-duration: .9s; animation-timing-function: ease-out; }
+.card--changed[data-state="review"],
+.card--changed[data-state="merged"] { animation-name: card-flash-ok; }
+.card--changed[data-state="needs_you"] { animation-name: card-flash-amber; }
+.card--changed[data-state="running"],
+.card--changed[data-state="checking"] { animation-name: card-flash-work; }
+.card--changed[data-state="queued"] { animation-name: none; }
+@keyframes card-flash-ok { from { background: var(--ok-soft); } to { background: var(--surface); } }
+@keyframes card-flash-amber { from { background: var(--amber-soft); } to { background: var(--surface); } }
+@keyframes card-flash-work { from { background: var(--work-soft); } to { background: var(--surface); } }
 .card--new { animation: card-in .25s ease-out; }
 @keyframes card-in { from { opacity: 0; } to { opacity: 1; } }
 /* Seven columns fit at 1440 px; below 1280 px they keep their width and scroll sideways. */
@@ -94,8 +104,14 @@
   .col { max-height: 320px; }
 }
 @media (prefers-reduced-motion: reduce) {
+  .card--changed[data-state="review"], .card--changed[data-state="merged"] {
+    animation: none; background: var(--ok-soft); }
+  .card--changed[data-state="needs_you"] {
+    animation: none; background: var(--amber-soft); }
+  .card--changed[data-state="running"], .card--changed[data-state="checking"] {
+    animation: none; background: var(--work-soft); }
+  .card--changed[data-state="queued"] { animation: none; }
   .card--new { animation: none; }
-  .card--changed { transition: none; }
 }
 
 /* Long names from logs must never push a card wider than its column. */
