@@ -27,9 +27,9 @@ conyard init
 
 ### conyard enable
 
-Show a project's checks and approve them.
+Show a project's checks and ask you to approve them. Read them first: they will run on your computer.
 ```sh
-conyard enable --yes
+conyard enable
 ```
 
 ### conyard check
