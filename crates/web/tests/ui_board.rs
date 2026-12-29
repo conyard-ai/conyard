@@ -318,3 +318,92 @@ fn review_names_are_escaped_in_the_html() {
     );
     assert!(!html.contains("<img"), "untrusted markup in {html}");
 }
+
+#[test]
+fn cards_show_a_state_dot_beside_their_number() {
+    let html = board::page(&fixture()).unwrap();
+    let top = |id| {
+        let at = html.find(&format!("data-id=\"{id}\" data-state=")).unwrap();
+        html[at..].split_once("</div>").unwrap().0
+    };
+    let live = "<i class=\"dot dot--live\" aria-hidden=\"true\"></i>";
+    let still = "<i class=\"dot\" aria-hidden=\"true\"></i>";
+
+    let running = top(311);
+    assert!(running.contains(live), "{running}");
+    assert!(
+        running.contains("<span class=\"id\">#311</span>"),
+        "{running}"
+    );
+    assert!(
+        running.contains("<span class=\"visually-hidden\">Running</span>"),
+        "{running}"
+    );
+
+    let waiting = top(314);
+    assert!(
+        waiting.contains(still) && !waiting.contains("dot--live"),
+        "{waiting}"
+    );
+    assert!(
+        waiting.contains("<span class=\"visually-hidden\">Queued</span>"),
+        "{waiting}"
+    );
+
+    let finished = top(420);
+    assert!(
+        finished.contains(still) && !finished.contains("dot--live"),
+        "{finished}"
+    );
+    assert!(
+        finished.contains("<span class=\"visually-hidden\">Merged</span>"),
+        "{finished}"
+    );
+
+    let one = overview::Overview {
+        cards: vec![card(312, queue::State::Checking)],
+        workers: Vec::new(),
+    };
+    let html = board::page(&one).unwrap();
+    assert!(html.contains(live), "{html}");
+    assert!(
+        html.contains("<span class=\"visually-hidden\">Checking</span>"),
+        "{html}"
+    );
+}
+
+#[test]
+fn card_edge_and_dot_colours_come_from_state_tokens() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let board = std::fs::read_to_string(dir.join("assets/board.css")).unwrap();
+    let tokens = std::fs::read_to_string(dir.join("assets/tokens.css")).unwrap();
+    assert!(!board.contains('#'), "board.css has a hard-coded colour");
+    for name in board.split("var(--").skip(1) {
+        let token = name.split(')').next().unwrap();
+        assert!(
+            tokens.contains(&format!("--{token}:")),
+            "unknown token {token}"
+        );
+    }
+    let rule = |selector: &str| {
+        board
+            .split('}')
+            .find(|r| r.contains(selector))
+            .unwrap_or_else(|| panic!("missing {selector}"))
+    };
+    assert!(rule(".card {").contains("border-left: 3px"));
+    for (state, token) in [
+        ("queued", "--muted"),
+        ("running", "--work"),
+        ("checking", "--work"),
+        ("needs_you", "--amber"),
+        ("proposed", "--amber"),
+        ("review", "--ok"),
+        ("merged", "--ok"),
+    ] {
+        let edge = rule(&format!("[data-state=\"{state}\"]"));
+        assert!(edge.contains(&format!("var({token})")), "{edge}");
+        let dot = rule(&format!("[data-state=\"{state}\"] .card-top .dot"));
+        assert!(dot.contains(&format!("var({token})")), "{dot}");
+    }
+}
