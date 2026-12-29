@@ -6,7 +6,7 @@ mod stream;
 use crate::view;
 use auth::{Auth, Sources};
 use axum::{
-    Router,
+    Form, Router,
     extract::{Path as UrlPath, Request, State},
     http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
@@ -30,17 +30,23 @@ const FIRST_LOOK: Duration = Duration::from_secs(5);
 const LOOK_EVERY: Duration = Duration::from_secs(60);
 
 /// Built into the program, so nothing on disk can change them.
-const CSS: [(&str, &str); 6] = [
+const CSS: [(&str, &str); 8] = [
     ("tokens.css", include_str!("../assets/tokens.css")),
     ("parts.css", include_str!("../assets/parts.css")),
     ("layout.css", include_str!("../assets/layout.css")),
     ("strip.css", include_str!("../assets/strip.css")),
     ("board.css", include_str!("../assets/board.css")),
     ("panel.css", include_str!("../assets/panel.css")),
+    ("archive.css", include_str!("../assets/archive.css")),
+    (
+        "archive-page.css",
+        include_str!("../assets/archive-page.css"),
+    ),
 ];
 const FAVICON: &[u8] = include_bytes!("../../../assets/brand/favicon.ico");
 const BOARD_JS: &str = include_str!("../assets/board.js");
 const PANEL_JS: &str = include_str!("../assets/panel.js");
+const ARCHIVE_JS: &str = include_str!("../assets/archive.js");
 const CSP: &str = "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
 /// Shared state for the router. Never derive Debug: it holds the login token.
@@ -146,6 +152,7 @@ pub fn router(state: AppState) -> Router {
         .route("/", get(board))
         .route("/login", get(auth::login_page).post(auth::login))
         .route("/logout", post(auth::logout))
+        .route("/archive", get(archive))
         .route("/events", get(stream::events))
         .route("/tasks/{id}", get(task))
         .route("/tasks/{id}/events", get(stream::task_events))
@@ -228,6 +235,7 @@ fn is_page(method: &Method, path: &str) -> bool {
     path == "/"
         || [
             "/board",
+            "/archive",
             "/tasks",
             "/insights",
             "/components",
@@ -259,6 +267,31 @@ async fn board(State(state): State<AppState>) -> Response {
         _ => (
             StatusCode::INTERNAL_SERVER_ERROR,
             "The board cannot be read.",
+        )
+            .into_response(),
+    }
+}
+
+/// What the archive is asked for. Text, so a wrong page number is not an error.
+#[derive(serde::Deserialize)]
+struct Asked {
+    #[serde(default)]
+    q: String,
+    #[serde(default)]
+    page: String,
+}
+
+/// All finished tasks. For a GET, `Form` reads the query of the address.
+async fn archive(State(state): State<AppState>, Form(asked): Form<Asked>) -> Response {
+    let made = tokio::task::spawn_blocking(move || {
+        let page = asked.page.parse().unwrap_or(1);
+        view::archive_page::page(overview::read(&state.home)?, &asked.q, page)
+    });
+    match made.await {
+        Ok(Ok(html)) => Html(html).into_response(),
+        _ => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "The archive cannot be read.",
         )
             .into_response(),
     }
@@ -303,6 +336,8 @@ async fn asset(UrlPath(name): UrlPath<String>) -> Response {
         ("text/javascript; charset=utf-8", BOARD_JS)
     } else if name == "panel.js" {
         ("text/javascript; charset=utf-8", PANEL_JS)
+    } else if name == "archive.js" {
+        ("text/javascript; charset=utf-8", ARCHIVE_JS)
     } else if let Some((_, css)) = CSS.iter().find(|(n, _)| *n == name) {
         ("text/css; charset=utf-8", *css)
     } else {
