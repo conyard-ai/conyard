@@ -3,6 +3,7 @@
 use conyard_engine::{
     overview::{Card, Overview, WorkerInfo},
     queue::State,
+    waits,
 };
 use ratatui::{
     Frame,
@@ -263,6 +264,16 @@ fn card_lines(c: &Card, selected: bool, width: usize) -> Vec<Line<'static>> {
     }
     if active && let Some(s) = c.seconds {
         out.push(Line::raw(format!("{}m {:02}s", s / 60, s % 60)));
+    }
+    if c.state == State::Queued
+        && let Some(line) = c.waits.as_ref().and_then(waits::words)
+    {
+        let quiet = Style::new().fg(Color::Gray);
+        out.extend(
+            fit(&line, width, 1)
+                .into_iter()
+                .map(|l| Line::raw(l).style(quiet)),
+        );
     }
     let footer = match &c.worker {
         Some(w) => format!(

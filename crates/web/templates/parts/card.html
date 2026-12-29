@@ -47,6 +47,11 @@
   <div class="extra"><div class="step-line">{{ r.why }}, tries again at <time data-unix="{{ r.unix }}">{{ r.clock }} UTC</time></div></div>
   {% when None %}
   {% endmatch %}
+  {% match card.waits %}
+  {% when Some with (line) %}
+  <div class="extra"><div class="step-line">{{ line }}</div></div>
+  {% when None %}
+  {% endmatch %}
   {% if card.show_question %}
   <div class="extra"><div class="question"><b>Needs you</b>{{ card.reason.as_deref().unwrap_or_default() }}</div></div>
   {% endif %}

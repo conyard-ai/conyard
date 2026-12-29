@@ -26,7 +26,7 @@ const MAX_INTERRUPTED: i64 = 3;
 const MAX_WAITING: i64 = 5;
 
 /// One step per version. Never change a step that was released; add a new one.
-const MIGRATIONS: [&str; 8] = [
+const MIGRATIONS: [&str; 9] = [
     "
 CREATE TABLE projects (
     id INTEGER PRIMARY KEY,
@@ -123,6 +123,16 @@ CREATE TABLE publications (
         budget_requests INTEGER,
         budget_tokens INTEGER
     );
+    ",
+    "
+    CREATE TABLE ideas (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        text TEXT NOT NULL,
+        date INTEGER NOT NULL,
+        position INTEGER NOT NULL,
+        state TEXT NOT NULL
+    );
+    CREATE INDEX ideas_by_position ON ideas(position, id);
     ",
 ];
 
