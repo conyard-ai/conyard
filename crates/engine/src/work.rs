@@ -109,15 +109,21 @@ pub fn run(file: &Path, dir: &Path, worker: Option<&str>) -> Result<bool, String
         worker,
         priority: 0,
     })?;
-    if !next(&place, &mut queue, Some(id))? {
+    if !next(&place, &mut queue, Some(id), None)? {
         println!("Task {id} waits, because another task is changing the same files.");
     }
     Ok(queue.task(id)?.state == State::Review)
 }
 
 /// `conyard work`: takes tasks by priority until none is left, or for ever.
-pub fn work(watch: bool, publish: bool) -> Result<bool, String> {
+/// With `only`, tasks that name another worker stay queued; tasks without a
+/// named worker run with it.
+pub fn work(watch: bool, publish: bool, only: Option<&str>) -> Result<bool, String> {
     let place = Place::find()?;
+    // The named worker must be approved and able before any task runs.
+    if let Some(name) = only {
+        place.worker(Some(name))?;
+    }
     let mut queue = ready(&place)?;
     let mut asked = Instant::now();
     if publish {
@@ -125,7 +131,7 @@ pub fn work(watch: bool, publish: bool) -> Result<bool, String> {
         sync_or_say(&mut queue);
     }
     while !stopping() {
-        match next(&place, &mut queue, None) {
+        match next(&place, &mut queue, None, only) {
             Ok(true) => println!(),
             Ok(false) if watch => {
                 thread::sleep(Duration::from_secs(2));
@@ -293,21 +299,43 @@ fn newest_file(dir: &Path) -> Option<SystemTime> {
     newest
 }
 
-/// Runs the next task. False when none may run now.
-fn next(place: &Place, queue: &mut Queue, only: Option<i64>) -> Result<bool, String> {
+/// Runs the next task. False when none may run now. `only` is the worker named
+/// by `--only`: tasks that name another worker are left queued and block nothing.
+fn next(
+    place: &Place,
+    queue: &mut Queue,
+    id: Option<i64>,
+    only: Option<&str>,
+) -> Result<bool, String> {
     let pid = std::process::id();
     let owner = Owner {
         pid,
         started: process::started(pid).ok_or("cannot read when Conyard started")?,
     };
+    // The named worker by name and model, so a task stored under either one fits.
+    let named = match only {
+        Some(name) => {
+            let worker = place.worker(Some(name))?;
+            Some((worker.name.clone(), worker.model.clone()))
+        }
+        None => None,
+    };
     let chosen = RefCell::new(None);
-    let claim = queue.claim(only, &owner, |task| {
-        let project = run::open_enabled(Path::new(&task.project), &place.conyard_home)?;
-        let worker = place.worker(task.worker.as_deref())?;
-        let found = (worker.name.clone(), project.base_sha.clone());
-        *chosen.borrow_mut() = Some((project, worker));
-        Ok(found)
-    })?;
+    let claim = queue.claim_only(
+        id,
+        named
+            .as_ref()
+            .map(|(name, model)| (name.as_str(), model.as_str())),
+        &owner,
+        |task| {
+            let project = run::open_enabled(Path::new(&task.project), &place.conyard_home)?;
+            // A task without a named worker runs with the one named by `--only`.
+            let worker = place.worker(task.worker.as_deref().or(only))?;
+            let found = (worker.name.clone(), project.base_sha.clone());
+            *chosen.borrow_mut() = Some((project, worker));
+            Ok(found)
+        },
+    )?;
     let (Some(claim), Some((project, worker))) = (claim, chosen.into_inner()) else {
         return Ok(false);
     };
