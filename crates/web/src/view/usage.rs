@@ -142,6 +142,7 @@ mod tests {
             attempts: 1,
             usage,
             cost,
+            unknown_runs: 0,
         }
     }
 

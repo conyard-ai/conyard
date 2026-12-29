@@ -30,6 +30,7 @@ fn used(worker: &str, usage: Total, cost: Option<f64>) -> Used {
         attempts: 1,
         usage,
         cost,
+        unknown_runs: 0,
     }
 }
 
