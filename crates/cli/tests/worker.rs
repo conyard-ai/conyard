@@ -108,7 +108,7 @@ fn until_sets_the_end_of_that_day_in_utc() {
     assert!(out.contains("end date: 2030-01-01"), "{out}");
     assert_eq!(home.limits("fast").ends_at, Some(1_893_542_399));
     // A leap day is a real date.
-    home.ok(&["worker", "fast", "--until", "2028-02-29"]);
+    home.ok(&["worker", "fast", "--until", "2096-02-29"]);
     assert!(home.limits("fast").ends_at.is_some());
 }
 

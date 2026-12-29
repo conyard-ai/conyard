@@ -29,7 +29,7 @@ they are only recorded for now.
 ```sh
 conyard worker fast
 conyard worker fast --off "too expensive" --until 2027-04-01 --requests 20
-conyard worker fast --on --clear
+conyard worker fast --clear
 ```
 
 ### conyard init
