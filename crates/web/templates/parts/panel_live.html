@@ -17,6 +17,20 @@
 </div>
 {% when None %}{% match panel.reason %}{% when Some with (why) %}<div class="panel-reason">{{ why }}</div>{% when None %}{% endmatch %}{% endmatch %}
 {% match panel.note %}{% when Some with (n) %}<p class="panel-note" role="status">{{ n }}</p>{% when None %}{% endmatch %}
+{% if panel.can_retry || panel.can_cancel %}
+<div class="panel-actions" role="group" aria-label="What you can do">
+  {% if panel.can_retry %}<form method="post" action="/tasks/{{ panel.id }}/retry"><button type="submit" class="btn btn--primary">Try again</button></form>{% endif %}
+  {% if panel.can_cancel %}
+  <details class="cancel" data-details="cancel-{{ panel.state }}">
+    <summary class="btn btn--secondary">Cancel task…</summary>
+    <form method="post" action="/tasks/{{ panel.id }}/cancel">
+      <span>{% if panel.running %}The worker stops and its unfinished work is not used.{% else %}The task leaves the board.{% endif %}</span>
+      <button type="submit" class="btn btn--danger">Yes, cancel it</button>
+    </form>
+  </details>
+  {% endif %}
+</div>
+{% endif %}
 
 <section class="sect" aria-labelledby="contract-h">
   <details class="contract-details" data-details="contract-{{ panel.state }}"{% if panel.contract_open %} open{% endif %}>

@@ -28,6 +28,11 @@
 .panel-explain p:last-child { margin-bottom: 0; }
 .explain-what { font-weight: 700; }
 .explain-reason { font-size: 10px; color: var(--muted); word-break: break-word; }
+.panel-actions { display: flex; align-items: flex-start; gap: 8px; flex-wrap: wrap; }
+.panel-actions form { margin: 0; }
+.cancel > summary { list-style: none; }
+.cancel > summary::-webkit-details-marker { display: none; }
+.cancel > form { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 8px; font-size: 12px; }
 .panel-note { margin: 0; font-size: 11px; color: var(--muted); }
 .sect h2, .contract-details > summary { font-size: 10px; text-transform: uppercase; letter-spacing: .08em;
   color: var(--muted); margin: 0 0 7px; cursor: pointer; }
