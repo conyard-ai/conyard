@@ -1,6 +1,7 @@
 //! The `conyard` command: reads the arguments and calls the engine.
 
 mod up;
+mod usage;
 
 use clap::{Parser, Subcommand};
 use conyard_engine::{
@@ -165,6 +166,14 @@ enum Command {
         #[arg(long)]
         show_token: bool,
     },
+    // Hidden from --help until docs/COMMANDS.md is updated (outside this task's files).
+    #[command(hide = true)]
+    /// Show what each worker used
+    Usage {
+        /// Print again every 5 seconds until Ctrl-C
+        #[arg(long)]
+        watch: bool,
+    },
 }
 
 fn main() -> ExitCode {
@@ -227,6 +236,7 @@ fn main() -> ExitCode {
         Command::Retry { id } => work::decide(id, State::Queued, None).map(|()| true),
         Command::Cancel { id } => work::decide(id, State::Cancelled, None).map(|()| true),
         Command::Web { port, show_token } => web(port, show_token),
+        Command::Usage { watch } => usage_cmd(watch),
     };
     match result {
         Ok(true) => ExitCode::SUCCESS,
@@ -236,6 +246,11 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+#[tokio::main]
+async fn usage_cmd(watch: bool) -> Result<bool, String> {
+    usage::run(watch).await
 }
 
 #[tokio::main]
