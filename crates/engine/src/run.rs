@@ -51,6 +51,17 @@ impl Place {
         self.choose(name, |w| self.reply(w))
     }
 
+    /// The worker for a review. Only here a direct one may be named, since it just reads.
+    pub fn reader(&self, name: Option<&str>) -> Result<&Worker, String> {
+        if let Some(name) = name {
+            let worker = self.settings.approved(name)?;
+            if worker.direct {
+                return Ok(worker);
+            }
+        }
+        self.worker(name)
+    }
+
     fn choose(
         &self,
         name: Option<&str>,
@@ -671,6 +682,8 @@ mod tests {
         let why = place.choose(Some("mine"), |_| Reply::Ready).unwrap_err();
         assert!(why.contains("cannot run tasks yet"), "{why}");
         assert!(place.choose(None, |_| Reply::Ready).is_err());
+        assert_eq!(place.reader(Some("mine")).unwrap().name, "mine");
+        assert!(place.reader(None).is_err() && place.reader(Some("other")).is_err());
     }
 
     #[test]

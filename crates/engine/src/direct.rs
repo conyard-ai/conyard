@@ -20,6 +20,7 @@ pub struct Endpoint {
     pub base: String,
     pub key: Option<String>,
     pub model: String,
+    pub thinking: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -65,6 +66,7 @@ impl Endpoint {
                 base: known.address.clone(),
                 key: run::own_key(place, provider)?,
                 model: model.into(),
+                thinking: worker.thinking.clone(),
             });
         }
         // A server of the user may already stand in their own config, with its key.
@@ -76,6 +78,7 @@ impl Endpoint {
                 base: address.into(),
                 key: entry.key().map(String::from),
                 model: model.into(),
+                thinking: worker.thinking.clone(),
             });
         }
         Err(format!(
@@ -168,7 +171,11 @@ impl Endpoint {
                 json!({"role": role, "content": m.text})
             })
             .collect();
-        let body = json!({"model": self.model, "messages": messages, "max_tokens": max_tokens});
+        let mut body = json!({"model": self.model, "messages": messages, "max_tokens": max_tokens});
+        // Left out when not set, because some providers refuse what they do not know.
+        if let Some(thinking) = &self.thinking {
+            body["reasoning_effort"] = json!(thinking);
+        }
         let base = self.base.trim_end_matches('/');
         let mut lines = vec![
             option("url", &format!("{base}/chat/completions"))?,
@@ -221,6 +228,7 @@ mod tests {
             base: base.into(),
             key: key.map(String::from),
             model: "made-up/model".into(),
+            thinking: None,
         }
     }
 
@@ -283,6 +291,15 @@ mod tests {
         ] {
             assert!(endpoint(base, Some(key)).request(&hello(), 5).is_err());
         }
+    }
+
+    #[test]
+    fn how_much_a_model_thinks_is_sent_only_when_set() {
+        let mut e = endpoint("https://a.example", None);
+        assert!(!e.request(&hello(), 5).unwrap().contains("reasoning_effort"));
+        e.thinking = Some("low".into());
+        let text = e.request(&hello(), 5).unwrap();
+        assert!(text.contains(r#"\"reasoning_effort\":\"low\""#), "{text}");
     }
 
     #[test]

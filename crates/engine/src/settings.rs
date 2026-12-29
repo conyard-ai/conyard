@@ -30,6 +30,9 @@ pub struct Worker {
     /// Conyard asks the model itself, without another agent program.
     #[serde(default)]
     pub direct: bool,
+    /// How much a direct model thinks, in the provider's own word such as `low`. Without
+    /// it the provider decides.
+    pub thinking: Option<String>,
     /// Full path of the CLI, when it is not simply the one on PATH.
     pub program: Option<PathBuf>,
     /// Longest run, in seconds.
@@ -67,6 +70,37 @@ pub struct Provider {
     pub key_starts: Option<String>,
 }
 
+/// `[reviews]`: how models read pull requests. The defaults stand only here.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Reviews {
+    /// Letters of a change that one reading holds.
+    pub part: usize,
+    /// The same for a model on an own machine, and for one that is asked directly. The
+    /// first is slow, and free plans allow only small requests.
+    pub small_part: usize,
+    /// More parts than this are left unread, and the review says so.
+    pub parts: usize,
+    pub findings: usize,
+    /// Longest answer of a model that is asked directly, with its thinking.
+    pub answer_tokens: u32,
+    /// Longest pause for a provider that asks to slow down. Then the review gives up.
+    pub wait_s: u64,
+}
+
+impl Default for Reviews {
+    fn default() -> Self {
+        Self {
+            part: 60_000,
+            small_part: 14_000,
+            parts: 8,
+            findings: 10,
+            answer_tokens: 4_000,
+            wait_s: 90,
+        }
+    }
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
@@ -74,6 +108,8 @@ pub struct Settings {
     pub workers: Vec<Worker>,
     #[serde(default)]
     pub providers: Vec<Provider>,
+    #[serde(default)]
+    pub reviews: Reviews,
 }
 
 /// `provider/model`, where the model may hold more slashes.
@@ -138,6 +174,17 @@ mod tests {
         assert_eq!(read("local=true").silence().as_secs(), 900);
         assert!(read("local=true").time_limit() > read("").time_limit());
         assert_eq!(read("local=true\nsilence_s=5").silence().as_secs(), 5);
+    }
+
+    #[test]
+    fn a_part_of_a_section_keeps_the_other_defaults() {
+        let read = |text: &str| toml::from_str::<Settings>(text);
+        let some = read("[reviews]\nparts = 3\n").unwrap().reviews;
+        assert_eq!(
+            (some.parts, some.findings),
+            (3, Reviews::default().findings)
+        );
+        assert!(read("[reviews]\nsurprise = 1\n").is_err());
     }
 
     #[test]
