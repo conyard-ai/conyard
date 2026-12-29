@@ -99,3 +99,47 @@ fn tokens_and_contrast_in_both_themes() {
         }
     }
 }
+
+#[test]
+fn work_contrast_and_breath_in_both_themes() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(TOKENS);
+    let css = fs::read_to_string(&path).unwrap();
+    let plain = without_comments(&css);
+    let themes = [
+        (":root", declarations(&plain, ":root")),
+        (
+            "[data-theme=\"dark\"]",
+            declarations(&plain, "[data-theme=\"dark\"]"),
+        ),
+    ];
+    let pairs = [
+        ("--work", "--work-soft"),
+        ("--work", "--bg"),
+        ("--work", "--surface"),
+        ("--work", "--surface-2"),
+        ("--work", "--surface-3"),
+    ];
+
+    for (name, tokens) in &themes {
+        assert_eq!(
+            tokens.get("--breath").map(String::as_str),
+            Some("2.4s"),
+            "{name} has the wrong --breath"
+        );
+        for (fg, bg) in pairs {
+            let fg_value = tokens
+                .get(fg)
+                .unwrap_or_else(|| panic!("{name} is missing {fg}"));
+            let bg_value = tokens
+                .get(bg)
+                .unwrap_or_else(|| panic!("{name} is missing {bg}"));
+            let ratio = theme::contrast(fg_value, bg_value)
+                .unwrap_or_else(|e| panic!("{name} {fg} on {bg}: {e}"));
+            assert!(
+                ratio >= theme::MIN_CONTRAST,
+                "{name}: {fg} ({fg_value}) on {bg} ({bg_value}) is {ratio:.2}:1, need at least {:.1}:1",
+                theme::MIN_CONTRAST
+            );
+        }
+    }
+}
