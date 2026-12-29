@@ -390,6 +390,15 @@ impl Queue {
         Ok(Queue { db })
     }
 
+    /// Whether the database was made by a newer Conyard than this one.
+    pub fn from_newer(&self) -> Result<bool, String> {
+        let version: i64 = self
+            .db
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .map_err(text)?;
+        Ok(version > MIGRATIONS.len() as i64)
+    }
+
     /// Every task with its goal and the time it last changed.
     pub fn summaries(&self) -> Result<Vec<Summary>, String> {
         let mut q = self
@@ -1867,6 +1876,20 @@ mod tests {
         assert_eq!(task.state, Running);
         assert_eq!(task.reason, None);
         assert_eq!(task.not_before, None);
+    }
+
+    #[test]
+    fn a_newer_user_version_is_detected_but_an_equal_one_is_not() {
+        let (home, q) = open();
+        assert!(!q.from_newer().unwrap());
+        // Another Conyard may have migrated the file while this connection was open.
+        let db = Connection::open(home.path().join("conyard.db")).unwrap();
+        db.pragma_update(None, "user_version", MIGRATIONS.len() as i64)
+            .unwrap();
+        assert!(!q.from_newer().unwrap(), "the same version is not newer");
+        db.pragma_update(None, "user_version", MIGRATIONS.len() as i64 + 1)
+            .unwrap();
+        assert!(q.from_newer().unwrap(), "a newer version was not seen");
     }
 
     #[test]
