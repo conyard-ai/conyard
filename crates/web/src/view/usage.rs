@@ -2,9 +2,11 @@
 //! meter lists of conyard_engine (docs/UI.md). Unknown numbers read `unknown`,
 //! never zero (PLAN section 6).
 
+use askama::Template;
 use conyard_engine::meter::Used;
 
 pub const UNKNOWN: &str = "unknown";
+pub const NO_COST: &str = "none reported";
 pub const REFUSED_WORD: &str = "refused";
 pub const NO_USAGE: &str = "Nothing was used yet.";
 
@@ -66,11 +68,26 @@ fn rows(list: &[Used]) -> Vec<Row<'_>> {
     list.iter().map(row).collect()
 }
 
+#[derive(Template)]
+#[template(path = "usage.html")]
+struct Page<'a> {
+    usage: Usage<'a>,
+}
+
+/// The whole page of the board's menu.
+pub fn page(hour: &[Used], today: &[Used], days: &[Used]) -> Result<String, String> {
+    Page {
+        usage: usage(hour, today, days),
+    }
+    .render()
+    .map_err(|e| format!("cannot render the usage page: {e}"))
+}
+
 /// One recorded worker becomes one row.
 pub fn row(used: &Used) -> Row<'_> {
     Row {
         worker: &used.worker,
-        requests: used.usage.requests.to_string(),
+        requests: grouped(used.usage.requests),
         refused: refused_text(used.usage.refused),
         any_refused: used.usage.refused > 0,
         tokens_in: number(used.usage.tokens_in),
@@ -87,17 +104,30 @@ fn refused_text(refused: u64) -> String {
     }
 }
 
-/// A known number reads as itself; unknown never reads as zero.
-fn number(value: Option<u64>) -> String {
-    value.map_or_else(|| UNKNOWN.to_string(), |n| n.to_string())
+/// `7137815` reads as `7,137,815`.
+fn grouped(n: u64) -> String {
+    let digits = n.to_string();
+    let mut text = String::new();
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
 }
 
-/// A reported cost reads as dollars; an unknown or unusable cost reads
-/// `unknown`.
+/// A known number reads as itself; unknown never reads as zero.
+fn number(value: Option<u64>) -> String {
+    value.map_or_else(|| UNKNOWN.to_string(), grouped)
+}
+
+/// Providers with a fixed price report zero, so zero says nothing about the real cost.
 fn cost_text(cost: Option<f64>) -> String {
-    match cost.filter(|c| c.is_finite()) {
+    match cost.filter(|c| c.is_finite() && *c > 0.0) {
+        Some(cost) if cost < 0.01 => "under $0.01".into(),
         Some(cost) => format!("${cost:.2}"),
-        None => UNKNOWN.to_string(),
+        None => NO_COST.to_string(),
     }
 }
 
@@ -145,6 +175,12 @@ mod tests {
     }
 
     #[test]
+    fn long_numbers_are_grouped() {
+        let read: Vec<String> = [0, 999, 1_000, 7_137_815].map(grouped).into();
+        assert_eq!(read, ["0", "999", "1,000", "7,137,815"]);
+    }
+
+    #[test]
     fn unknown_numbers_read_the_word_unknown_never_zero() {
         let used = used(
             "fix",
@@ -159,7 +195,9 @@ mod tests {
         let row = row(&used);
         assert_eq!(row.tokens_in, UNKNOWN);
         assert_eq!(row.tokens_out, UNKNOWN);
-        assert_eq!(row.cost, UNKNOWN);
+        assert_eq!(row.cost, NO_COST);
+        assert_eq!(cost_text(Some(0.0)), NO_COST);
+        assert_eq!(cost_text(Some(0.004)), "under $0.01");
         assert_eq!(row.refused, "0");
         assert!(!row.any_refused);
     }

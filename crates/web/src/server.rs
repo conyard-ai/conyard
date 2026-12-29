@@ -3,6 +3,7 @@
 pub mod auth;
 mod sessions;
 mod stream;
+mod used;
 
 use crate::view;
 use auth::{Auth, Sources};
@@ -31,7 +32,7 @@ const FIRST_LOOK: Duration = Duration::from_secs(5);
 const LOOK_EVERY: Duration = Duration::from_secs(60);
 
 /// Built into the program, so nothing on disk can change them.
-const CSS: [(&str, &str); 8] = [
+const CSS: [(&str, &str); 10] = [
     ("tokens.css", include_str!("../assets/tokens.css")),
     ("parts.css", include_str!("../assets/parts.css")),
     ("layout.css", include_str!("../assets/layout.css")),
@@ -43,11 +44,13 @@ const CSS: [(&str, &str); 8] = [
         "archive-page.css",
         include_str!("../assets/archive-page.css"),
     ),
+    ("usage.css", include_str!("../assets/usage.css")),
+    ("usage-page.css", include_str!("../assets/usage-page.css")),
 ];
 const FAVICON: &[u8] = include_bytes!("../../../assets/brand/favicon.ico");
 const BOARD_JS: &str = include_str!("../assets/board.js");
 const PANEL_JS: &str = include_str!("../assets/panel.js");
-const ARCHIVE_JS: &str = include_str!("../assets/archive.js");
+const PAGE_JS: &str = include_str!("../assets/page.js");
 const CSP: &str = "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
 /// Shared state for the router. Never derive Debug: it holds the login token.
@@ -57,6 +60,7 @@ pub struct AppState {
     /// Where Conyard keeps its tasks. The web part only reads there.
     pub home: PathBuf,
     pub auth: Auth,
+    used: used::Kept,
 }
 
 impl AppState {
@@ -64,6 +68,7 @@ impl AppState {
         Self {
             port,
             home: home.into(),
+            used: used::Kept::new(sources.clock.clone()),
             auth: Auth::new(token, sources, home),
         }
     }
@@ -154,6 +159,7 @@ pub fn router(state: AppState) -> Router {
         .route("/login", get(auth::login_page).post(auth::login))
         .route("/logout", post(auth::logout))
         .route("/archive", get(archive))
+        .route("/usage", get(usage))
         .route("/events", get(stream::events))
         .route("/tasks/{id}", get(task))
         .route("/tasks/{id}/events", get(stream::task_events))
@@ -237,6 +243,7 @@ fn is_page(method: &Method, path: &str) -> bool {
         || [
             "/board",
             "/archive",
+            "/usage",
             "/tasks",
             "/insights",
             "/components",
@@ -268,6 +275,18 @@ async fn board(State(state): State<AppState>) -> Response {
         _ => (
             StatusCode::INTERNAL_SERVER_ERROR,
             "The board cannot be read.",
+        )
+            .into_response(),
+    }
+}
+
+/// What each worker used. The logs are read at most once a minute, for all open pages.
+async fn usage(State(state): State<AppState>) -> Response {
+    match tokio::task::spawn_blocking(move || state.used.page(&state.home)).await {
+        Ok(Ok(html)) => Html(html).into_response(),
+        _ => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "The usage cannot be read.",
         )
             .into_response(),
     }
@@ -337,8 +356,8 @@ async fn asset(UrlPath(name): UrlPath<String>) -> Response {
         ("text/javascript; charset=utf-8", BOARD_JS)
     } else if name == "panel.js" {
         ("text/javascript; charset=utf-8", PANEL_JS)
-    } else if name == "archive.js" {
-        ("text/javascript; charset=utf-8", ARCHIVE_JS)
+    } else if name == "page.js" {
+        ("text/javascript; charset=utf-8", PAGE_JS)
     } else if let Some((_, css)) = CSS.iter().find(|(n, _)| *n == name) {
         ("text/css; charset=utf-8", *css)
     } else {
