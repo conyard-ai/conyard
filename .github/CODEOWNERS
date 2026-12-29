@@ -2,6 +2,7 @@
 /.github/        @masteroi
 /crates/engine/src/lock.rs @masteroi
 /crates/engine/src/locks/ @masteroi
+/crates/engine/src/keystore.rs @masteroi
 /crates/engine/src/login.rs @masteroi
 /crates/engine/src/process.rs @masteroi
 /crates/engine/src/verify.rs @masteroi

@@ -20,6 +20,7 @@ protected = [
     "crates/*/Cargo.toml",
     "Cargo.lock",
     "crates/engine/src/check.rs",
+    "crates/engine/src/keystore.rs",
     "crates/engine/src/lock.rs",
     "crates/engine/src/locks/**",
     "crates/engine/src/login.rs",
