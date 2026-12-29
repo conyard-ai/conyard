@@ -35,6 +35,12 @@ pub fn stopping() -> bool {
     PRESSED.load(Ordering::Relaxed) > 0
 }
 
+/// The `Hint:` line printed after a task was added when the contract looks too large.
+/// Pure: no files, no state. Nothing when the contract has no hint.
+fn hint_line(contract: &Contract) -> Option<String> {
+    contract.size_hint().map(|hint| format!("Hint: {hint}"))
+}
+
 /// `conyard add`
 pub fn add(file: &Path, dir: &Path, worker: Option<&str>, priority: i64) -> Result<(), String> {
     let place = Place::find()?;
@@ -54,6 +60,9 @@ pub fn add(file: &Path, dir: &Path, worker: Option<&str>, priority: i64) -> Resu
         println!("Task {id} is {state}. Start the queue with: conyard work");
     } else {
         println!("This is already task {id}, and it is {state}.");
+    }
+    if let Some(line) = hint_line(&contract) {
+        println!("{line}");
     }
     Ok(())
 }
@@ -77,6 +86,9 @@ pub fn add_issue(number: u64, dir: &Path, worker: Option<&str>) -> Result<(), St
         "Issue {number} {how} task {id}, with priority P{}.",
         issue.priority
     );
+    if let Some(line) = hint_line(&issue.contract) {
+        println!("{line}");
+    }
     Ok(())
 }
 
@@ -1128,6 +1140,19 @@ mod tests {
         assert!(result_lines("not json at all").is_empty());
         assert!(result_lines("").is_empty());
         assert!(result_lines("{\"worker\": \"local\", \"flags\": [").is_empty());
+    }
+
+    #[test]
+    fn hint_line_prints_the_hint_or_nothing() {
+        let small = Contract::parse("kind='code'\ngoal='g'\ndone_when='d'\npaths=['a']\n").unwrap();
+        assert!(hint_line(&small).is_none(), "a small task has no hint");
+        let big =
+            Contract::parse("kind='code'\ngoal='g'\ndone_when='d'\npaths=['a', 'b', 'c', 'd']\n")
+                .unwrap();
+        assert_eq!(
+            hint_line(&big).as_deref(),
+            Some("Hint: The task touches more than three files; consider splitting it.")
+        );
     }
 
     #[test]
