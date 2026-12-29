@@ -596,6 +596,18 @@ impl Queue {
             "WHERE t.state = 'queued' ORDER BY t.priority, t.id",
             [],
         )?;
+        // An issue in `after` is done only when a github task for it in the same
+        // project was merged. An issue with no task is not done.
+        let merged: Vec<(String, String)> = tx
+            .prepare(
+                "SELECT p.path, t.source_key FROM tasks t JOIN projects p ON p.id = t.project_id
+                 WHERE t.source = 'github' AND t.state = 'merged'",
+            )
+            .map_err(text)?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(text)?
+            .collect::<Result<_, _>>()
+            .map_err(text)?;
         let next = waiting
             .into_iter()
             .filter(|t| match worker {
@@ -608,7 +620,14 @@ impl Queue {
                         && b.project == t.project
                         && overlap(&b.contract.paths, &t.contract.paths)
                 };
-                only.is_none_or(|id| id == t.id) && busy.iter().find(blocks).is_none()
+                // A task the user asks for by number is not held back by `after`.
+                let waits = only.is_none()
+                    && t.contract.after.iter().any(|n| {
+                        !merged
+                            .iter()
+                            .any(|(p, k)| p == &t.project && k == &n.to_string())
+                    });
+                only.is_none_or(|id| id == t.id) && busy.iter().find(blocks).is_none() && !waits
             });
         let Some(task) = next else {
             return Ok(None);
@@ -1116,6 +1135,40 @@ mod tests {
         q.add(&new).unwrap().0
     }
 
+    fn add_issue(q: &mut Queue, number: &str, paths: &str, priority: i64, after: &[i64]) -> i64 {
+        let after: String = after
+            .iter()
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let text =
+            format!("goal='g'\ndone_when='d'\nkind='code'\npaths=[{paths}]\nafter=[{after}]");
+        let contract = Contract::parse(&text).unwrap();
+        let new = New {
+            project: Path::new("/p"),
+            source: "github",
+            source_key: number,
+            contract: &contract,
+            worker: None,
+            priority,
+        };
+        q.add(&new).unwrap().0
+    }
+
+    fn merge(q: &mut Queue, id: i64) {
+        let owner = Owner {
+            pid: 1,
+            started: "x".into(),
+        };
+        let c = q
+            .claim(Some(id), &owner, |_| Ok(("w".into(), "sha".into())))
+            .unwrap()
+            .unwrap();
+        q.step(&c, Checking).unwrap();
+        q.finish(&c, &ending(Review)).unwrap();
+        q.decide(id, Merged, None).unwrap();
+    }
+
     fn claim(q: &mut Queue) -> Option<Claim> {
         let owner = Owner {
             pid: 1,
@@ -1259,6 +1312,84 @@ mod tests {
         };
         let base = |_: &Task| Ok(("w".into(), "sha".into()));
         assert!(q.claim(Some(asked), &owner, base).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_task_waits_until_its_after_issue_is_merged() {
+        let (_home, mut q) = open();
+        let first = add_issue(&mut q, "10", "'a'", 0, &[]);
+        let second = add_issue(&mut q, "11", "'b'", 1, &[10]);
+        let c = claim(&mut q).unwrap();
+        assert_eq!(c.task.id, first);
+        q.step(&c, Checking).unwrap();
+        q.finish(&c, &ending(Review)).unwrap();
+        assert!(claim(&mut q).is_none(), "issue 10 is not merged yet");
+        q.decide(first, Merged, None).unwrap();
+        assert_eq!(claim(&mut q).unwrap().task.id, second);
+    }
+
+    #[test]
+    fn an_after_issue_without_a_task_is_not_done() {
+        let (_home, mut q) = open();
+        let waiting = add_issue(&mut q, "11", "'b'", 0, &[10]);
+        assert!(claim(&mut q).is_none(), "there is no task for issue 10");
+        let first = add_issue(&mut q, "10", "'a'", 1, &[]);
+        merge(&mut q, first);
+        assert_eq!(claim(&mut q).unwrap().task.id, waiting);
+    }
+
+    #[test]
+    fn a_waiting_task_does_not_block_the_one_behind_it() {
+        let (_home, mut q) = open();
+        let first = add_issue(&mut q, "10", "'a'", 0, &[]);
+        let waiting = add_issue(&mut q, "11", "'b'", 1, &[10]);
+        let behind = add(&mut q, "behind", "'c'", 2);
+        let first_claim = claim(&mut q).unwrap();
+        assert_eq!(first_claim.task.id, first);
+        // `waiting` is skipped, so `behind` is next although it has lower priority.
+        let other = claim(&mut q).unwrap();
+        assert_eq!(other.task.id, behind, "task {waiting} must not block it");
+        q.step(&first_claim, Checking).unwrap();
+        q.finish(&first_claim, &ending(Review)).unwrap();
+        q.decide(first, Merged, None).unwrap();
+        assert_eq!(claim(&mut q).unwrap().task.id, waiting);
+    }
+
+    #[test]
+    fn a_task_asked_for_by_number_is_not_held_back_by_after() {
+        let (_home, mut q) = open();
+        let waiting = add_issue(&mut q, "11", "'b'", 0, &[10]);
+        let owner = Owner {
+            pid: 1,
+            started: "x".into(),
+        };
+        let c = q
+            .claim(Some(waiting), &owner, |_| Ok(("w".into(), "sha".into())))
+            .unwrap()
+            .unwrap();
+        assert_eq!(c.task.id, waiting);
+    }
+
+    #[test]
+    fn only_a_merged_github_task_of_the_same_project_counts() {
+        let (_home, mut q) = open();
+        let waiting = add_issue(&mut q, "11", "'b'", 0, &[10]);
+        for (project, source) in [("/other", "github"), ("/p", "file")] {
+            let new = New {
+                project: Path::new(project),
+                source,
+                source_key: "10",
+                contract: &contract("'a'"),
+                worker: None,
+                priority: 1,
+            };
+            let decoy = q.add(&new).unwrap().0;
+            merge(&mut q, decoy);
+        }
+        assert!(claim(&mut q).is_none(), "issue 10 is not merged in /p");
+        let first = add_issue(&mut q, "10", "'a'", 2, &[]);
+        merge(&mut q, first);
+        assert_eq!(claim(&mut q).unwrap().task.id, waiting);
     }
 
     #[test]
