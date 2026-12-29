@@ -41,10 +41,43 @@ pub fn lend(
     let Some(one) = pick(&all, integration, now + needed_for)? else {
         return Ok(());
     };
+    give(&program, one, env, dir)
+}
+
+/// Gives an attempt one key of a provider, which Conyard keeps itself (PLAN section 4).
+pub fn lend_key(
+    program: &Path,
+    provider: &str,
+    key: &str,
+    env: &[(&'static str, PathBuf)],
+    dir: &Path,
+) -> Result<(), String> {
+    let program = program.display().to_string();
+    give(&program, as_login(provider, key), env, dir)
+}
+
+/// The form in which OpenCode stores a key.
+fn as_login(provider: &str, key: &str) -> Value {
+    json!({
+        "id": "cred_conyard",
+        "integrationID": provider,
+        "label": "conyard",
+        "active": true,
+        "value": {"type": "key", "key": key}
+    })
+}
+
+/// Puts one login into the attempt's own, still empty database.
+fn give(
+    program: &str,
+    one: Value,
+    env: &[(&'static str, PathBuf)],
+    dir: &Path,
+) -> Result<(), String> {
     let env: Vec<(&str, &OsStr)> = env.iter().map(|(k, v)| (*k, v.as_os_str())).collect();
     let input = json!([one]).to_string();
     let args = ["auth", "import", "--standalone"];
-    let done = process::run_input(&program, &args, dir, &env, &input, LIMIT);
+    let done = process::run_input(program, &args, dir, &env, &input, LIMIT);
     match done {
         Ok(out) if out.code == Some(0) => Ok(()),
         _ => Err("OpenCode did not accept the copy of its login".into()),
@@ -110,6 +143,14 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_key_is_lent_alone_for_its_own_provider() {
+        let one = as_login("some-provider", "made-up-key");
+        assert_eq!(one["integrationID"], "some-provider");
+        assert_eq!(one["value"], json!({"type": "key", "key": "made-up-key"}));
+        assert_eq!(one["active"], true);
     }
 
     #[test]
