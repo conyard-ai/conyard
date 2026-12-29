@@ -35,6 +35,50 @@ pub fn stopping() -> bool {
     PRESSED.load(Ordering::Relaxed) > 0
 }
 
+/// The first wait after an error, doubled each time, never past the limit.
+const FIRST_WAIT: Duration = Duration::from_secs(2);
+const MAX_WAIT: Duration = Duration::from_secs(60);
+
+/// Waits longer after each error in a row and says each message only once.
+/// Pure: no files, no state.
+struct Backoff {
+    errors: u32,
+    last: Option<String>,
+}
+
+impl Backoff {
+    fn new() -> Self {
+        Backoff {
+            errors: 0,
+            last: None,
+        }
+    }
+
+    /// Notes one error and answers how long to wait before the next try,
+    /// and whether the message is new, so the same line is printed once.
+    fn error(&mut self, why: &str) -> (Duration, bool) {
+        let fresh = self.last.as_deref() != Some(why);
+        self.last = Some(why.to_owned());
+        self.errors = self.errors.saturating_add(1);
+        let secs = FIRST_WAIT.as_secs() * 2u64.saturating_pow(self.errors - 1);
+        (Duration::from_secs(secs.min(MAX_WAIT.as_secs())), fresh)
+    }
+
+    /// A success starts over: the next error waits 2 seconds and its message is new.
+    fn success(&mut self) {
+        self.errors = 0;
+        self.last = None;
+    }
+}
+
+/// Sleeps through `seconds`, and leaves at once when the user presses Ctrl-C.
+fn pause(seconds: Duration) {
+    let until = Instant::now() + seconds;
+    while !stopping() && Instant::now() < until {
+        thread::sleep(Duration::from_millis(200));
+    }
+}
+
 /// The `Hint:` line printed after a task was added when the contract looks too large.
 /// Pure: no files, no state. Nothing when the contract has no hint.
 fn hint_line(contract: &Contract) -> Option<String> {
@@ -138,13 +182,17 @@ pub fn work(watch: bool, publish: bool, only: Option<&str>) -> Result<bool, Stri
     }
     let mut queue = ready(&place)?;
     let mut asked = Instant::now();
+    let mut errors = Backoff::new();
     if publish {
         publish_proven(&place, &mut queue)?;
         sync_or_say(&mut queue);
     }
     while !stopping() {
         match next(&place, &mut queue, None, only) {
-            Ok(true) => println!(),
+            Ok(true) => {
+                println!();
+                errors.success();
+            }
             Ok(false) if watch => {
                 thread::sleep(Duration::from_secs(2));
                 // A merged pull request frees its files for the next task.
@@ -154,7 +202,13 @@ pub fn work(watch: bool, publish: bool, only: Option<&str>) -> Result<bool, Stri
                 }
             }
             Ok(false) => break,
-            Err(why) => println!("{why}\n"),
+            Err(why) => {
+                let (wait, fresh) = errors.error(&why);
+                if fresh {
+                    println!("{why}\n");
+                }
+                pause(wait);
+            }
         }
         recover(&place, &mut queue)?;
         if publish {
@@ -313,7 +367,7 @@ fn newest_file(dir: &Path) -> Option<SystemTime> {
 
 /// The worker of `--only` by name and model, so a task stored under either one fits.
 /// It is only looked up, not asked whether it answers: that is done once a task is there.
-/// An error here would come back in every round, without a pause.
+/// An error here comes back every round, and the wait grows with each one.
 fn named(place: &Place, only: Option<&str>) -> Result<Option<(String, String)>, String> {
     only.map(|name| {
         let worker = place.settings.approved(name)?;
@@ -877,6 +931,37 @@ mod tests {
         assert_eq!(found, Some(("mine".into(), "a/b".into())));
         assert_eq!(named(&f.place, None), Ok(None));
         assert!(named(&f.place, Some("unknown")).is_err());
+    }
+
+    #[test]
+    fn backoff_waits_double_up_to_one_minute() {
+        let mut b = Backoff::new();
+        for secs in [2, 4, 8, 16, 32, 60] {
+            assert_eq!(b.error("boom").0, Duration::from_secs(secs));
+        }
+        // Past the limit it keeps waiting one minute.
+        assert_eq!(b.error("boom").0, Duration::from_secs(60));
+    }
+
+    #[test]
+    fn the_same_error_is_said_once_and_a_new_one_is_said() {
+        let mut b = Backoff::new();
+        assert!(b.error("first").1, "the first message is new");
+        assert!(!b.error("first").1, "the same message is not said again");
+        assert!(b.error("other").1, "a new message is said");
+        assert!(!b.error("other").1);
+    }
+
+    #[test]
+    fn a_success_starts_the_wait_and_the_message_over() {
+        let mut b = Backoff::new();
+        for _ in 0..4 {
+            b.error("boom");
+        }
+        b.success();
+        let (wait, fresh) = b.error("boom");
+        assert_eq!(wait, Duration::from_secs(2));
+        assert!(fresh, "after a success the message is new again");
     }
 
     #[test]
