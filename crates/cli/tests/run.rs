@@ -613,11 +613,14 @@ mod needs_lock {
         let twice = s.conyard(&["apply", "2"]);
         assert!(!twice.status.success() && text(&twice).contains("is merged"));
 
-        // Now the other one runs. Its change does not fit a second time and stays in review.
+        // Now the other one runs. It makes the same change, which is already in the files.
         assert!(text(&s.conyard(&["work"])).contains("Task 1: later"));
-        assert!(!s.conyard(&["apply", "1"]).status.success());
+        let same = s.conyard(&["apply", "1"]);
+        assert!(same.status.success() && text(&same).contains("already applied"));
+        let now = fs::read_to_string(s.dir.path().join("project/calc.py")).unwrap();
+        assert_eq!(now, code, "nothing is applied twice");
         let list = text(&s.conyard(&["list"]));
-        assert!(list.contains("review") && list.contains("merged"), "{list}");
+        assert!(!list.contains("review"), "{list}");
     }
 
     #[test]
