@@ -1,0 +1,36 @@
+{% extends "layout.html" %}
+{% block title %}Conyard — archive{% endblock %}
+{% block styles %}<link rel="stylesheet" href="/assets/archive.css">
+  <link rel="stylesheet" href="/assets/archive-page.css">{% endblock %}
+{% block scripts %}<script src="/assets/archive.js" defer></script>{% endblock %}
+{% block skip %}#archive{% endblock %}
+{% block tag %}archive{% endblock %}
+{% block nav %}<a href="/">Board</a><a href="/archive" aria-current="page">Archive</a>{% endblock %}
+{% block status %}{% endblock %}
+{% block content %}
+<div class="view-head">
+  <h1>Archive</h1>
+  <span class="hint">Every merged, rejected and cancelled task.</span>
+  <form method="get" action="/archive" role="search" class="archive-search">
+    <label for="archive-q">Search tasks</label>
+    <input id="archive-q" name="q" type="search" value="{{ search }}" placeholder="words or #number">
+    <button type="submit" class="btn btn--secondary">Search</button>
+  </form>
+</div>
+<section id="archive" class="archive-page" aria-label="Finished tasks">
+  {% if total == 0 && !search.is_empty() %}
+  <p class="archive-empty" role="status">No finished task matches “{{ search }}”. <a href="/archive">Show all</a></p>
+  {% else %}
+  {% include "parts/archive.html" %}
+  {% endif %}
+</section>
+<form method="get" action="/archive" class="archive-pages" aria-label="Pages">
+  <span class="tag">{{ total }} task{% if total != 1 %}s{% endif %}</span>
+  {% if !search.is_empty() %}<input type="hidden" name="q" value="{{ search }}">{% endif %}
+  {% if pages > 1 %}
+  {% if page > 1 %}<button type="submit" name="page" value="{{ page - 1 }}" class="btn btn--secondary">Newer</button>{% endif %}
+  <span>Page {{ page }} of {{ pages }}</span>
+  {% if page < pages %}<button type="submit" name="page" value="{{ page + 1 }}" class="btn btn--secondary">Older</button>{% endif %}
+  {% endif %}
+</form>
+{% endblock %}
