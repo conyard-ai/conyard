@@ -3,7 +3,7 @@
 ## Goal
 When many tasks run, the user sees at a glance what runs, who does it, what needs them, and what is ready for review.
 The board is calm and dense, like a control room.
-Amber marks only what is active or needs a person.
+Amber marks what needs a person.
 Colour is never the only sign.
 No emoji.
 
@@ -12,6 +12,19 @@ The four brand colours are Ink #0F172A, Paper #F8FAFC, Amber #F59E0B and Night #
 They live in assets/brand and become CSS tokens in crates/web/assets/tokens.css.
 Light and dark themes use the same tokens.
 Text pairs reach at least 4.5:1 contrast.
+
+## State colour and movement
+| State | Colour | Movement |
+|---|---|---|
+| Waiting (proposed, queued) | grey (`--muted`) | still |
+| Working, checking | blue (`--work` on `--work-soft`) | breathes once every `--breath` (2.4s) |
+| Needs you | amber (`--amber-text` on `--amber-soft`) | still |
+| Review, approved, done | green (`--ok` on `--ok-soft`) | still |
+| Failed | red (`--bad` on `--bad-soft`) | still |
+
+Blue is the only colour that moves; one breath is `--breath`, 2.4s.
+Movement stops with `prefers-reduced-motion`.
+Colour is never the only sign: every state has a word beside its dot.
 
 ## Screens
 - Board (/board): the first screen. A worker strip, seven columns, and a small header for what runs, what needs you, and what it cost.
@@ -53,7 +66,7 @@ A worker chip shows name, "local" or "hosted", and a dot plus a word.
 | off | Local machine unavailable. |
 | cooling down | Usage window limit reached. |
 A strip above the board lists all workers and what each does now.
-Amber marks working and needs-you items only.
+Amber marks what needs a person.
 
 ## Insights
 One row per worker.
