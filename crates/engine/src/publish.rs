@@ -100,7 +100,7 @@ pub fn publish(place: &Place, queue: &mut Queue, id: i64) -> Result<String, Stri
         Some(p) => p,
         None => {
             let commit = commit(place, queue, id, root, &title)?;
-            queue.reserve(id, &format!("conyard/{id}-{}", slug(&title)), &commit)?
+            queue.reserve(id, &branch(queue, id, &title)?, &commit)?
         }
     };
     if let Some(url) = place_kept.url {
@@ -174,6 +174,23 @@ fn slug(title: &str) -> String {
         .collect();
     let words: Vec<&str> = words.split_whitespace().take(6).collect();
     words.join("-")
+}
+
+/// Names the branch of a proven result. A task cancelled and added again gets a
+/// new branch, so an old pull request is never pushed to again.
+fn branch(queue: &Queue, id: i64, title: &str) -> Result<String, String> {
+    let n = queue
+        .attempts(id)?
+        .into_iter()
+        .next_back()
+        .map(|a| a.n)
+        .unwrap_or(1);
+    let slug = slug(title);
+    Ok(if n > 1 {
+        format!("conyard/{id}-{n}-{slug}")
+    } else {
+        format!("conyard/{id}-{slug}")
+    })
 }
 
 fn body(place: &Place, queue: &Queue, id: i64, issue: Option<&str>) -> Result<String, String> {
@@ -382,6 +399,37 @@ mod tests {
             slug("Fix `a/b`: it's $BROKEN; now and then again"),
             "fix-a-b-it-s-broken"
         );
+    }
+
+    #[test]
+    fn a_second_attempt_names_a_new_branch() {
+        use crate::queue::{New, Owner, Task};
+
+        let home = tempfile::tempdir().unwrap();
+        let mut q = Queue::open(home.path()).unwrap();
+        let contract =
+            Contract::parse("goal='Fix it'\ndone_when='d'\npaths=['a']\nkind='code'").unwrap();
+        let new = New {
+            project: Path::new("/p"),
+            source: "test",
+            source_key: "a",
+            contract: &contract,
+            worker: None,
+            priority: 0,
+        };
+        let (id, _) = q.add(&new).unwrap();
+        let owner = Owner {
+            pid: 1,
+            started: "x".into(),
+        };
+        let base = |_: &Task| Ok(("w".into(), "sha".into()));
+        assert_eq!(q.claim(None, &owner, base).unwrap().unwrap().n, 1);
+        assert_eq!(branch(&q, id, "Fix it").unwrap(), "conyard/1-fix-it");
+
+        q.decide(id, State::Cancelled, None).unwrap();
+        assert_eq!(q.add(&new).unwrap(), (id, true));
+        assert_eq!(q.claim(None, &owner, base).unwrap().unwrap().n, 2);
+        assert_eq!(branch(&q, id, "Fix it").unwrap(), "conyard/1-2-fix-it");
     }
 
     #[test]
