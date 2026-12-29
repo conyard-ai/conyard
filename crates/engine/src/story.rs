@@ -94,6 +94,123 @@ pub struct Entry {
     pub text: String,
 }
 
+/// Why a task stopped, in plain words: what happened, why, and what to do next.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Explanation {
+    pub what: String,
+    pub cause: String,
+    pub next: String,
+}
+
+/// Fixed wording from run.rs, runner.rs, verify.rs and work.rs, in the order they
+/// are matched. Reason strings may carry logs or agent words after the fixed part.
+/// Anything else gets a general explanation, and no reason text is shown back.
+const REASONS: &[(&str, &str, &str, &str)] = &[
+    (
+        "the checks already fail before any change",
+        "The checks failed before the task started.",
+        "The project's checks do not pass on the untouched code.",
+        "Fix the checks, approve them with `conyard enable`, then run `conyard retry ID`.",
+    ),
+    (
+        "no test names could be read",
+        "Conyard could not read any test names.",
+        "The check output has no test names to compare with later runs.",
+        "Add -v to the unittest or pytest check, then run `conyard retry ID`.",
+    ),
+    // Repeated tries come before the underlying stop, which may be silence.
+    (
+        "times in a row",
+        "The task failed several times in a row.",
+        "The worker kept failing or staying silent on repeated tries.",
+        "Check the connection, then run `conyard retry ID`.",
+    ),
+    (
+        "the agent reached its time limit",
+        "The agent ran out of time.",
+        "The task took longer than the worker's time limit.",
+        "Split the task into smaller steps, then run `conyard retry ID`.",
+    ),
+    (
+        "the agent stopped answering",
+        "The agent stopped answering.",
+        "The worker sent no output for too long.",
+        "Check the connection, then run `conyard retry ID`.",
+    ),
+    (
+        "lines, the limit is",
+        "The change was too large.",
+        "It changed more lines than the project's diff limit allows.",
+        "Split the work into smaller tasks, then run `conyard retry ID`.",
+    ),
+    (
+        "is outside the task's paths",
+        "The agent changed a file outside the task's paths.",
+        "The task only permits changes to the paths in its contract.",
+        "Keep the change inside the task's paths, then run `conyard retry ID`.",
+    ),
+    (
+        "is an existing test the task does not name",
+        "The agent changed an existing test the task does not name.",
+        "Existing tests may only be changed when the contract names them.",
+        "Name the test in the contract, or leave it alone, then run `conyard retry ID`.",
+    ),
+    (
+        "is protected",
+        "The agent changed a protected file.",
+        "Protected files cannot be changed by a task.",
+        "Keep the change out of protected files, then run `conyard retry ID`.",
+    ),
+    (
+        "the checks fail",
+        "The checks failed on the result.",
+        "The changed code did not pass the project's checks.",
+        "Fix what failed, then run `conyard retry ID`.",
+    ),
+    (
+        "the change contains the login",
+        "The change contained the agent's login.",
+        "Conyard refuses to keep a change that gives away the lent login.",
+        "Start again without the login, then run `conyard retry ID`.",
+    ),
+    (
+        "does not answer",
+        "The chosen worker does not answer.",
+        "The local model server is off or unreachable.",
+        "Start the local model, then check it with `conyard doctor`.",
+    ),
+    (
+        "refused the login",
+        "The worker refused the login.",
+        "Its provider key is missing or not accepted by the local model.",
+        "Check the provider key, then test the worker with `conyard doctor`.",
+    ),
+    (
+        "the agent changed nothing",
+        "The agent changed nothing.",
+        "The attempt produced no usable change to the project's files.",
+        "Try the task again with `conyard retry ID`.",
+    ),
+];
+
+/// Explains a recorded stop reason in plain words, with the next command where there is one.
+pub fn explain(reason: &str) -> Explanation {
+    let (what, cause, next) = REASONS
+        .iter()
+        .find(|(needle, ..)| reason.contains(needle))
+        .map(|(_, what, cause, next)| (*what, *cause, *next))
+        .unwrap_or((
+            "The task stopped for another reason.",
+            "Conyard could not prove the result, so it needs a closer look.",
+            "Read the run log, fix what is wrong, then run `conyard retry ID`.",
+        ));
+    Explanation {
+        what: what.into(),
+        cause: cause.into(),
+        next: next.into(),
+    }
+}
+
 /// Whether a task exists, so a route can tell "no task" from "cannot read".
 pub fn exists(conyard_home: &Path, id: i64) -> Result<bool, String> {
     let queue = Queue::open_read_only(conyard_home)?;
@@ -708,5 +825,110 @@ mod tests {
         Queue::open(home.path()).unwrap();
         let err = read(home.path(), 404).unwrap_err();
         assert_eq!(err, "there is no task 404");
+    }
+
+    #[test]
+    fn explain_covers_every_fixed_reason_in_short_full_sentences() {
+        // Real wording from run.rs, runner.rs, verify.rs and work.rs.
+        let cases: &[(&str, &str, Option<&str>)] = &[
+            (
+                "the checks already fail before any change, so nothing was started.\n1 test failed",
+                "The checks failed before the task started.",
+                Some("conyard enable"),
+            ),
+            (
+                "no test names could be read. unittest and pytest need -v in the check",
+                "Conyard could not read any test names.",
+                Some("conyard retry ID"),
+            ),
+            (
+                "the agent reached its time limit",
+                "The agent ran out of time.",
+                Some("conyard retry ID"),
+            ),
+            (
+                "the agent stopped answering",
+                "The agent stopped answering.",
+                Some("conyard retry ID"),
+            ),
+            (
+                "the agent stopped answering; tried 3 times in a row, so check the connection and retry",
+                "The task failed several times in a row.",
+                Some("conyard retry ID"),
+            ),
+            (
+                "the change has 500 lines, the limit is 400",
+                "The change was too large.",
+                Some("conyard retry ID"),
+            ),
+            (
+                "src/other.rs is outside the task's paths",
+                "The agent changed a file outside the task's paths.",
+                Some("conyard retry ID"),
+            ),
+            (
+                "tests/old.rs is an existing test the task does not name",
+                "The agent changed an existing test the task does not name.",
+                Some("conyard retry ID"),
+            ),
+            (
+                ".conyard/project.toml is protected",
+                "The agent changed a protected file.",
+                Some("conyard retry ID"),
+            ),
+            (
+                "the checks fail",
+                "The checks failed on the result.",
+                Some("conyard retry ID"),
+            ),
+            (
+                "the change contains the login of the agent. Take it out everywhere",
+                "The change contained the agent's login.",
+                Some("conyard retry ID"),
+            ),
+            (
+                "local does not answer. Is it running?",
+                "The chosen worker does not answer.",
+                Some("conyard doctor"),
+            ),
+            (
+                "local runs, but refused the login. Check the key of this provider in your opencode.json",
+                "The worker refused the login.",
+                Some("conyard doctor"),
+            ),
+            (
+                "the agent changed nothing",
+                "The agent changed nothing.",
+                Some("conyard retry ID"),
+            ),
+        ];
+        assert_eq!(cases.len(), REASONS.len());
+        let mut whats = std::collections::HashSet::new();
+        for (reason, what, command) in cases {
+            let e = explain(reason);
+            assert_eq!(e.what, *what, "{reason}");
+            assert!(
+                whats.insert(e.what.clone()),
+                "duplicate explanation: {reason}"
+            );
+            for text in [&e.what, &e.cause, &e.next] {
+                assert!(text.ends_with('.'), "{reason}: {text} has no full stop");
+                assert!(
+                    text.chars().count() <= 160,
+                    "{reason}: {text} is over 160 characters"
+                );
+            }
+            if let Some(command) = command {
+                assert!(e.next.contains(command), "{reason}: {}", e.next);
+            }
+        }
+
+        let other = explain("a reason no one wrote down yet");
+        assert_eq!(other, explain("something else entirely"));
+        for text in [&other.what, &other.cause, &other.next] {
+            assert!(text.ends_with('.'), "{text} has no full stop");
+            assert!(text.chars().count() <= 160, "{text} is over 160 characters");
+        }
+        assert!(other.next.contains("conyard retry ID"));
     }
 }
