@@ -29,6 +29,7 @@ There is no release yet. Everything so far is collected under Unreleased and bec
 - A page for each task with its contract, attempts, checks, change and full log. ([#174])
 - A column for approved pull requests that wait for the merge. ([#185])
 - An archive in the menu with every finished task, a search and pages. ([#393])
+- A login lasts 12 hours, also when the board restarts or the browser is closed. ([#176])
 - Light and dark theme, and the time a finished task took. ([#137], [#157])
 
 ### Changed
@@ -81,6 +82,7 @@ There is no release yet. Everything so far is collected under Unreleased and bec
 [#157]: https://github.com/conyard-ai/conyard/pull/157
 [#158]: https://github.com/conyard-ai/conyard/pull/158
 [#174]: https://github.com/conyard-ai/conyard/pull/174
+[#176]: https://github.com/conyard-ai/conyard/issues/176
 [#183]: https://github.com/conyard-ai/conyard/pull/183
 [#185]: https://github.com/conyard-ai/conyard/pull/185
 [#198]: https://github.com/conyard-ai/conyard/pull/198

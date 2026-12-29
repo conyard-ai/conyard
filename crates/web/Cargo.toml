@@ -13,6 +13,7 @@ axum.workspace = true
 futures-util.workspace = true
 conyard-engine.workspace = true
 serde.workspace = true
+sha2.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]

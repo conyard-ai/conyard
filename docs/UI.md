@@ -114,6 +114,7 @@ With JavaScript off, a normal page load shows the same data.
 ## Security
 The server binds 127.0.0.1 only, on port 7700 (7701 for conyard-dev).
 A generated token opens the session through an HttpOnly, SameSite=Strict cookie.
+A session lasts 12 hours and survives a restart. The file `web-sessions` keeps only its end and a fingerprint made with the token, so it opens nothing by itself, and a new token ends every session.
 Every POST and SSE stream checks the Origin header and the token.
 No token appears in a query string or a log.
 Askama escapes all untrusted fields, including patch text, reasons, and issue titles.
