@@ -29,7 +29,7 @@
   <div class="chip">
     <span class="wname">{{ w }}</span>
     <span class="tier">{% if card.local.unwrap_or(false) %}local{% else %}hosted{% endif %}</span>
-    {% if card.working %}<span class="state s-working"><i class="dot" aria-hidden="true"></i>working</span>{% else %}<span class="state">{{ card.chip_word }}</span>{% endif %}
+    {% if card.working %}<span class="state s-working"><i class="dot dot--live" aria-hidden="true"></i>working</span>{% else %}<span class="state">{{ card.chip_word }}</span>{% endif %}
   </div>
   {% when None %}
   {% endmatch %}
