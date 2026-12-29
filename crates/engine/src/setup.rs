@@ -141,14 +141,23 @@ fn is_local(home: &Path, model: &str) -> bool {
     LocalProvider::read(home, model).is_ok_and(|p| p.address().is_some_and(private_address))
 }
 
-fn private_address(url: &str) -> bool {
+/// Whether an address belongs to the user's own computer or network.
+pub fn private_address(url: &str) -> bool {
     let host = url.split_once("://").map_or(url, |(_, rest)| rest);
     let host = host.split(['/', ':']).next().unwrap_or("");
     host == "localhost"
         || host.ends_with(".local")
         || host
             .parse::<std::net::Ipv4Addr>()
-            .is_ok_and(|ip| ip.is_loopback() || ip.is_private())
+            .is_ok_and(|ip| ip.is_loopback() || ip.is_private() || between_own_devices(ip))
+}
+
+/// 100.64.0.0/10. Services that connect a person's own devices use it and encrypt the way.
+/// Some internet providers use it inside their network too, but nobody else can be reached
+/// there, and an address only counts after the user has written it down.
+fn between_own_devices(ip: std::net::Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    a == 100 && (64..128).contains(&b)
 }
 
 /// The lines that approve one model.
@@ -209,6 +218,22 @@ mod tests {
         }
         for url in ["https://api.example.com/v1", "https://8.8.8.8/v1", ""] {
             assert!(!private_address(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn addresses_between_own_devices_are_private_and_their_neighbours_are_not() {
+        for (ip, private) in [
+            ("100.63.255.255", false),
+            ("100.64.0.0", true),
+            ("100.127.255.255", true),
+            ("100.128.0.0", false),
+        ] {
+            assert_eq!(
+                private_address(&format!("http://{ip}:80/v1")),
+                private,
+                "{ip}"
+            );
         }
     }
 }
