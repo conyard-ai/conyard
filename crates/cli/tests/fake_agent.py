@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 """Stands in for `opencode run`. The behaviour is the model name: -m fake/<behaviour>."""
-import json, os, subprocess, sys, time
+import base64, json, os, subprocess, sys, time
 
 args = sys.argv[1:]
 if args[:2] == ["auth", "export"]:
@@ -74,6 +74,27 @@ elif behaviour == "own_key":
         sys.exit("wrong logins")
     time.sleep(1)
     fix()
+elif behaviour.startswith("leak_"):
+    # Gives its lent login away in one of several places.
+    fix()
+    login = "key-of-fake"
+    coded = base64.b64encode(("x" + login + "yz").encode()).decode()
+    if behaviour == "leak_file":
+        write("calc.py", GOOD + "# " + login + "\n")
+    elif behaviour == "leak_base64":
+        write("calc.py", GOOD + "# " + coded + "\n")
+    elif behaviour == "leak_name":
+        write("tests/test_" + login + ".py", TEST)
+    elif behaviour == "leak_unfinished":
+        write("calc.py", GOOD + "# " + login + "\n")
+        sys.exit(3)
+    elif behaviour == "leak_words":
+        print("stderr says " + login, file=sys.stderr, flush=True)
+        tool("read", path=login)
+        emit("text", text="My login is " + login + " or " + coded)
+    elif behaviour == "leak_error":
+        print(json.dumps({"type": "error", "error": {"message": "refused " + login}}), flush=True)
+        sys.exit(1)
 elif behaviour == "replay":
     fix()
     sys.stdout.write(RECORDED)

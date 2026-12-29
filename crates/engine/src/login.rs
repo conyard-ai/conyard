@@ -1,7 +1,7 @@
 //! Gives an attempt its own copy of one login. OpenCode keeps every login and every old
 //! session in one database, and the agent must not reach that.
 
-use crate::process;
+use crate::{process, secrets::Secrets};
 use serde_json::{Value, json};
 use std::{
     ffi::OsStr,
@@ -13,13 +13,14 @@ const LIMIT: Duration = Duration::from_secs(30);
 
 /// Copies the login for `model` into the CLI's private folders given by `env`.
 /// The secrets pass only through pipes: never an argument, a log or a message.
+/// Returns what the attempt must not give away.
 pub fn lend(
     program: &Path,
     model: &str,
     env: &[(&'static str, PathBuf)],
     dir: &Path,
     needed_for: Duration,
-) -> Result<(), String> {
+) -> Result<Secrets, String> {
     let program = program.display().to_string();
     let provider = model.split('/').next().unwrap_or(model);
     let integration = match provider {
@@ -31,7 +32,7 @@ pub fn lend(
         .map_err(|e| format!("cannot start OpenCode: {e}"))?;
     if out.code != Some(0) {
         // Some models need no login. If this one does, the agent's own error says so.
-        return Ok(());
+        return Ok(Secrets::default());
     }
     let all: Value =
         serde_json::from_str(&out.stdout).map_err(|_| "OpenCode's login export is not readable")?;
@@ -39,7 +40,7 @@ pub fn lend(
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
     let Some(one) = pick(&all, integration, now + needed_for)? else {
-        return Ok(());
+        return Ok(Secrets::default());
     };
     give(&program, one, env, dir)
 }
@@ -51,7 +52,7 @@ pub fn lend_key(
     key: &str,
     env: &[(&'static str, PathBuf)],
     dir: &Path,
-) -> Result<(), String> {
+) -> Result<Secrets, String> {
     let program = program.display().to_string();
     give(&program, as_login(provider, key), env, dir)
 }
@@ -67,19 +68,27 @@ fn as_login(provider: &str, key: &str) -> Value {
     })
 }
 
+/// Every text of a login, whatever its name, so that a new kind of login is covered too.
+fn secret_values(value: &Value) -> Secrets {
+    let public = ["type", "metadata", "expires"];
+    let fields = value.as_object().into_iter().flatten();
+    let secret = fields.filter(|(name, _)| !public.contains(&name.as_str()));
+    Secrets::new(secret.filter_map(|(_, v)| v.as_str().map(String::from)))
+}
+
 /// Puts one login into the attempt's own, still empty database.
 fn give(
     program: &str,
     one: Value,
     env: &[(&'static str, PathBuf)],
     dir: &Path,
-) -> Result<(), String> {
+) -> Result<Secrets, String> {
     let env: Vec<(&str, &OsStr)> = env.iter().map(|(k, v)| (*k, v.as_os_str())).collect();
-    let input = json!([one]).to_string();
+    let input = json!([&one]).to_string();
     let args = ["auth", "import", "--standalone"];
     let done = process::run_input(program, &args, dir, &env, &input, LIMIT);
     match done {
-        Ok(out) if out.code == Some(0) => Ok(()),
+        Ok(out) if out.code == Some(0) => Ok(secret_values(&one["value"])),
         _ => Err("OpenCode did not accept the copy of its login".into()),
     }
 }
@@ -143,6 +152,15 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn every_secret_of_a_login_is_known_and_its_kind_is_not_one() {
+        let value = json!({"type": "oauth-login", "access": "made-up-access",
+            "brand_new": "made-up-other", "metadata": {"orgID": "public-org"}, "expires": 5});
+        let secrets = secret_values(&value);
+        assert!(secrets.found_in("x made-up-access") && secrets.found_in("made-up-other"));
+        assert!(!secrets.found_in("oauth-login public-org"));
     }
 
     #[test]
