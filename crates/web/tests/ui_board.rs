@@ -126,9 +126,9 @@ fn seven_columns_in_docs_order_with_counts_and_folded_done() {
         last = at;
     }
     assert!(html.contains("<span class=\"count\">2</span>"), "{html}");
-    assert!(html.contains("<span class=\"count\">20</span>"), "{html}");
+    assert!(html.contains("<span class=\"count\">25</span>"), "{html}");
     assert!(
-        html.contains("1 rejected · 1 cancelled folded away"),
+        html.contains("5 more in the archive · 1 rejected · 1 cancelled folded away"),
         "{html}"
     );
     assert!(!html.contains("data-state=\"rejected\""));
@@ -152,6 +152,37 @@ fn done_with_five_tasks_keeps_them_all_visible() {
     for id in 10..15 {
         assert!(done.contains(&format!("data-id=\"{id}\"")), "{done}");
     }
+}
+
+#[test]
+fn done_counts_every_merged_task_and_notes_those_in_the_archive() {
+    let mut cards: Vec<_> = (1..=25).map(|id| card(id, queue::State::Merged)).collect();
+    cards.push(card(500, queue::State::Rejected));
+    cards.push(card(501, queue::State::Cancelled));
+    let html = board::page(&overview::Overview {
+        cards,
+        workers: Vec::new(),
+    })
+    .unwrap();
+    let done = column_html(&html, "done");
+    assert!(done.contains("<span class=\"count\">25</span>"), "{done}");
+    assert!(done.contains("<summary>15 older</summary>"), "{done}");
+    assert!(
+        done.contains("5 more in the archive · 1 rejected · 1 cancelled folded away"),
+        "{done}"
+    );
+    assert!(!done.contains("data-id=\"5\""), "{done}");
+
+    let few = overview::Overview {
+        cards: (10..13).map(|id| card(id, queue::State::Merged)).collect(),
+        workers: Vec::new(),
+    };
+    let html = board::page(&few).unwrap();
+    let done = column_html(&html, "done");
+    assert!(done.contains("<span class=\"count\">3</span>"), "{done}");
+    assert!(!done.contains("more in the archive"), "{done}");
+    assert!(!done.contains("class=\"folded\""), "{done}");
+    assert!(!done.contains("<details"), "{done}");
 }
 
 #[test]

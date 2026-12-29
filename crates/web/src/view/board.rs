@@ -24,7 +24,9 @@ pub struct Column {
     /// Done keeps its newest cards in `cards` and folds older ones here.
     /// Empty for every column except Done.
     pub older: Vec<CardView>,
-    /// Rejected and cancelled tasks count here only; they get no cards.
+    /// The number in the column head: all cards here, or every merged task for Done.
+    pub total: usize,
+    /// What is not shown as a card here: archived merged, rejected and cancelled tasks.
     pub note: Option<String>,
 }
 
@@ -78,8 +80,10 @@ pub fn board(data: &overview::Overview) -> Board {
             .cmp(&a.changed_at)
             .then_with(|| b.id.cmp(&a.id))
     });
+    let merged_total = merged.len();
     merged.truncate(DONE_LIMIT);
     let done_older = merged.split_off(DONE_VISIBLE.min(merged.len()));
+    let archived = merged_total - merged.len() - done_older.len();
     let rejected = data
         .cards
         .iter()
@@ -90,8 +94,19 @@ pub fn board(data: &overview::Overview) -> Board {
         .iter()
         .filter(|c| c.state == queue::State::Cancelled)
         .count();
-    let note = (rejected + cancelled > 0)
-        .then(|| format!("{rejected} rejected · {cancelled} cancelled folded away"));
+    let mut notes = Vec::new();
+    if archived > 0 {
+        notes.push(format!("{archived} more in the archive"));
+    }
+    if rejected + cancelled > 0 {
+        notes.push(format!(
+            "{rejected} rejected · {cancelled} cancelled folded away"
+        ));
+    }
+    let note = (!notes.is_empty()).then(|| notes.join(" · "));
+    let proposed_total = proposed.len();
+    let queued_total = queued.len();
+    let approved_total = approved.len();
     let columns = vec![
         Column {
             key: "proposed",
@@ -101,6 +116,7 @@ pub fn board(data: &overview::Overview) -> Board {
             empty: "No proposed work",
             cards: proposed,
             older: Vec::new(),
+            total: proposed_total,
             note: None,
         },
         Column {
@@ -111,6 +127,7 @@ pub fn board(data: &overview::Overview) -> Board {
             empty: "No tasks in this column",
             cards: queued,
             older: Vec::new(),
+            total: queued_total,
             note: None,
         },
         Column {
@@ -121,6 +138,7 @@ pub fn board(data: &overview::Overview) -> Board {
             empty: "Nothing running",
             cards: active.clone(),
             older: Vec::new(),
+            total: active.len(),
             note: None,
         },
         Column {
@@ -131,6 +149,7 @@ pub fn board(data: &overview::Overview) -> Board {
             empty: "Nothing needs you — all clear",
             cards: needs_you.clone(),
             older: Vec::new(),
+            total: needs_you.len(),
             note: None,
         },
         Column {
@@ -141,6 +160,7 @@ pub fn board(data: &overview::Overview) -> Board {
             empty: "No pull requests to review",
             cards: review.clone(),
             older: Vec::new(),
+            total: review.len(),
             note: None,
         },
         Column {
@@ -151,6 +171,7 @@ pub fn board(data: &overview::Overview) -> Board {
             empty: "No approved pull requests yet",
             cards: approved,
             older: Vec::new(),
+            total: approved_total,
             note: None,
         },
         Column {
@@ -161,6 +182,7 @@ pub fn board(data: &overview::Overview) -> Board {
             empty: "No merged tasks yet",
             cards: merged,
             older: done_older,
+            total: merged_total,
             note,
         },
     ];
