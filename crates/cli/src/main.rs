@@ -27,7 +27,7 @@ struct Cli {
 enum KeyAction {
     /// Store a key. It is typed hidden or piped in, never an argument
     Add {
-        /// As in the names of its models, for example groq or nvidia
+        /// The first part of the names of its models
         #[arg(long)]
         provider: Option<String>,
         /// A name of your own. Without it: the provider

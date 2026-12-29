@@ -56,7 +56,8 @@ impl Place {
         name: Option<&str>,
         ask: impl Fn(&Worker) -> Reply,
     ) -> Result<&Worker, String> {
-        let able = |w: &Worker| w.cli == Cli::Opencode;
+        // Asking a model directly has no tools yet, so it cannot change files.
+        let able = |w: &Worker| w.cli == Cli::Opencode && !w.direct;
         let refused = |w: &Worker| format!("{} {}", w.name, runner::LOGIN_REFUSED);
         if let Some(name) = name {
             let worker = self.settings.approved(name)?;
@@ -105,7 +106,7 @@ impl Place {
 }
 
 /// The user's own key for this provider, when they gave Conyard one.
-fn own_key(place: &Place, provider: &str) -> Result<Option<String>, String> {
+pub(crate) fn own_key(place: &Place, provider: &str) -> Result<Option<String>, String> {
     let Some(known) = Queue::open(&place.conyard_home)?.provider_key(provider)? else {
         return Ok(None);
     };
@@ -590,6 +591,19 @@ mod tests {
         let why = choose(Some("mine"), Reply::Silent).unwrap_err();
         assert!(why.contains("does not answer"), "{why}");
         assert_eq!(choose(Some("hosted"), Reply::Refused).unwrap(), "hosted");
+    }
+
+    #[test]
+    fn a_direct_worker_gets_no_task_that_changes_files() {
+        let settings = "[[workers]]\nname='mine'\ncli='opencode'\nmodel='a/b'\ndirect=true\n";
+        let place = Place {
+            home: "/".into(),
+            conyard_home: "/".into(),
+            settings: toml::from_str(settings).unwrap(),
+        };
+        let why = place.choose(Some("mine"), |_| Reply::Ready).unwrap_err();
+        assert!(why.contains("cannot run tasks yet"), "{why}");
+        assert!(place.choose(None, |_| Reply::Ready).is_err());
     }
 
     #[test]
