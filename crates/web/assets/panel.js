@@ -14,6 +14,22 @@ function openDetails(host) {
   return keys;
 }
 
+// Clock times: the server sends UTC text with unix seconds in data-unix,
+// so the page makes sense without JS; here the text becomes local time,
+// with the date in front when the day is not today.
+function paintTimes() {
+  const today = new Date().toDateString();
+  document.querySelectorAll('time[data-unix]').forEach(el => {
+    const unix = Number(el.dataset.unix);
+    if (!Number.isFinite(unix)) return;
+    const d = new Date(unix * 1000);
+    const clock = d.toLocaleTimeString([], { hour12: false });
+    el.textContent = d.toDateString() === today
+      ? clock
+      : `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })} ${clock}`;
+  });
+}
+
 function apply(html) {
   const host = story();
   const oldOpen = openDetails(host);
@@ -27,6 +43,7 @@ function apply(html) {
   });
   host.scrollTop = top;
   scrollTo(0, pageY);
+  paintTimes();
   filterLog();
   orderLog();
 }
@@ -94,6 +111,7 @@ document.getElementById('log-order').addEventListener('click', () => {
   btn.setAttribute('aria-label', newest ? 'Show oldest entries first' : 'Show newest entries first');
   orderLog();
 });
+paintTimes();
 filterLog();
 orderLog();
 connect();

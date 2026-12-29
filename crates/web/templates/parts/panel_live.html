@@ -4,8 +4,8 @@
   <span class="chip"><span class="wname">{{ w }}</span><span class="tier">{% if panel.local.unwrap_or(false) %}local{% else %}hosted{% endif %}</span></span>
   {% when None %}{% endmatch %}
   <span class="panel-times">
-    {% match panel.started %}{% when Some with (t) %}<span class="mono">started {{ t.clock }} · {{ t.since }}</span>{% when None %}<span class="muted">not started</span>{% endmatch %}
-    {% match panel.ended %}{% when Some with (t) %}<span class="mono">ended {{ t.clock }} · {{ t.since }}</span>{% when None %}{% endmatch %}
+    {% match panel.started %}{% when Some with (t) %}<span class="mono">started <time data-unix="{{ t.unix }}">{{ t.clock }}</time> · {{ t.since }}</span>{% when None %}<span class="muted">not started</span>{% endmatch %}
+    {% match panel.ended %}{% when Some with (t) %}<span class="mono">ended <time data-unix="{{ t.unix }}">{{ t.clock }}</time> · {{ t.since }}</span>{% when None %}{% endmatch %}
   </span>
 </div>
 {% match panel.reason %}{% when Some with (why) %}<div class="panel-reason">{{ why }}</div>{% when None %}{% endmatch %}
@@ -33,7 +33,7 @@
   {% for a in panel.attempts %}
   <div class="attempt">
     <div class="attempt-head"><strong>Attempt {{ a.number }}</strong><span class="mono">{{ a.worker }}</span></div>
-    <div class="attempt-meta mono">started {{ a.started.clock }} · {{ a.started.since }}{% match a.ended %}{% when Some with (t) %} · ended {{ t.clock }} · {{ t.since }}{% when None %}{% endmatch %} · {{ a.tokens }}</div>
+    <div class="attempt-meta mono">started <time data-unix="{{ a.started.unix }}">{{ a.started.clock }}</time> · {{ a.started.since }}{% match a.ended %}{% when Some with (t) %} · ended <time data-unix="{{ t.unix }}">{{ t.clock }}</time> · {{ t.since }}{% when None %}{% endmatch %} · {{ a.tokens }}</div>
     {% match a.reason %}{% when Some with (r) %}<div class="attempt-reason">{{ r }}</div>{% when None %}{% endmatch %}
     {% if a.logs_removed %}<p class="panel-note">Logs are gone for this attempt.</p>{% endif %}
     {% if a.flags.len() > 0 %}<div class="attempt-flags">{% for f in a.flags %}<span class="tag flag">{{ f }}</span>{% endfor %}</div>{% endif %}
@@ -66,7 +66,7 @@
   <ol class="log" id="log">
     {% for e in panel.entries %}
     <li data-kind="{{ e.kind_key }}" data-at="{{ e.at }}">
-      <span class="log-time mono">{{ e.clock }} · {{ e.since }}</span>
+      <span class="log-time mono"><time data-unix="{{ e.at }}">{{ e.clock }}</time> · {{ e.since }}</span>
       <span class="tag">{{ e.kind_label }}</span>
       {% match e.attempt %}{% when Some with (n) %}<span class="mono muted">#{{ n }}</span>{% when None %}{% endmatch %}
       <span class="log-text">{{ e.text }}</span>

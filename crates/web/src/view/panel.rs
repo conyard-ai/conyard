@@ -32,6 +32,8 @@ pub const FILTERS: [Filter; 4] = [
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Time {
+    /// Recorded unix second, for the `data-unix` attribute.
+    pub unix: i64,
     /// Clock time of day, UTC, from a recorded unix second.
     pub clock: String,
     /// Time since the task's first recorded start.
@@ -105,6 +107,7 @@ fn since(at: i64, base: i64) -> String {
 
 fn time(at: i64, base: i64) -> Time {
     Time {
+        unix: at,
         clock: clock(at),
         since: since(at, base),
     }
