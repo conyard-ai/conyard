@@ -372,6 +372,132 @@ fn cards_show_a_state_dot_beside_their_number() {
     );
 }
 
+/// The markup of one card, for checking its tags in isolation.
+fn card_html(html: &str, id: i64) -> &str {
+    let start = html
+        .find(&format!("data-id=\"{id}\" data-state="))
+        .unwrap_or_else(|| panic!("missing card {id}"));
+    let rest = &html[start..];
+    &rest[..rest.find("</article>").unwrap()]
+}
+
+fn set_labels(card: &mut overview::Card, labels: &[&str]) {
+    card.set_labels(&labels.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_card_shows_its_area_first_and_two_kinds_without_priorities() {
+    let mut data = fixture();
+    set_labels(&mut data.cards[0], &["bug", "P0", "area: web", "ui"]);
+    let html = board::page(&data).unwrap();
+    let one = card_html(&html, 320);
+    let area = "<span class=\"tag area\">web</span>";
+    let bug = "<span class=\"tag\">bug</span>";
+    let ui = "<span class=\"tag\">ui</span>";
+    assert!(
+        one.contains(area) && one.contains(bug) && one.contains(ui),
+        "{one}"
+    );
+    assert!(
+        one.find(area).unwrap() < one.find(bug).unwrap()
+            && one.find(bug).unwrap() < one.find(ui).unwrap(),
+        "{one}"
+    );
+    assert!(!one.contains("+"), "no overflow on {one}");
+}
+
+#[test]
+fn many_labels_fold_the_extra_kinds_into_a_count() {
+    let mut data = fixture();
+    set_labels(
+        &mut data.cards[0],
+        &["area: engine", "bug", "P1", "tests", "docs", "security"],
+    );
+    let html = board::page(&data).unwrap();
+    let one = card_html(&html, 320);
+    for tag in [
+        "<span class=\"tag area\">engine</span>",
+        "<span class=\"tag\">bug</span>",
+        "<span class=\"tag\">tests</span>",
+        "<span class=\"tag more\">+2</span>",
+    ] {
+        assert!(one.contains(tag), "missing {tag} in {one}");
+    }
+    assert!(!one.contains("docs") && !one.contains("security"), "{one}");
+}
+
+#[test]
+fn a_card_carries_the_labels_of_its_task() {
+    let home = tempfile::tempdir().unwrap();
+    let mut q = queue::Queue::open(home.path()).unwrap();
+    let contract = conyard_engine::intake::Contract::parse(
+        "goal='Fix tax rounding'\ndone_when='totals match'\nkind='code'\npaths=['src/x.rs']",
+    )
+    .unwrap();
+    let id = q
+        .add(&queue::New {
+            project: std::path::Path::new("/projects/demo-shop"),
+            source: "github",
+            source_key: "126",
+            contract: &contract,
+            worker: None,
+            priority: 0,
+        })
+        .unwrap()
+        .0;
+    q.set_labels(id, &["area: web".into(), "bug".into(), "P0".into()])
+        .unwrap();
+    drop(q);
+
+    let view = overview::read(home.path()).unwrap();
+    assert_eq!(view.cards[0].labels(), ["area: web", "bug", "P0"]);
+    let html = board::page(&view).unwrap();
+    let one = card_html(&html, id);
+    assert!(one.contains("<span class=\"tag area\">web</span>"), "{one}");
+    assert!(one.contains("<span class=\"tag\">bug</span>"), "{one}");
+    assert!(!one.contains("<span class=\"tag\">P0</span>"), "{one}");
+}
+
+#[test]
+fn a_card_without_labels_shows_no_tags_and_no_gap() {
+    let html = board::page(&fixture()).unwrap();
+    assert!(!html.contains("class=\"labels\""), "{html}");
+
+    let mut data = fixture();
+    set_labels(&mut data.cards[0], &["P2", "P3"]);
+    let html = board::page(&data).unwrap();
+    assert!(!html.contains("class=\"labels\""), "{html}");
+}
+
+#[test]
+fn area_and_kind_labels_are_escaped_in_the_html() {
+    let mut data = fixture();
+    set_labels(
+        &mut data.cards[0],
+        &[
+            "area: <b>web</b> & co",
+            "<script>alert(1)</script>",
+            "a & b",
+        ],
+    );
+    let html = board::page(&data).unwrap();
+    let one = card_html(&html, 320);
+    assert!(
+        one.contains("<span class=\"tag area\">&#60;b&#62;web&#60;/b&#62; &#38; co</span>"),
+        "{one}"
+    );
+    assert!(
+        one.contains("<span class=\"tag\">&#60;script&#62;alert(1)&#60;/script&#62;</span>"),
+        "{one}"
+    );
+    assert!(
+        one.contains("<span class=\"tag\">a &#38; b</span>"),
+        "{one}"
+    );
+    assert!(!one.contains("<script>alert(1)</script>"), "{one}");
+    assert!(!one.contains("<b>web</b>"), "{one}");
+}
+
 #[test]
 fn card_edge_and_dot_colours_come_from_state_tokens() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));

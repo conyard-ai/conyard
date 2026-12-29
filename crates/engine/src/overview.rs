@@ -50,6 +50,36 @@ pub struct Card {
     pub reviewers: Vec<queue::Reviewer>,
 }
 
+/// Marks an issue label inside `Card::flags`, so `Card` carries labels without
+/// changing its fields for callers that construct it with a struct literal.
+const LABEL_PREFIX: &str = "label:";
+
+impl Card {
+    /// Labels of the issue this task came from, in the order GitHub gave them.
+    pub fn labels(&self) -> Vec<String> {
+        self.flags
+            .iter()
+            .filter_map(|f| f.strip_prefix(LABEL_PREFIX).map(String::from))
+            .collect()
+    }
+
+    /// Replaces the issue labels, leaving check flags untouched.
+    pub fn set_labels(&mut self, labels: &[String]) {
+        self.flags.retain(|f| !f.starts_with(LABEL_PREFIX));
+        self.flags
+            .extend(labels.iter().map(|l| format!("{LABEL_PREFIX}{l}")));
+    }
+
+    /// Check flags only, without issue labels.
+    pub fn check_flags(&self) -> Vec<String> {
+        self.flags
+            .iter()
+            .filter(|f| !f.starts_with(LABEL_PREFIX))
+            .cloned()
+            .collect()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct WorkerInfo {
     pub name: String,
@@ -146,7 +176,7 @@ fn card(
         .unwrap_or_default();
     let waiting = (!matches!(s.state, queue::State::Running | queue::State::Checking))
         .then(|| u64::try_from(now.saturating_sub(s.changed_at)).unwrap_or(0));
-    Card {
+    let mut view = Card {
         id: s.id,
         goal: s.goal,
         done_when: s.done_when,
@@ -177,7 +207,9 @@ fn card(
         changed_at: s.changed_at,
         review: s.review,
         reviewers: s.reviewers,
-    }
+    };
+    view.set_labels(&s.labels);
+    view
 }
 
 fn workers(settings: &Settings, cards: &[Card]) -> Vec<WorkerInfo> {
@@ -536,6 +568,25 @@ mod tests {
         for id in [missing, broken, no_seconds] {
             assert_eq!(view.cards.iter().find(|c| c.id == id).unwrap().took, None);
         }
+    }
+
+    #[test]
+    fn a_card_carries_the_labels_of_its_task_beside_its_check_flags() {
+        let home = tempfile::tempdir().unwrap();
+        let mut q = Queue::open(home.path()).unwrap();
+        let id = add(&mut q, "issue", "Fix the rounding", 0);
+        q.set_labels(id, &["area: web".into(), "bug".into(), "P0".into()])
+            .unwrap();
+        drop(q);
+
+        let view = read(home.path()).unwrap();
+        let card = view.cards.iter().find(|c| c.id == id).unwrap();
+        assert_eq!(card.labels(), ["area: web", "bug", "P0"]);
+        assert!(card.check_flags().is_empty());
+        let mut card = card.clone();
+        card.flags.push("deleted lines".into());
+        assert_eq!(card.check_flags(), ["deleted lines"]);
+        assert_eq!(card.labels(), ["area: web", "bug", "P0"]);
     }
 
     #[test]

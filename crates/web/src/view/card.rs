@@ -41,6 +41,33 @@ pub struct CardView {
     pub pull_request: Option<String>,
     pub changed_at: i64,
     pub pull_request_url: Option<String>,
+    /// Text after `area:` of the first area label, if any.
+    pub area: Option<String>,
+    /// At most two kinds to show after the area.
+    pub kinds: Vec<String>,
+    /// Kinds left out after the first two.
+    pub more_kinds: usize,
+}
+
+/// Sorts issue labels for a card: the text after `area:` of the first such label
+/// is the area, priorities P0 to P3 are left out because the card shows them
+/// already, and every other label stays in its given order as a kind.
+pub fn sort_labels(labels: &[String]) -> (Option<String>, Vec<String>) {
+    let mut area = None;
+    let mut area_seen = false;
+    let mut kinds = Vec::new();
+    for label in labels {
+        if !area_seen && let Some(name) = label.strip_prefix("area:") {
+            area_seen = true;
+            area = Some(name.trim().to_string()).filter(|s| !s.is_empty());
+            continue;
+        }
+        if matches!(label.as_str(), "P0" | "P1" | "P2" | "P3") {
+            continue;
+        }
+        kinds.push(label.clone());
+    }
+    (area, kinds)
 }
 
 /// One sentence for the card. The rest, often a long log, is on the task's page.
@@ -71,12 +98,13 @@ pub fn from_card(card: &overview::Card) -> CardView {
     let took_label = matches!(card.state, Review | Merged)
         .then(|| card.took.map(|s| format!("took {}", format_time(s))))
         .flatten();
-    let flag_text = if card.flags.is_empty() {
+    let check_flags = card.check_flags();
+    let flag_text = if check_flags.is_empty() {
         "no flags".to_string()
-    } else if card.flags.len() == 1 {
-        card.flags[0].clone()
+    } else if check_flags.len() == 1 {
+        check_flags[0].clone()
     } else {
-        format!("{} flags", card.flags.len())
+        format!("{} flags", check_flags.len())
     };
     let preview_time = if working {
         match card.seconds {
@@ -101,6 +129,9 @@ pub fn from_card(card: &overview::Card) -> CardView {
             card.tokens_in, card.tokens_out
         )
     };
+    let (area, all_kinds) = sort_labels(&card.labels());
+    let kinds = all_kinds.iter().take(2).cloned().collect();
+    let more_kinds = all_kinds.len().saturating_sub(2);
     CardView {
         id: card.id,
         priority: card.priority,
@@ -132,10 +163,13 @@ pub fn from_card(card: &overview::Card) -> CardView {
         tokens_label,
         preview_steps: card.recent_steps.clone(),
         flag_text,
-        has_flags: !card.flags.is_empty(),
+        has_flags: !check_flags.is_empty(),
         pull_request,
         changed_at: card.changed_at,
         pull_request_url: github(&card.pull_request),
+        area,
+        kinds,
+        more_kinds,
     }
 }
 
@@ -206,6 +240,27 @@ mod tests {
             review: None,
             reviewers: Vec::new(),
         }
+    }
+
+    #[test]
+    fn labels_keep_the_first_area_and_drop_priorities() {
+        let labels: Vec<String> = ["bug", "P1", "area: web", "ui", "area: api", "P0", "checks"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(
+            sort_labels(&labels),
+            (
+                Some("web".into()),
+                vec![
+                    "bug".into(),
+                    "ui".into(),
+                    "area: api".into(),
+                    "checks".into()
+                ]
+            )
+        );
+        assert_eq!(sort_labels(&[]), (None, Vec::new()));
     }
 
     #[test]
