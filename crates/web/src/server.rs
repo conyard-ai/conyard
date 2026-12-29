@@ -23,12 +23,19 @@ use std::{
     collections::HashSet,
     net::SocketAddr,
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
 /// The first look comes soon after start; later looks are a minute apart.
 const FIRST_LOOK: Duration = Duration::from_secs(5);
 const LOOK_EVERY: Duration = Duration::from_secs(60);
+
+/// Live connections never end while a page is open, so they may not hold the program longer.
+const LAST_WORDS: Duration = Duration::from_secs(2);
 
 /// Built into the program, so nothing on disk can change them.
 const CSS: [(&str, &str); 8] = [
@@ -89,14 +96,34 @@ pub async fn start(home: &Path, port: u16) -> Result<(), String> {
         .await
         .map_err(|e| format!("cannot listen on {addr}: {e}"))?;
     tokio::spawn(watch_pull_requests(home.into()));
-    axum::serve(listener, router(state))
-        .with_graceful_shutdown(shutdown())
-        .await
-        .map_err(|e| format!("the web server failed: {e}"))
+    serve(listener, state, async {
+        let _ = tokio::signal::ctrl_c().await;
+    })
+    .await
 }
 
-async fn shutdown() {
-    let _ = tokio::signal::ctrl_c().await;
+/// Serves until `stop`, then lets running answers finish, but never waits for an open page.
+pub async fn serve(
+    listener: tokio::net::TcpListener,
+    state: AppState,
+    stop: impl Future<Output = ()> + Send + 'static,
+) -> Result<(), String> {
+    let told = Arc::new(AtomicBool::new(false));
+    let late = told.clone();
+    let server = axum::serve(listener, router(state)).with_graceful_shutdown(async move {
+        stop.await;
+        told.store(true, Ordering::Relaxed);
+    });
+    let too_late = async move {
+        while !late.load(Ordering::Relaxed) {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        tokio::time::sleep(LAST_WORDS).await;
+    };
+    tokio::select! {
+        done = server.into_future() => done.map_err(|e| format!("the web server failed: {e}")),
+        () = too_late => Ok(()),
+    }
 }
 
 /// Watches GitHub for merged pull requests without ever stopping the server.
