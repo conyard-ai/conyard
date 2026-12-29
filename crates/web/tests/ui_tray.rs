@@ -3,6 +3,15 @@
 use askama::Template;
 use conyard_engine::sources;
 use conyard_web::view::tray;
+use std::{fs, path::Path};
+
+const TRAY_CSS: &str = "assets/tray.css";
+const TRAY_HTML: &str = "templates/parts/tray.html";
+const TOKENS_CSS: &str = "assets/tokens.css";
+
+fn css(name: &str) -> String {
+    fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(name)).unwrap()
+}
 
 #[derive(Template)]
 #[template(path = "parts/tray.html")]
@@ -119,4 +128,46 @@ fn the_empty_list_shows_its_line_and_nothing_else() {
     assert!(html.contains(tray::NO_OPEN_ISSUES), "{html}");
     assert!(html.contains("role=\"status\""), "{html}");
     assert!(!html.contains("<form") && !html.contains("<li"), "{html}");
+}
+
+#[test]
+fn tray_styles_use_only_theme_tokens() {
+    let tray = css(TRAY_CSS);
+    let tokens = css(TOKENS_CSS);
+    assert!(!tray.contains('#'), "{TRAY_CSS} has a hard-coded colour");
+    for name in tray.split("var(--").skip(1) {
+        let token = name.split(')').next().unwrap();
+        assert!(
+            tokens.contains(&format!("--{token}:")),
+            "unknown token {token}"
+        );
+    }
+    // A focused control stays clearly visible through a token, not a fixed colour.
+    let focus = tray
+        .split('}')
+        .find(|rule| rule.contains(":focus-visible"))
+        .expect("no focus-visible rule");
+    assert!(focus.contains("var(--amber-text)"), "{focus}");
+}
+
+#[test]
+fn every_tray_class_in_the_template_has_a_rule() {
+    let html = css(TRAY_HTML);
+    let tray = css(TRAY_CSS);
+    let mut seen: Vec<&str> = Vec::new();
+    for part in html.split("class=\"").skip(1) {
+        let class = part.split('"').next().unwrap();
+        for name in class.split_whitespace() {
+            if name.starts_with("tray-") && !seen.contains(&name) {
+                seen.push(name);
+            }
+        }
+    }
+    assert!(seen.len() >= 5, "template has few tray classes: {seen:?}");
+    for name in seen {
+        assert!(
+            tray.contains(&format!(".{name}")),
+            "{name} has no rule in {TRAY_CSS}"
+        );
+    }
 }
