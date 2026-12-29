@@ -204,6 +204,19 @@ pub struct New<'a> {
     pub priority: i64,
 }
 
+/// Why a claimed task cannot start: ask the user, or leave it for later until a time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Blocked {
+    Ask(String),
+    Later(String, i64),
+}
+
+impl From<String> for Blocked {
+    fn from(why: String) -> Self {
+        Blocked::Ask(why)
+    }
+}
+
 /// The right to work on one attempt. Every write needs its token and a live lease.
 #[derive(Debug, Clone)]
 pub struct Claim {
@@ -702,7 +715,7 @@ impl Queue {
         &mut self,
         only: Option<i64>,
         owner: &Owner,
-        base_of: impl Fn(&Task) -> Result<(String, String), String>,
+        base_of: impl Fn(&Task) -> Result<(String, String), Blocked>,
     ) -> Result<Option<Claim>, String> {
         self.claim_only(only, None, owner, base_of)
     }
@@ -717,7 +730,7 @@ impl Queue {
         only: Option<i64>,
         worker: Option<(&str, &str)>,
         owner: &Owner,
-        base_of: impl Fn(&Task) -> Result<(String, String), String>,
+        base_of: impl Fn(&Task) -> Result<(String, String), Blocked>,
     ) -> Result<Option<Claim>, String> {
         let tx = self.write()?;
         let at = now();
@@ -778,12 +791,22 @@ impl Queue {
         };
         let (worker, base) = match base_of(&task) {
             Ok(found) => found,
-            Err(why) => {
+            Err(Blocked::Ask(why)) => {
                 // It cannot start, so it must not block the tasks behind it.
                 change(&tx, task.id, None, Running, By::Conyard, None)?;
                 change(&tx, task.id, None, NeedsYou, By::Conyard, Some(&why))?;
                 tx.commit().map_err(text)?;
                 return Err(format!("task {} needs you: {why}", task.id));
+            }
+            Err(Blocked::Later(why, until)) => {
+                tx.execute(
+                    "UPDATE tasks SET reason = ?1, not_before = ?2 WHERE id = ?3",
+                    params![why, until, task.id],
+                )
+                .map_err(text)?;
+                event(&tx, task.id, None, "postponed", &why)?;
+                tx.commit().map_err(text)?;
+                return Ok(None);
             }
         };
         let n: i64 = tx
@@ -1779,12 +1802,68 @@ mod tests {
             pid: 1,
             started: "x".into(),
         };
-        assert!(q.claim(None, &owner, |_| Err("no project".into())).is_err());
+        assert!(
+            q.claim(None, &owner, |_| Err(Blocked::Ask("no project".into())))
+                .is_err()
+        );
+        assert_eq!(
+            Blocked::from("no project".to_string()),
+            Blocked::Ask("no project".into())
+        );
         let task = q.task(id).unwrap();
         assert_eq!(
             (task.state, task.reason.as_deref()),
             (NeedsYou, Some("no project"))
         );
+    }
+
+    #[test]
+    fn a_task_left_for_later_waits_and_does_not_block_the_next_one() {
+        let (_home, mut q) = open();
+        let first = add(&mut q, "first", "'a'", 0);
+        let behind = add(&mut q, "behind", "'b'", 1);
+        let until = now() + 60;
+        let owner = Owner {
+            pid: 1,
+            started: "x".into(),
+        };
+        assert!(
+            q.claim(None, &owner, |t| {
+                if t.id == first {
+                    Err(Blocked::Later("busy".into(), until))
+                } else {
+                    Ok(("w".into(), "sha".into()))
+                }
+            })
+            .unwrap()
+            .is_none()
+        );
+        let task = q.task(first).unwrap();
+        assert_eq!(task.state, Queued);
+        assert_eq!(task.reason.as_deref(), Some("busy"));
+        assert_eq!(task.not_before, Some(until));
+        assert!(q.attempts(first).unwrap().is_empty());
+        let postponed: Vec<_> = q
+            .events(first)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.1 == "postponed")
+            .collect();
+        assert_eq!(postponed.len(), 1);
+        assert_eq!(postponed[0].2, "busy");
+
+        // It waits for its time, and the next call claims the task behind it.
+        assert_eq!(claim(&mut q).unwrap().task.id, behind);
+        q.db.execute(
+            "UPDATE tasks SET not_before = ?1 WHERE id = ?2",
+            params![now() - 1, first],
+        )
+        .unwrap();
+        assert_eq!(claim(&mut q).unwrap().task.id, first);
+        let task = q.task(first).unwrap();
+        assert_eq!(task.state, Running);
+        assert_eq!(task.reason, None);
+        assert_eq!(task.not_before, None);
     }
 
     #[test]
