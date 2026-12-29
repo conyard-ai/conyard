@@ -8,4 +8,5 @@ pub mod panel;
 pub mod parts;
 pub mod steps;
 pub mod theme;
+pub mod tray;
 pub mod worker;

@@ -3,6 +3,12 @@
 //! Claude reports its usage windows in `rate_limit_event` lines of
 //! `claude -p --output-format stream-json`. Unknown fields are tolerated, and a
 //! missing percentage stays unknown rather than becoming zero (PLAN section 6).
+//!
+//! OpenCode steps are read from the recorded event lines of
+//! `opencode run --format json`: a `step_finish` line is a request with its
+//! tokens, a `retry` line is a refused request, and `total` counts the
+//! requests of a span of time. A missing token number stays unknown rather
+//! than becoming zero.
 
 use serde_json::{Map, Value};
 
@@ -205,6 +211,106 @@ fn resets_at(map: &Map<String, Value>) -> Option<i64> {
     } else {
         number
     })
+}
+
+/// One recorded OpenCode step: a request the run made, or one it refused.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Request {
+    /// Unix seconds when the step finished or was refused. The event's
+    /// `timestamp` is epoch milliseconds; it is stored as seconds.
+    pub time: i64,
+    /// Tokens read into the model, when the event reported them.
+    pub tokens_in: Option<u64>,
+    /// Tokens the model wrote, when the event reported them.
+    pub tokens_out: Option<u64>,
+    /// True when the run refused the request instead of spending tokens on it.
+    pub refused: bool,
+}
+
+/// Counts of the requests inside one span of time.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Total {
+    pub requests: u64,
+    pub refused: u64,
+    /// Tokens read in. `None` when any counted request that was not refused
+    /// lacks the number, so missing data never looks like zero; with no
+    /// requests in the span it is `Some(0)`.
+    pub tokens_in: Option<u64>,
+    /// Tokens written, with the same rule as `tokens_in`.
+    pub tokens_out: Option<u64>,
+}
+
+/// Reads one event line of `opencode run --format json`.
+///
+/// A `step_finish` line is a request: tokens in are `part.tokens.input` plus
+/// `part.tokens.cache.read`, tokens out are `part.tokens.output` plus
+/// `part.tokens.reasoning`. A `retry` line is a refused request without
+/// tokens. Every other event, every broken line, and any line without a
+/// millisecond `timestamp` is `None`. Unknown fields are tolerated; a missing
+/// token number stays `None` rather than becoming zero.
+pub fn from_opencode(line: &str) -> Option<Request> {
+    let event: Value = serde_json::from_str(line).ok()?;
+    let time = event["timestamp"].as_i64()?.checked_div(1_000)?;
+    match event["type"].as_str() {
+        Some("step_finish") => {
+            let tokens = &event["part"]["tokens"];
+            Some(Request {
+                time,
+                tokens_in: token_sum(&tokens["input"], &tokens["cache"]["read"]),
+                tokens_out: token_sum(&tokens["output"], &tokens["reasoning"]),
+                refused: false,
+            })
+        }
+        Some("retry") => Some(Request {
+            time,
+            tokens_in: None,
+            tokens_out: None,
+            refused: true,
+        }),
+        _ => None,
+    }
+}
+
+/// The sum of two token numbers; `None` when either number is missing.
+fn token_sum(a: &Value, b: &Value) -> Option<u64> {
+    match (a.as_u64(), b.as_u64()) {
+        (Some(first), Some(second)) => first.checked_add(second),
+        _ => None,
+    }
+}
+
+/// Counts the requests whose time is inside `from <= time < to`.
+///
+/// Refused requests count in `requests` and `refused` but never add tokens.
+/// A token sum is `None` when any counted request that was not refused lacks
+/// its number; with no requests in the span both sums are `Some(0)`.
+pub fn total(requests: &[Request], from: i64, to: i64) -> Total {
+    let mut total = Total {
+        requests: 0,
+        refused: 0,
+        tokens_in: Some(0),
+        tokens_out: Some(0),
+    };
+    for request in requests {
+        if request.time < from || request.time >= to {
+            continue;
+        }
+        total.requests += 1;
+        if request.refused {
+            total.refused += 1;
+            continue;
+        }
+        total.tokens_in = add_token(total.tokens_in, request.tokens_in);
+        total.tokens_out = add_token(total.tokens_out, request.tokens_out);
+    }
+    total
+}
+
+fn add_token(sum: Option<u64>, value: Option<u64>) -> Option<u64> {
+    match (sum, value) {
+        (Some(known), Some(more)) => known.checked_add(more),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -421,5 +527,217 @@ mod tests {
             resets_at: None,
         };
         assert_eq!(describe(&nan, 0), "5-hour: usage unknown");
+    }
+
+    #[test]
+    fn from_opencode_reads_a_step_finish_line() {
+        let line = r#"{"type":"step_finish","timestamp":1798458375250,"sessionID":"ses_x","part":{"type":"step-finish","reason":"stop","cost":0,"tokens":{"input":2339,"output":26,"reasoning":121,"cache":{"read":768,"write":0}}}}"#;
+        let request = from_opencode(line).unwrap();
+        assert_eq!(request.time, 1_798_458_375);
+        assert_eq!(request.tokens_in, Some(2339 + 768));
+        assert_eq!(request.tokens_out, Some(26 + 121));
+        assert!(!request.refused);
+    }
+
+    #[test]
+    fn from_opencode_reads_a_retry_line_as_refused_without_tokens() {
+        let line = r#"{"type":"retry","timestamp":1798458375250,"attempt":2}"#;
+        let request = from_opencode(line).unwrap();
+        assert_eq!(request.time, 1_798_458_375);
+        assert_eq!(request.tokens_in, None);
+        assert_eq!(request.tokens_out, None);
+        assert!(request.refused);
+    }
+
+    #[test]
+    fn from_opencode_rejects_other_events_and_broken_lines() {
+        for line in [
+            "",
+            "not json",
+            "{\"type\":\"step_finish\"",
+            "5",
+            r#"{"type":"text","timestamp":1798458375240}"#,
+            r#"{"type":"step_start","timestamp":1798458375103}"#,
+            r#"{"type":"step_finish"}"#,
+            r#"{"type":"retry"}"#,
+            r#"{"type":"step_finish","timestamp":"soon"}"#,
+        ] {
+            assert_eq!(from_opencode(line), None, "should reject {line}");
+        }
+    }
+
+    #[test]
+    fn from_opencode_keeps_missing_token_fields_unknown_not_zero() {
+        let no_tokens = r#"{"type":"step_finish","timestamp":1798458375250,"part":{"type":"step-finish","reason":"stop"}}"#;
+        let request = from_opencode(no_tokens).unwrap();
+        assert_eq!(request.time, 1_798_458_375);
+        assert_eq!(request.tokens_in, None);
+        assert_eq!(request.tokens_out, None);
+
+        let partial = r#"{"type":"step_finish","timestamp":1798458375250,"part":{"tokens":{"output":46,"reasoning":121}}}"#;
+        let request = from_opencode(partial).unwrap();
+        assert_eq!(request.tokens_in, None);
+        assert_eq!(request.tokens_out, Some(46 + 121));
+    }
+
+    #[test]
+    fn total_counts_the_span_from_included_to_excluded() {
+        let requests = vec![
+            Request {
+                time: 99,
+                tokens_in: Some(1),
+                tokens_out: Some(1),
+                refused: false,
+            },
+            Request {
+                time: 100,
+                tokens_in: Some(2),
+                tokens_out: Some(2),
+                refused: false,
+            },
+            Request {
+                time: 199,
+                tokens_in: Some(3),
+                tokens_out: Some(3),
+                refused: false,
+            },
+            Request {
+                time: 200,
+                tokens_in: Some(4),
+                tokens_out: Some(4),
+                refused: false,
+            },
+        ];
+        let counted = total(&requests, 100, 200);
+        assert_eq!(counted.requests, 2);
+        assert_eq!(counted.refused, 0);
+        assert_eq!(counted.tokens_in, Some(5));
+        assert_eq!(counted.tokens_out, Some(5));
+    }
+
+    #[test]
+    fn total_counts_hour_and_day_boundaries() {
+        let requests = vec![
+            Request {
+                time: 3_599,
+                tokens_in: Some(1),
+                tokens_out: Some(1),
+                refused: false,
+            },
+            Request {
+                time: 3_600,
+                tokens_in: Some(1),
+                tokens_out: Some(1),
+                refused: false,
+            },
+            Request {
+                time: 86_399,
+                tokens_in: Some(1),
+                tokens_out: Some(1),
+                refused: false,
+            },
+            Request {
+                time: 86_400,
+                tokens_in: Some(1),
+                tokens_out: Some(1),
+                refused: false,
+            },
+        ];
+        let day = total(&requests, 0, 86_400);
+        assert_eq!(day.requests, 3);
+        assert_eq!(day.tokens_in, Some(3));
+        assert_eq!(day.tokens_out, Some(3));
+
+        let hour = total(&requests, 0, 3_600);
+        assert_eq!(hour.requests, 1);
+        assert_eq!(hour.tokens_in, Some(1));
+
+        // The request at 86_400 belongs to the next day, not to the first one.
+        let next_day = total(&requests, 86_400, 172_800);
+        assert_eq!(next_day.requests, 1);
+        assert_eq!(next_day.tokens_in, Some(1));
+    }
+
+    #[test]
+    fn total_skips_refused_requests_when_adding_tokens() {
+        let requests = vec![
+            Request {
+                time: 10,
+                tokens_in: Some(5),
+                tokens_out: Some(2),
+                refused: false,
+            },
+            Request {
+                time: 20,
+                tokens_in: Some(999),
+                tokens_out: Some(999),
+                refused: true,
+            },
+            Request {
+                time: 30,
+                tokens_in: Some(7),
+                tokens_out: Some(1),
+                refused: false,
+            },
+        ];
+        let counted = total(&requests, 0, 40);
+        assert_eq!(counted.requests, 3);
+        assert_eq!(counted.refused, 1);
+        assert_eq!(counted.tokens_in, Some(12));
+        assert_eq!(counted.tokens_out, Some(3));
+    }
+
+    #[test]
+    fn total_keeps_sums_unknown_when_a_counted_request_lacks_them() {
+        let requests = vec![
+            Request {
+                time: 10,
+                tokens_in: Some(5),
+                tokens_out: Some(2),
+                refused: false,
+            },
+            Request {
+                time: 20,
+                tokens_in: None,
+                tokens_out: Some(3),
+                refused: false,
+            },
+            Request {
+                time: 30,
+                tokens_in: Some(7),
+                tokens_out: None,
+                refused: false,
+            },
+        ];
+        let counted = total(&requests, 0, 40);
+        assert_eq!(counted.requests, 3);
+        assert_eq!(counted.tokens_in, None);
+        assert_eq!(counted.tokens_out, None);
+    }
+
+    #[test]
+    fn total_with_no_requests_in_the_span_reads_zero_not_unknown() {
+        let requests = vec![Request {
+            time: 5_000,
+            tokens_in: Some(1),
+            tokens_out: Some(1),
+            refused: false,
+        }];
+        let counted = total(&requests, 0, 3_600);
+        assert_eq!(counted.requests, 0);
+        assert_eq!(counted.refused, 0);
+        assert_eq!(counted.tokens_in, Some(0));
+        assert_eq!(counted.tokens_out, Some(0));
+
+        let empty = total(&[], 0, 86_400);
+        assert_eq!(
+            empty,
+            Total {
+                requests: 0,
+                refused: 0,
+                tokens_in: Some(0),
+                tokens_out: Some(0),
+            }
+        );
     }
 }
