@@ -5,7 +5,7 @@ use conyard_engine::{
     queue::State,
 };
 use conyard_tui::view::draw;
-use ratatui::{Terminal, backend::TestBackend};
+use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, style::Color};
 
 const TITLES: [&str; 6] = [
     "Proposed",
@@ -61,6 +61,24 @@ fn screen(w: u16, h: u16, data: &Overview, sel: Option<i64>) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn buffer(w: u16, h: u16, data: &Overview, sel: Option<i64>) -> Buffer {
+    let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+    t.draw(|f| draw(f, data, sel)).unwrap();
+    t.backend().buffer().clone()
+}
+
+/// Finds the first cell holding `needle` and returns its position.
+fn cell_at(b: &Buffer, needle: &str) -> (u16, u16) {
+    for y in 0..b.area().height {
+        let row: String = (0..b.area().width).map(|x| b[(x, y)].symbol()).collect();
+        if let Some(x) = row.find(needle) {
+            // A dot is one cell but three bytes.
+            return (row[..x].chars().count() as u16, y);
+        }
+    }
+    panic!("the board holds no {needle:?}");
 }
 
 #[test]
@@ -214,7 +232,7 @@ fn selected_card_is_marked_and_narrow_shows_its_column() {
         let text = screen(w, h, &data, Some(30));
         let shown = TITLES.iter().filter(|t| text.contains(**t)).count();
         assert_eq!(shown, if w < 100 { 1 } else { 6 });
-        assert!(text.contains("Needs you (1)") && text.contains(">#30 P1"));
+        assert!(text.contains("Needs you (1)") && text.contains("> ○ #30 P1"));
         assert!(
             text.contains('┌') && text.contains('┐') && text.contains('└') && text.contains('┘')
         );
@@ -222,4 +240,54 @@ fn selected_card_is_marked_and_narrow_shows_its_column() {
     }
     let narrow = screen(80, 24, &data, None);
     assert!(narrow.contains("Proposed (1)") && !narrow.contains("Queued (1)"));
+}
+
+#[test]
+fn state_colors_and_dots_follow_ui_md() {
+    let data = Overview {
+        cards: vec![
+            card(11, State::Proposed, "Cache counts"),
+            card(12, State::Queued, "Wait for a slot"),
+            card(13, State::Running, "Replace queries"),
+            card(14, State::Checking, "Check the diff"),
+            card(15, State::NeedsYou, "Which branch?"),
+            card(16, State::Review, "Tidy imports"),
+            card(17, State::Merged, "Fix tax rounding"),
+        ],
+        workers: Vec::new(),
+    };
+    let b = buffer(160, 40, &data, None);
+    let expected: &[(i64, Color, &str)] = &[
+        (11, Color::Yellow, "○"),
+        (12, Color::Gray, "○"),
+        (13, Color::Blue, "●"),
+        (14, Color::Blue, "●"),
+        (15, Color::Yellow, "○"),
+        (16, Color::Green, "○"),
+        (17, Color::Green, "○"),
+    ];
+    for (id, color, dot) in expected {
+        let (x, y) = cell_at(&b, &format!("#{} P0", id));
+        assert_eq!(b[(x, y)].fg, *color, "card #{}", id);
+        let row: String = (0..b.area().width).map(|cx| b[(cx, y)].symbol()).collect();
+        assert_eq!(
+            b[(x - 2, y)].symbol(),
+            *dot,
+            "dot of card #{}: {:?}",
+            id,
+            row
+        );
+    }
+    let titles: &[(usize, Color)] = &[
+        (0, Color::Yellow),
+        (1, Color::Gray),
+        (2, Color::Blue),
+        (3, Color::Yellow),
+        (4, Color::Green),
+        (5, Color::Green),
+    ];
+    for (i, color) in titles {
+        let (x, y) = cell_at(&b, TITLES[*i]);
+        assert_eq!(b[(x, y)].fg, *color, "title {}", TITLES[*i]);
+    }
 }
