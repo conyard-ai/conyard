@@ -17,6 +17,7 @@ pub mod process;
 pub mod project;
 pub mod publish;
 pub mod queue;
+pub mod reasons;
 pub mod refusal;
 pub mod review;
 pub mod run;

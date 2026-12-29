@@ -131,9 +131,12 @@ conyard status
 
 ### conyard list
 
-List all tasks, or only the open ones with `--open`.
+List all tasks, or only the open ones with `--open`. With `--reasons`, count why
+tasks stopped in the last 30 days: one line per kind with its number and one example
+task, most common first, or say that nothing stopped.
 ```sh
 conyard list --open
+conyard list --reasons
 ```
 
 ### conyard show

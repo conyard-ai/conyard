@@ -5,7 +5,7 @@ mod usage;
 
 use clap::{Parser, Subcommand};
 use conyard_engine::{
-    check, doctor, keycmd, project, queue::State, review, run, settings, setup, work,
+    check, doctor, keycmd, project, queue::State, reasons, review, run, settings, setup, work,
 };
 use conyard_web::server;
 use std::{
@@ -144,8 +144,11 @@ enum Command {
     /// List all tasks
     List {
         /// Show only tasks that are not merged, rejected or cancelled
-        #[arg(long)]
+        #[arg(long, conflicts_with = "reasons")]
         open: bool,
+        /// Count why tasks stopped in the last 30 days
+        #[arg(long)]
+        reasons: bool,
     },
     /// Show one task and what happened to it
     Show { id: i64 },
@@ -221,7 +224,16 @@ fn main() -> ExitCode {
         Command::Key {
             action: KeyAction::Add { provider, name },
         } => keycmd::add(provider.as_deref(), name.as_deref()).map(|()| true),
-        Command::List { open } => if open {
+        Command::List {
+            open,
+            reasons: show_reasons,
+        } => if show_reasons {
+            reasons::report().map(|lines| {
+                for line in lines {
+                    println!("{line}");
+                }
+            })
+        } else if open {
             work::list_open()
         } else {
             work::list()
