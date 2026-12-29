@@ -47,7 +47,7 @@ impl Place {
     }
 
     /// The named worker, or the first one that can run tasks. Never swaps silently.
-    /// `Err(None)` means the named worker does not answer: try the same task later.
+    /// `Err(None)` means a worker does not answer: try the same task later.
     pub fn worker_or_later(&self, name: Option<&str>) -> Result<&Worker, Option<String>> {
         self.choose_or_later(name, |w| self.reply(w))
     }
@@ -98,14 +98,18 @@ impl Place {
                 Reply::Silent => Err(None),
             };
         }
+        let mut silent = false;
         for worker in self.settings.workers.iter().filter(|w| able(w)) {
             match ask(worker) {
                 Reply::Ready => return Ok(worker),
                 // A wrong key is a mistake to fix, not a reason to use a paid model instead.
                 Reply::Refused => return Err(refused(worker)),
                 // A machine of the user costs nothing, but it may be off. Then the next works.
-                Reply::Silent => {}
+                Reply::Silent => silent = true,
             }
+        }
+        if silent {
+            return Err(None);
         }
         Err(Some(
             "no approved model can work now. Choose one with `conyard setup`".into(),
@@ -135,12 +139,12 @@ impl Place {
     }
 }
 
-fn silent_why(name: Option<&str>, why: Option<String>) -> String {
-    why.unwrap_or_else(|| {
-        format!(
-            "{} does not answer. Is it running?",
-            name.unwrap_or("The worker")
-        )
+/// The words for `Err(None)`: a worker that only does not answer.
+pub(crate) fn silent_why(name: Option<&str>, why: Option<String>) -> String {
+    why.unwrap_or_else(|| match name {
+        Some(name) => format!("{name} does not answer. Is it running?"),
+        // No worker was named, so say that none answers instead of naming one.
+        None => "no worker answers. Is it running?".into(),
     })
 }
 
@@ -749,12 +753,69 @@ mod tests {
                 .unwrap()
                 .contains("not an approved worker")
         );
-        assert!(
-            choose(None, Reply::Silent)
-                .unwrap_err()
-                .unwrap()
-                .contains("no approved model")
+        assert_eq!(choose(None, Reply::Silent), Err(None));
+    }
+
+    #[test]
+    fn an_unnamed_task_waits_only_when_a_worker_just_does_not_answer() {
+        let place = |text: &str| Place {
+            home: "/".into(),
+            conyard_home: "/".into(),
+            settings: toml::from_str(text).unwrap(),
+        };
+        let silent = "[[workers]]\nname='off'\ncli='opencode'\nmodel='a/b'\nlocal=true\n";
+        let ready = "[[workers]]\nname='hosted'\ncli='opencode'\nmodel='c/d'\n";
+
+        // One silent worker is the only reason to wait, and no name is given.
+        assert_eq!(
+            place(silent)
+                .choose_or_later(None, |_| Reply::Silent)
+                .map(|w| w.name.as_str()),
+            Err(None)
         );
+        let why = place(silent).choose(None, |_| Reply::Silent).unwrap_err();
+        assert!(why.contains("no worker answers"), "{why}");
+
+        // A ready worker is still taken, in the order of the settings.
+        let asked = std::cell::RefCell::new(Vec::new());
+        let chosen = place(&format!("{silent}{ready}"))
+            .choose_or_later(None, |w| {
+                asked.borrow_mut().push(w.name.clone());
+                if w.local { Reply::Silent } else { Reply::Ready }
+            })
+            .map(|w| w.name.clone());
+        assert_eq!(chosen, Ok("hosted".into()));
+        assert_eq!(asked.into_inner(), vec!["off", "hosted"]);
+        let asked = std::cell::RefCell::new(Vec::new());
+        let chosen = place(&format!("{ready}{silent}"))
+            .choose_or_later(None, |w| {
+                asked.borrow_mut().push(w.name.clone());
+                if w.local { Reply::Silent } else { Reply::Ready }
+            })
+            .map(|w| w.name.clone());
+        assert_eq!(chosen, Ok("hosted".into()));
+        assert_eq!(asked.into_inner(), vec!["hosted"]);
+
+        // A refused login asks at once, even after a silent worker.
+        let why = place(&format!("{silent}{ready}"))
+            .choose_or_later(None, |w| {
+                if w.local {
+                    Reply::Silent
+                } else {
+                    Reply::Refused
+                }
+            })
+            .unwrap_err()
+            .unwrap();
+        assert!(why.contains("refused the login"), "{why}");
+
+        // A setting with no able worker asks at once too.
+        let direct = "[[workers]]\nname='read'\ncli='opencode'\nmodel='a/b'\ndirect=true\n";
+        let why = place(direct)
+            .choose_or_later(None, |_| Reply::Silent)
+            .unwrap_err()
+            .unwrap();
+        assert!(why.contains("no approved model"), "{why}");
     }
 
     #[test]
