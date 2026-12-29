@@ -60,7 +60,8 @@ impl Backoff {
         let fresh = self.last.as_deref() != Some(why);
         self.last = Some(why.to_owned());
         self.errors = self.errors.saturating_add(1);
-        let secs = FIRST_WAIT.as_secs() * 2u64.saturating_pow(self.errors - 1);
+        let doubled = 2u64.saturating_pow(self.errors - 1);
+        let secs = FIRST_WAIT.as_secs().saturating_mul(doubled);
         (Duration::from_secs(secs.min(MAX_WAIT.as_secs())), fresh)
     }
 
@@ -939,8 +940,10 @@ mod tests {
         for secs in [2, 4, 8, 16, 32, 60] {
             assert_eq!(b.error("boom").0, Duration::from_secs(secs));
         }
-        // Past the limit it keeps waiting one minute.
-        assert_eq!(b.error("boom").0, Duration::from_secs(60));
+        // Past the limit it keeps waiting one minute, however long it goes on.
+        for _ in 0..100 {
+            assert_eq!(b.error("boom").0, Duration::from_secs(60));
+        }
     }
 
     #[test]
