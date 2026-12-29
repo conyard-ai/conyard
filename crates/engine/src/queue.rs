@@ -393,6 +393,10 @@ impl Queue {
     }
 
     /// Adds a task, or returns the existing one with the same source. True when new.
+    /// A known task that was cancelled comes back: the same transaction stores the
+    /// new contract, worker and priority, sets the state to queued, clears the
+    /// reason and records an event, and returns the same id with true. Every other
+    /// state stays untouched and returns false.
     pub fn add(&mut self, new: &New) -> Result<(i64, bool), String> {
         let contract = serde_json::to_string(new.contract).map_err(|e| e.to_string())?;
         let tx = self.write()?;
@@ -413,7 +417,19 @@ impl Queue {
             .optional()
             .map_err(text)?;
         if let Some(id) = known {
-            return Ok((id, false));
+            // A cancelled task is added again with the contract given now.
+            if state(&tx, id)? != Cancelled {
+                return Ok((id, false));
+            }
+            tx.execute(
+                "UPDATE tasks SET contract_json = ?1, worker = ?2, priority = ?3,
+                 state = ?4, reason = NULL WHERE id = ?5",
+                params![contract, new.worker, new.priority, Queued.name(), id],
+            )
+            .map_err(text)?;
+            event(&tx, id, None, "added", new.source)?;
+            tx.commit().map_err(text)?;
+            return Ok((id, true));
         }
         tx.execute(
             "INSERT INTO tasks (project_id, source, source_key, contract_json, worker, state,
@@ -1119,6 +1135,55 @@ mod tests {
         assert_eq!(add(&mut q, "a", "'a'", 2), first);
         assert_eq!(q.tasks().unwrap().len(), 1);
         assert_eq!(q.events(first).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn adding_a_cancelled_task_queues_it_again_with_the_new_contract() {
+        let (_home, mut q) = open();
+        let id = add(&mut q, "a", "'a'", 2);
+        q.decide(id, Cancelled, Some("the user stopped it"))
+            .unwrap();
+        let again = New {
+            project: Path::new("/p"),
+            source: "test",
+            source_key: "a",
+            contract: &contract("'b'"),
+            worker: Some("fix"),
+            priority: 5,
+        };
+        assert_eq!(q.add(&again).unwrap(), (id, true));
+        let task = q.task(id).unwrap();
+        assert_eq!(task.state, Queued);
+        assert_eq!(task.reason, None);
+        assert_eq!(task.priority, 5);
+        assert_eq!(task.worker.as_deref(), Some("fix"));
+        assert_eq!(task.contract.paths, vec!["b".to_string()]);
+        let kinds: Vec<_> = q.events(id).unwrap().into_iter().map(|e| e.1).collect();
+        assert_eq!(kinds, ["added", "cancelled", "added"]);
+        // It runs again as a new attempt of the same task.
+        assert_eq!(claim(&mut q).unwrap().n, 1);
+    }
+
+    #[test]
+    fn adding_a_queued_task_again_changes_nothing() {
+        let (_home, mut q) = open();
+        let id = add(&mut q, "a", "'a'", 2);
+        let again = New {
+            project: Path::new("/p"),
+            source: "test",
+            source_key: "a",
+            contract: &contract("'other'"),
+            worker: Some("fix"),
+            priority: 7,
+        };
+        assert_eq!(q.add(&again).unwrap(), (id, false));
+        let task = q.task(id).unwrap();
+        assert_eq!(task.state, Queued);
+        assert_eq!(task.reason, None);
+        assert_eq!(task.priority, 2);
+        assert_eq!(task.worker, None);
+        assert_eq!(task.contract.paths, vec!["a".to_string()]);
+        assert_eq!(q.events(id).unwrap().len(), 1);
     }
 
     #[test]
