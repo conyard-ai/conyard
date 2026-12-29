@@ -16,7 +16,17 @@
   color: var(--muted); font: 600 11px/1.35 var(--sans); }
 .dot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: currentColor; }
 .badge--amber { background: var(--amber-soft); border-color: var(--amber); color: var(--amber-text); }
+.badge--work { background: var(--work-soft); border-color: var(--work); color: var(--work); }
 .badge--ok { background: var(--ok-soft); border-color: transparent; color: var(--ok); }
+/* Only working and checking dots breathe; one cycle is var(--breath), forever. */
+.dot--live { animation: dot-breath var(--breath) ease-in-out infinite; }
+@keyframes dot-breath {
+  0%, 100% { opacity: 1; box-shadow: 0 0 0 0 var(--work-soft); }
+  50% { opacity: 0.35; box-shadow: 0 0 0 3px var(--work-soft); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dot--live { animation: none; }
+}
 .badge--bad { background: var(--bad-soft); border-color: transparent; color: var(--bad); }
 .badge--muted { color: var(--muted); }
 .mark { display: block; width: 32px; height: 32px; flex: none; }

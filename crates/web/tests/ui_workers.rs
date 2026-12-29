@@ -66,6 +66,7 @@ fn every_worker_shows_name_tier_dot_word_and_current_task() {
     let tiles = tiles(&html);
     assert_eq!(tiles.len(), cases.len(), "{html}");
     let dot = "<i class=\"dot\" aria-hidden=\"true\"></i>";
+    let live = "<i class=\"dot dot--live\" aria-hidden=\"true\"></i>";
     for (tile, (name, local, state, current)) in tiles.iter().zip(cases.iter()) {
         let tier = if *local {
             worker::LOCAL
@@ -84,9 +85,15 @@ fn every_worker_shows_name_tier_dot_word_and_current_task() {
             tile.contains(&format!("<p class=\"worker-tile__now\">{current}</p>")),
             "{tile}"
         );
-        assert_eq!(tile.matches(dot).count(), 1, "{tile}");
+        let this_dot = if state.tone() == "work" { live } else { dot };
+        assert_eq!(
+            tile.matches(dot).count() + tile.matches(live).count(),
+            1,
+            "{tile}"
+        );
+        assert_eq!(tile.contains("dot--live"), state.tone() == "work", "{tile}");
         let dot_and_word = format!(
-            "{dot}<span class=\"worker-state__word\">{}</span>",
+            "{this_dot}<span class=\"worker-state__word\">{}</span>",
             state.word()
         );
         assert!(tile.contains(&dot_and_word), "{tile}");
@@ -99,12 +106,18 @@ fn every_worker_shows_name_tier_dot_word_and_current_task() {
             "{tile}"
         );
     }
-    assert_eq!(html.matches(dot).count(), cases.len(), "{html}");
+    assert_eq!(
+        html.matches(dot).count() + html.matches(live).count(),
+        cases.len(),
+        "{html}"
+    );
+    assert_eq!(html.matches("dot--live").count(), 2, "{html}");
 }
 
 #[test]
 fn every_chip_state_renders_a_text_word_beside_its_dot() {
     let dot = "<i class=\"dot\" aria-hidden=\"true\"></i>";
+    let live = "<i class=\"dot dot--live\" aria-hidden=\"true\"></i>";
     for (i, state) in worker::ALL_STATES.iter().enumerate() {
         let local = i % 2 == 0;
         let name = if local { "local-coder" } else { "fast-hosted" };
@@ -119,10 +132,16 @@ fn every_chip_state_renders_a_text_word_beside_its_dot() {
             html.contains(&format!("<span class=\"worker-chip__tier\">{tier}</span>")),
             "{html}"
         );
-        assert_eq!(html.matches(dot).count(), 1, "{html}");
+        let this_dot = if state.tone() == "work" { live } else { dot };
+        assert_eq!(
+            html.matches(dot).count() + html.matches(live).count(),
+            1,
+            "{html}"
+        );
+        assert_eq!(html.contains("dot--live"), state.tone() == "work", "{html}");
         assert!(
             html.contains(&format!(
-                "{dot}<span class=\"worker-state__word\">{}</span>",
+                "{this_dot}<span class=\"worker-state__word\">{}</span>",
                 state.word()
             )),
             "{html}"
@@ -155,4 +174,9 @@ fn strip_styles_use_only_theme_tokens() {
         .find(|r| r.contains(".worker-state--amber"))
         .unwrap();
     assert!(amber.contains("var(--amber-text)"), "{amber}");
+    let work = strip
+        .split('}')
+        .find(|r| r.contains(".worker-state--work"))
+        .unwrap();
+    assert!(work.contains("var(--work)"), "{work}");
 }
