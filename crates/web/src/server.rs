@@ -163,6 +163,8 @@ pub fn router(state: AppState) -> Router {
         .route("/events", get(stream::events))
         .route("/tasks/{id}", get(task))
         .route("/tasks/{id}/events", get(stream::task_events))
+        .route("/tasks/{id}/retry", post(retry))
+        .route("/tasks/{id}/cancel", post(cancel))
         .route("/favicon.ico", get(favicon))
         .route("/assets/{name}", get(asset))
         .layer(middleware::from_fn_with_state(state.clone(), guard))
@@ -337,6 +339,42 @@ async fn task(State(state): State<AppState>, UrlPath(id): UrlPath<String>) -> Re
             "The task cannot be read.",
         )
             .into_response(),
+    }
+}
+
+async fn retry(State(state): State<AppState>, UrlPath(id): UrlPath<String>) -> Response {
+    decide(state.home, &id, TaskState::Queued).await
+}
+
+async fn cancel(State(state): State<AppState>, UrlPath(id): UrlPath<String>) -> Response {
+    decide(state.home, &id, TaskState::Cancelled).await
+}
+
+/// Asks the queue for one step in the name of the user. The guard checked login and origin,
+/// and the queue alone knows which steps are allowed.
+async fn decide(home: PathBuf, id: &str, to: TaskState) -> Response {
+    let Ok(id) = id.parse::<i64>() else {
+        return not_found();
+    };
+    let done = tokio::task::spawn_blocking(move || {
+        if !story::exists(&home, id).unwrap_or(false) {
+            return Ok(None);
+        }
+        Queue::open(&home)
+            .and_then(|mut queue| queue.decide(id, to, None))
+            .map(Some)
+    });
+    match done.await {
+        Ok(Ok(Some(()))) => {
+            let page = format!("/tasks/{id}");
+            (StatusCode::SEE_OTHER, [(header::LOCATION, page)]).into_response()
+        }
+        Ok(Ok(None)) => not_found(),
+        Ok(Err(why)) => match view::panel::refused(id, &why) {
+            Ok(html) => (StatusCode::CONFLICT, Html(html)).into_response(),
+            Err(_) => (StatusCode::CONFLICT, "That is not possible now.").into_response(),
+        },
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "Nothing was changed.").into_response(),
     }
 }
 

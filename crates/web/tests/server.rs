@@ -684,3 +684,89 @@ async fn the_usage_page_reads_the_logs_at_most_once_a_minute() {
     assert_eq!(new.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_headers(&new);
 }
+
+#[tokio::test]
+async fn a_task_is_tried_again_or_cancelled_only_by_a_signed_in_user_of_this_page() {
+    let home = tempfile::tempdir().unwrap();
+    let mut q = Queue::open(home.path()).unwrap();
+    let contract =
+        Contract::parse("goal='Fix tax'\ndone_when='ok'\nkind='code'\npaths=['a.rs']").unwrap();
+    let (id, _) = q
+        .add(&New {
+            project: Path::new("/projects/demo"),
+            source: "github",
+            source_key: "42",
+            contract: &contract,
+            worker: None,
+            priority: 0,
+        })
+        .unwrap();
+    let owner = conyard_engine::queue::Owner {
+        pid: 1,
+        started: "x".into(),
+    };
+    // A base that cannot be made asks the user.
+    let asks = |_: &conyard_engine::queue::Task| Err("which branch?".to_string().into());
+    assert!(q.claim(Some(id), &owner, asks).is_err());
+    assert_eq!(q.task(id).unwrap().state, TaskState::NeedsYou);
+
+    let h = Harness::with_home(home.path().to_path_buf());
+    let cookie = h.signed_in().await;
+    let press = async |step: &str, origin: &str, cookie: Option<&str>| {
+        let mut req = h
+            .request(Method::POST, &format!("/tasks/{step}"))
+            .header(header::ORIGIN, origin);
+        if let Some(cookie) = cookie {
+            req = req.header(header::COOKIE, cookie);
+        }
+        h.call(req.body(Body::empty()).unwrap()).await
+    };
+    let ours = format!("http://{ALLOWED}");
+    let retry = format!("{id}/retry");
+    let cancel = format!("{id}/cancel");
+
+    let html = text(h.get(&format!("/tasks/{id}"), Some(&cookie)).await).await;
+    assert!(
+        html.contains(&format!("action=\"/tasks/{retry}\"")),
+        "{html}"
+    );
+    assert!(html.contains("Yes, cancel it"), "{html}");
+
+    for step in [&retry, &cancel] {
+        let no_login = press(step, &ours, None).await;
+        assert_eq!(no_login.status(), StatusCode::UNAUTHORIZED);
+        let foreign = press(step, "http://evil.example", Some(&cookie)).await;
+        assert_eq!(foreign.status(), StatusCode::FORBIDDEN);
+        let link = h.get(&format!("/tasks/{step}"), Some(&cookie)).await;
+        assert_eq!(link.status(), StatusCode::METHOD_NOT_ALLOWED);
+    }
+    assert_eq!(q.task(id).unwrap().state, TaskState::NeedsYou);
+
+    let done = press(&retry, &ours, Some(&cookie)).await;
+    assert_eq!(done.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        done.headers().get(header::LOCATION).unwrap(),
+        &format!("/tasks/{id}")
+    );
+    assert_eq!(q.task(id).unwrap().state, TaskState::Queued);
+
+    let done = press(&cancel, &ours, Some(&cookie)).await;
+    assert_eq!(done.status(), StatusCode::SEE_OTHER);
+    assert_eq!(q.task(id).unwrap().state, TaskState::Cancelled);
+
+    // The queue has the last word, and says why.
+    let refused = press(&retry, &ours, Some(&cookie)).await;
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    assert_headers(&refused);
+    let html = text(refused).await;
+    assert!(
+        html.contains("is cancelled, so it cannot become queued"),
+        "{html}"
+    );
+    let html = text(h.get(&format!("/tasks/{id}"), Some(&cookie)).await).await;
+    assert!(!html.contains("Try again") && !html.contains("Yes, cancel it"));
+    for step in ["99/cancel", "abc/retry"] {
+        let none = press(step, &ours, Some(&cookie)).await;
+        assert_eq!(none.status(), StatusCode::NOT_FOUND, "{step}");
+    }
+}

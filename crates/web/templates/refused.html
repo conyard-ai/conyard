@@ -1,0 +1,15 @@
+{% extends "layout.html" %}
+{% block title %}Conyard — not possible{% endblock %}
+{% block styles %}{% endblock %}
+{% block scripts %}<script src="/assets/page.js" defer></script>{% endblock %}
+{% block skip %}#refused{% endblock %}
+{% block tag %}task #{{ id }}{% endblock %}
+{% block nav %}<a href="/">Board</a><a href="/usage">Usage</a><a href="/archive">Archive</a>{% endblock %}
+{% block status %}{% endblock %}
+{% block content %}
+<section id="refused" aria-labelledby="refused-h">
+  <h1 id="refused-h">That is not possible now</h1>
+  <p>{{ why }}.</p>
+  <p><a class="btn btn--secondary" href="/tasks/{{ id }}">Back to the task</a></p>
+</section>
+{% endblock %}

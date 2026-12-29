@@ -81,6 +81,10 @@ pub struct Panel {
     pub explanation: Option<Explanation>,
     /// First line of the recorded reason, shown in small text under the explanation.
     pub reason_line: Option<String>,
+    /// Which buttons to offer. The queue decides again when one is pressed.
+    pub can_retry: bool,
+    pub can_cancel: bool,
+    pub running: bool,
     /// The contract is folded away only while the task is stopped.
     pub contract_open: bool,
     pub done_when: String,
@@ -203,6 +207,12 @@ fn model(story: &Story) -> Panel {
             .reason
             .as_deref()
             .map(|r| r.trim().lines().next().unwrap_or("").to_string()),
+        can_retry: state == State::NeedsYou,
+        can_cancel: matches!(
+            state,
+            State::Queued | State::Running | State::Checking | State::NeedsYou
+        ),
+        running: matches!(state, State::Running | State::Checking),
         contract_open: state != State::NeedsYou,
         done_when: story.done_when.clone(),
         paths: story.paths.clone(),
@@ -241,6 +251,20 @@ struct Live<'a> {
 #[derive(Template)]
 #[template(path = "not_found.html")]
 struct NotFound;
+
+#[derive(Template)]
+#[template(path = "refused.html")]
+struct Refused<'a> {
+    id: i64,
+    why: &'a str,
+}
+
+/// Says in the words of the queue why a button did nothing.
+pub fn refused(id: i64, why: &str) -> Result<String, String> {
+    Refused { id, why }
+        .render()
+        .map_err(|e| format!("cannot render the answer: {e}"))
+}
 
 /// The whole panel page, for a normal browser load.
 pub fn page(story: &Story) -> Result<String, String> {
