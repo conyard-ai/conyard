@@ -304,6 +304,8 @@ pub struct Summary {
     pub worker: Option<String>,
     pub state: State,
     pub reason: Option<String>,
+    /// Unix second until which a queued task waits after being postponed.
+    pub not_before: Option<i64>,
     pub priority: i64,
     /// Time of the newest event, or when the task was added.
     pub changed_at: i64,
@@ -395,7 +397,7 @@ impl Queue {
             .prepare(
                 "SELECT t.id, t.contract_json, p.path, t.worker, t.state, t.reason, t.priority,
                         COALESCE((SELECT MAX(e.at) FROM events e WHERE e.task_id = t.id), t.created_at),
-                        publications.review, publications.reviewers, t.labels
+                        publications.review, publications.reviewers, t.labels, t.not_before
                  FROM tasks t JOIN projects p ON p.id = t.project_id
                  LEFT JOIN publications ON publications.task_id = t.id
                  ORDER BY t.priority, t.id",
@@ -419,6 +421,7 @@ impl Queue {
                 worker: r.get(3).map_err(text)?,
                 state: State::parse(&state)?,
                 reason: r.get(5).map_err(text)?,
+                not_before: r.get(11).map_err(text)?,
                 priority: r.get(6).map_err(text)?,
                 changed_at: r.get(7).map_err(text)?,
                 // A broken review row leaves the board partial, never in error.

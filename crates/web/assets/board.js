@@ -85,6 +85,16 @@ function highlight(old, live) {
   });
 }
 
+// The server writes UTC; the reader gets the local time.
+function paintTimes() {
+  document.querySelectorAll('#live time[data-unix]').forEach(el => {
+    const unix = Number(el.dataset.unix);
+    if (Number.isFinite(unix)) {
+      el.textContent = new Date(unix * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+    }
+  });
+}
+
 function apply(html) {
   closePreview();
   const live = document.getElementById('live');
@@ -92,6 +102,7 @@ function apply(html) {
   const tpl = document.createElement('template');
   tpl.innerHTML = html;
   live.replaceChildren(tpl.content);
+  paintTimes();
   restore(old, live);
   animate(old, live);
   highlight(old, live);
@@ -210,6 +221,7 @@ document.getElementById('theme').addEventListener('click', () => {
   try { localStorage.setItem(KEY, dark ? 'dark' : 'light'); } catch (_) { /* private mode */ }
 });
 
+paintTimes();
 previews();
 connect();
 setInterval(tick, 1000);

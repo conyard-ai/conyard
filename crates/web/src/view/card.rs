@@ -3,6 +3,16 @@
 use crate::view::parts;
 use conyard_engine::{overview, queue};
 
+/// Why a queued task waits and when it goes on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Retry {
+    pub why: String,
+    /// Unix second for `data-unix`, so the clock can be localised.
+    pub unix: i64,
+    /// Time of day in UTC as HH:MM, for a page without JavaScript.
+    pub clock: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CardView {
     pub id: i64,
@@ -22,6 +32,7 @@ pub struct CardView {
     pub elapsed: Option<String>,
     pub attempt: Option<i64>,
     pub reason: Option<String>,
+    pub retry: Option<Retry>,
     pub show_progress: bool,
     pub show_question: bool,
     pub show_review: bool,
@@ -83,6 +94,24 @@ fn short(reason: &str) -> String {
 /// Elapsed running time as "2m 14s".
 pub fn format_time(seconds: u64) -> String {
     format!("{}m {:02}s", seconds / 60, seconds % 60)
+}
+
+/// Clock time of a postponement as "14:32" UTC.
+fn retry_clock(unix: i64) -> String {
+    let secs = unix.rem_euclid(86_400);
+    format!("{:02}:{:02}", secs / 3600, (secs / 60) % 60)
+}
+
+/// Why a queued task waits and until when. Other states never wait for a time.
+fn retry(card: &overview::Card) -> Option<Retry> {
+    let unix = card
+        .not_before
+        .filter(|_| card.state == queue::State::Queued)?;
+    Some(Retry {
+        why: short(card.reason.as_deref().unwrap_or("Waiting")),
+        unix,
+        clock: retry_clock(unix),
+    })
 }
 
 pub fn from_card(card: &overview::Card) -> CardView {
@@ -149,6 +178,7 @@ pub fn from_card(card: &overview::Card) -> CardView {
         elapsed: card.seconds.map(format_time),
         attempt: card.attempt,
         reason: card.reason.as_deref().map(short),
+        retry: retry(card),
         show_progress: working,
         show_question: card.state == NeedsYou,
         show_review: card.state == Review,
@@ -222,6 +252,7 @@ mod tests {
             issue: Some(126),
             state,
             reason: None,
+            not_before: None,
             worker: Some("local-w".into()),
             local: Some(true),
             seconds: None,

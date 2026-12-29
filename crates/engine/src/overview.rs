@@ -25,6 +25,8 @@ pub struct Card {
     pub issue: Option<u64>,
     pub state: queue::State,
     pub reason: Option<String>,
+    /// Unix second until which a queued task waits before its next try.
+    pub not_before: Option<i64>,
     pub worker: Option<String>,
     pub local: Option<bool>,
     /// Seconds since the running attempt started.
@@ -157,6 +159,7 @@ fn card(
         issue,
         state: s.state,
         reason: s.reason,
+        not_before: s.not_before,
         worker,
         local,
         seconds,
@@ -458,6 +461,7 @@ mod tests {
             issue: None,
             state,
             reason: None,
+            not_before: None,
             worker: worker.map(String::from),
             local: Some(true),
             seconds: None,
