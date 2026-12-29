@@ -1320,7 +1320,7 @@ fn requeue(tx: &Transaction, id: i64, attempt: i64) -> Result<(), String> {
 }
 
 /// True when two tasks might touch the same file. When in doubt, yes.
-fn overlap(a: &[String], b: &[String]) -> bool {
+pub(crate) fn overlap(a: &[String], b: &[String]) -> bool {
     let fixed = |p: &String| {
         let end = p.find(['*', '?', '[', '{']).unwrap_or(p.len());
         p[..end].to_lowercase()

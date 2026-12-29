@@ -29,5 +29,6 @@ pub mod sources;
 pub mod story;
 pub mod usage;
 pub mod verify;
+pub mod waits;
 pub mod work;
 pub mod workspace;
