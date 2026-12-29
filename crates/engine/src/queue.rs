@@ -1,7 +1,10 @@
 //! The only module that writes task state (PLAN sections 3 and 4).
 //! Every change of state is one transaction that also writes an event.
 
-use crate::intake::Contract;
+use crate::{
+    intake::Contract,
+    keys::{self, Known},
+};
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
 };
@@ -476,6 +479,11 @@ impl Queue {
 
     fn select(&self, rest: &str, with: impl rusqlite::Params) -> Result<Vec<Task>, String> {
         select(&self.db, rest, with)
+    }
+
+    /// The key that Conyard keeps for this provider, without the key itself.
+    pub fn provider_key(&self, provider: &str) -> Result<Option<Known>, String> {
+        keys::of_provider(&self.db, provider)
     }
 
     /// What happened to a task: time, kind and details.

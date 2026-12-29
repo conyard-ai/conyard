@@ -85,6 +85,20 @@ pub fn find(db: &Connection, name: &str) -> Result<Option<Known>, String> {
         .map_err(text)
 }
 
+/// The one key of this provider. Several are an error, because a guess could spend the wrong one.
+pub fn of_provider(db: &Connection, provider: &str) -> Result<Option<Known>, String> {
+    let mut found = list(db)?;
+    found.retain(|k| k.provider == provider);
+    if found.len() > 1 {
+        let names: Vec<&str> = found.iter().map(|k| k.name.as_str()).collect();
+        return Err(format!(
+            "{provider} has several keys: {}. Keep only one of them for now",
+            names.join(", ")
+        ));
+    }
+    Ok(found.pop())
+}
+
 /// Marks a known key as replaced, keeping only the new last four characters.
 pub fn replace(db: &Connection, name: &str, last4: &str) -> Result<Known, String> {
     check_last4(last4)?;
@@ -164,6 +178,19 @@ mod tests {
         let why = add(&db, "work", "other", "cd34").unwrap_err();
         assert!(why.contains("already known"), "{why}");
         assert_eq!(find(&db, "work").unwrap().unwrap().provider, "acme");
+    }
+
+    #[test]
+    fn a_provider_gets_only_its_own_key_and_never_a_guess() {
+        let db = db();
+        assert_eq!(of_provider(&db, "acme").unwrap(), None);
+        add(&db, "one", "acme", "ab12").unwrap();
+        add(&db, "two", "other", "cd34").unwrap();
+        assert_eq!(of_provider(&db, "acme").unwrap().unwrap().name, "one");
+        assert_eq!(of_provider(&db, "acm").unwrap(), None);
+        add(&db, "three", "acme", "ef56").unwrap();
+        let why = of_provider(&db, "acme").unwrap_err();
+        assert!(why.contains("one, three") && !why.contains("two"), "{why}");
     }
 
     #[test]

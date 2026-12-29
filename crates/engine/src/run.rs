@@ -3,10 +3,11 @@
 use crate::{
     check::{self, Report},
     intake::{Contract, TaskKind},
+    keystore::KeyStore,
     lock::{self, Lock},
     login,
     project::{Config, Project, TestFormat},
-    queue::{Claim, State},
+    queue::{Claim, Queue, State},
     runner::{self, LocalProvider, OpenCode, Progress, Reply, Stop},
     settings::{self, Cli, Settings, Worker},
     verify::{Accepted, Verdict, Verifier},
@@ -102,6 +103,21 @@ impl Place {
     }
 }
 
+/// The user's own key for this provider, when they gave Conyard one.
+fn own_key(place: &Place, provider: &str) -> Result<Option<String>, String> {
+    let Some(known) = Queue::open(&place.conyard_home)?.provider_key(provider)? else {
+        return Ok(None);
+    };
+    match KeyStore::default().get(&known.name)? {
+        Some(key) => Ok(Some(key)),
+        // Going on with another login could spend money the user did not mean to spend.
+        None => Err(format!(
+            "the key {} is not in the key store any more. Add it again",
+            known.name
+        )),
+    }
+}
+
 /// The worker's CLI, locked into this workspace, and the socket for its checks.
 pub fn agent<'a>(
     place: &Place,
@@ -129,8 +145,12 @@ pub fn agent<'a>(
             .and_then(|()| fs::write(config.join("opencode.json"), text))
             .map_err(|e| format!("cannot set up the local model: {e}"))?;
     } else {
-        // Twice the time, because there may be a second turn.
-        login::lend(&program, &worker.model, &env, &ws.private, time_limit * 2)?;
+        let provider = worker.model.split('/').next().unwrap_or(&worker.model);
+        match own_key(place, provider)? {
+            Some(key) => login::lend_key(&program, provider, &key, &env, &ws.private)?,
+            // Twice the time, because there may be a second turn.
+            None => login::lend(&program, &worker.model, &env, &ws.private, time_limit * 2)?,
+        }
     }
     let search = place.home.join(".local/share/opencode/bin/rg");
     if search.exists() {
