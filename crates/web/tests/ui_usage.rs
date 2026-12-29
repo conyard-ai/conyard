@@ -140,7 +140,7 @@ fn usage_styles_use_only_theme_tokens() {
             "unknown token {token}"
         );
     }
-    // Numbers sit right in mono; the table scrolls sideways on narrow screens.
+    // Numbers sit right in mono, in columns that line up between the tables.
     let cells = styles
         .split('}')
         .find(|rule| rule.contains(".usage-table td"))
@@ -151,7 +151,7 @@ fn usage_styles_use_only_theme_tokens() {
         .split('}')
         .find(|rule| rule.contains(".usage-table"))
         .expect("no .usage-table rule");
-    assert!(table.contains("overflow-x: auto"), "{table}");
+    assert!(table.contains("table-layout: fixed"), "{table}");
     // A refused count reads in --bad, never a fixed colour.
     let refused = styles
         .split('}')

@@ -1,0 +1,19 @@
+{% extends "layout.html" %}
+{% block title %}Conyard — usage{% endblock %}
+{% block styles %}<meta http-equiv="refresh" content="60">
+  <link rel="stylesheet" href="/assets/usage.css">
+  <link rel="stylesheet" href="/assets/usage-page.css">{% endblock %}
+{% block scripts %}<script src="/assets/page.js" defer></script>{% endblock %}
+{% block skip %}#usage{% endblock %}
+{% block tag %}usage{% endblock %}
+{% block nav %}<a href="/">Board</a><a href="/usage" aria-current="page">Usage</a><a href="/archive">Archive</a>{% endblock %}
+{% block status %}{% endblock %}
+{% block content %}
+<div class="view-head">
+  <h1>Usage</h1>
+  <span class="hint">What each worker used, from its own records. New numbers come every minute. A day starts at midnight UTC.</span>
+</div>
+<section id="usage" class="usage-page" aria-label="Usage by worker" tabindex="0">
+  {% include "parts/usage.html" %}
+</section>
+{% endblock %}

@@ -1,6 +1,6 @@
 'use strict';
 
-// The archive is a plain page: only the theme and the wording of the days need JS.
+// For pages without live updates: the theme, and the days of the archive.
 const KEY = 'conyard-theme';
 
 function setTheme(dark) {

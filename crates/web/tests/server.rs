@@ -446,7 +446,14 @@ async fn logout_ends_only_that_session() {
 #[tokio::test]
 async fn without_a_session_pages_redirect_and_other_requests_are_unauthorized() {
     let h = Harness::new();
-    for path in ["/", "/board", "/tasks/1", "/archive", "/archive?q=x&page=2"] {
+    for path in [
+        "/",
+        "/board",
+        "/tasks/1",
+        "/archive",
+        "/archive?q=x&page=2",
+        "/usage",
+    ] {
         let resp = h.get(path, None).await;
         assert_eq!(resp.status(), StatusCode::SEE_OTHER, "{path}");
         assert_eq!(resp.headers().get(header::LOCATION).unwrap(), "/login");
@@ -592,7 +599,8 @@ async fn task_panel_escapes_task_text_and_serves_its_assets_and_stream() {
         ("/assets/panel.js", include_str!("../assets/panel.js")),
         ("/assets/board.css", include_str!("../assets/board.css")),
         ("/assets/board.js", include_str!("../assets/board.js")),
-        ("/assets/archive.js", include_str!("../assets/archive.js")),
+        ("/assets/page.js", include_str!("../assets/page.js")),
+        ("/assets/usage.css", include_str!("../assets/usage.css")),
         ("/assets/archive.css", include_str!("../assets/archive.css")),
         (
             "/assets/archive-page.css",
@@ -648,4 +656,31 @@ async fn the_archive_opens_from_the_menu_and_reads_its_search_from_the_address()
         assert_eq!(html.contains(&row), shown, "{path}: {html}");
         assert!(html.contains("aria-current=\"page\">Archive</a>"));
     }
+}
+
+#[tokio::test]
+async fn the_usage_page_reads_the_logs_at_most_once_a_minute() {
+    let home = tempfile::tempdir().unwrap();
+    let h = Harness::with_home(home.path().to_path_buf());
+    let cookie = h.signed_in().await;
+    let board = text(h.get("/", Some(&cookie)).await).await;
+    assert!(board.contains("<a href=\"/usage\">Usage</a>"), "{board}");
+
+    // Without a database nothing was used yet.
+    let first = h.get("/usage", Some(&cookie)).await;
+    assert_eq!(first.status(), StatusCode::OK);
+    assert_headers(&first);
+    let first = text(first).await;
+    assert!(first.contains("Nothing was used yet."), "{first}");
+    assert!(first.contains("aria-current=\"page\">Usage</a>"));
+
+    // A broken database would be noticed, but the kept page is still young.
+    fs::write(home.path().join("conyard.db"), "broken").unwrap();
+    h.advance(59);
+    let kept = h.get("/usage", Some(&cookie)).await;
+    assert_eq!(text(kept).await, first);
+    h.advance(1);
+    let new = h.get("/usage", Some(&cookie)).await;
+    assert_eq!(new.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_headers(&new);
 }
