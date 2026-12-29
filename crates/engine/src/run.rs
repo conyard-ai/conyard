@@ -7,7 +7,7 @@ use crate::{
     login,
     project::{Config, Project, TestFormat},
     queue::{Claim, State},
-    runner::{self, LocalProvider, OpenCode, Progress, Stop},
+    runner::{self, LocalProvider, OpenCode, Progress, Reply, Stop},
     settings::{self, Cli, Settings, Worker},
     verify::{Accepted, Verdict, Verifier},
     workspace::Workspace,
@@ -46,33 +46,45 @@ impl Place {
 
     /// The named worker, or the first one that can run tasks. Never swaps silently.
     pub fn worker(&self, name: Option<&str>) -> Result<&Worker, String> {
-        let able = |w: &Worker| w.cli == Cli::Opencode;
-        // A machine of the user costs nothing, but it may be off. Then the next one works.
-        let awake = |w: &Worker| !w.local || self.local_answers(w);
-        match name {
-            Some(name) => {
-                let worker = self.settings.approved(name)?;
-                if !able(worker) {
-                    return Err(format!("{} cannot run tasks yet", worker.name));
-                }
-                if !awake(worker) {
-                    return Err(format!("{} does not answer. Is it running?", worker.name));
-                }
-                Ok(worker)
-            }
-            None => self
-                .settings
-                .workers
-                .iter()
-                .find(|w| able(w) && awake(w))
-                .ok_or_else(|| {
-                    "no approved model can work now. Choose one with `conyard setup`".into()
-                }),
-        }
+        self.choose(name, |w| self.reply(w))
     }
 
-    fn local_answers(&self, worker: &Worker) -> bool {
-        LocalProvider::read(&self.home, &worker.model).is_ok_and(|p| p.answers(&self.home))
+    fn choose(
+        &self,
+        name: Option<&str>,
+        ask: impl Fn(&Worker) -> Reply,
+    ) -> Result<&Worker, String> {
+        let able = |w: &Worker| w.cli == Cli::Opencode;
+        let refused = |w: &Worker| format!("{} {}", w.name, runner::LOGIN_REFUSED);
+        if let Some(name) = name {
+            let worker = self.settings.approved(name)?;
+            if !able(worker) {
+                return Err(format!("{} cannot run tasks yet", worker.name));
+            }
+            return match ask(worker) {
+                Reply::Ready => Ok(worker),
+                Reply::Refused => Err(refused(worker)),
+                Reply::Silent => Err(format!("{} does not answer. Is it running?", worker.name)),
+            };
+        }
+        for worker in self.settings.workers.iter().filter(|w| able(w)) {
+            match ask(worker) {
+                Reply::Ready => return Ok(worker),
+                // A wrong key is a mistake to fix, not a reason to use a paid model instead.
+                Reply::Refused => return Err(refused(worker)),
+                // A machine of the user costs nothing, but it may be off. Then the next works.
+                Reply::Silent => {}
+            }
+        }
+        Err("no approved model can work now. Choose one with `conyard setup`".into())
+    }
+
+    /// Only a model on a machine of the user is asked. A hosted one counts as ready.
+    fn reply(&self, worker: &Worker) -> Reply {
+        if !worker.local {
+            return Reply::Ready;
+        }
+        LocalProvider::read(&self.home, &worker.model).map_or(Reply::Silent, |p| p.ask(&self.home))
     }
 
     pub fn run_dir(&self, task: i64, n: i64) -> PathBuf {
@@ -491,4 +503,33 @@ fn print_accepted(a: &Accepted, patch: &Path, id: i64) {
         println!("Look closer: {flag}.");
     }
     println!("To put it in your project: conyard apply {id}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refused_login_never_moves_a_task_to_another_worker() {
+        let settings = "[[workers]]\nname='mine'\ncli='opencode'\nmodel='a/b'\nlocal=true\n\
+                        [[workers]]\nname='hosted'\ncli='opencode'\nmodel='c/d'\n";
+        let place = Place {
+            home: "/".into(),
+            conyard_home: "/".into(),
+            settings: toml::from_str(settings).unwrap(),
+        };
+        let choose = |name, mine| {
+            let ask = |w: &Worker| if w.local { mine } else { Reply::Ready };
+            place.choose(name, ask).map(|w| w.name.clone())
+        };
+        assert_eq!(choose(None, Reply::Ready).unwrap(), "mine");
+        assert_eq!(choose(None, Reply::Silent).unwrap(), "hosted");
+        for name in [None, Some("mine")] {
+            let why = choose(name, Reply::Refused).unwrap_err();
+            assert!(why.contains("refused the login"), "{why}");
+        }
+        let why = choose(Some("mine"), Reply::Silent).unwrap_err();
+        assert!(why.contains("does not answer"), "{why}");
+        assert_eq!(choose(Some("hosted"), Reply::Refused).unwrap(), "hosted");
+    }
 }
