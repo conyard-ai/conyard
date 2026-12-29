@@ -919,7 +919,17 @@ pub fn show(id: i64) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether the whole patch is already in the project's files. Asks git to undo it
+/// with `--check` only, so no file is ever changed. True when every change of the
+/// patch is present; a patch that is missing, partial or shifted afterwards does
+/// not fit and gives false.
+fn already_applied(root: &Path, patch: &Path) -> bool {
+    let file = patch.display().to_string();
+    git(root, &["apply", "--reverse", "--check", "--binary", &file]).is_ok()
+}
+
 /// `conyard apply`: puts a proven patch into the project's files, without a commit.
+/// When the whole patch is already in the files, the task is closed as merged.
 pub fn apply(id: i64) -> Result<(), String> {
     let mut queue = open()?;
     let task: Task = queue.task(id)?;
@@ -928,15 +938,26 @@ pub fn apply(id: i64) -> Result<(), String> {
     }
     let patch = queue.patch(id)?.ok_or("the patch is gone")?;
     let root = Path::new(&task.project);
-    git(root, &["apply", "--binary", "--whitespace=nowarn", &patch]).map_err(|e| {
-        format!("the patch does not fit your files any more. Nothing was changed.\n{e}")
-    })?;
-    queue.decide(id, State::Merged, Some("applied by the user"))?;
-    println!(
-        "Applied to {}. Look at it with git diff, then commit it.",
-        task.project
-    );
-    Ok(())
+    let refused = match git(root, &["apply", "--binary", "--whitespace=nowarn", &patch]) {
+        Ok(_) => {
+            queue.decide(id, State::Merged, Some("applied by the user"))?;
+            println!(
+                "Applied to {}. Look at it with git diff, then commit it.",
+                task.project
+            );
+            return Ok(());
+        }
+        Err(why) => why,
+    };
+    // The patch may already be in the files; then there is nothing left to apply.
+    if already_applied(root, Path::new(&patch)) {
+        queue.decide(id, State::Merged, Some("was already applied"))?;
+        println!("Task {id} is merged: the patch was already applied.");
+        return Ok(());
+    }
+    Err(format!(
+        "the patch does not fit your files any more. Nothing was changed.\n{refused}"
+    ))
 }
 
 /// `conyard reject`, `retry` and `cancel`
@@ -1673,5 +1694,60 @@ mod tests {
         let sample = include_str!("../tests/fixtures/opencode-fix.jsonl");
         fs::write(f.place.run_dir(id, 2).join("events.jsonl"), sample).unwrap();
         assert_eq!(recent_steps(&f.place.conyard_home, id), step_lines(sample));
+    }
+
+    const BASE: &str = "alpha\nbeta\ngamma\ndelta\n";
+    /// A patch with two changes on separate lines: `alpha` becomes `ALPHA`,
+    /// `delta` becomes `DELTA`.
+    const FULL: &str = "--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n-alpha\n+ALPHA\n beta\n@@ -3,2 +3,2 @@\n gamma\n-delta\n+DELTA\n";
+    /// Only the first change of the patch.
+    const PART: &str = "--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n-alpha\n+ALPHA\n beta\n";
+
+    /// A small git repository with one file, for the patch decision tests.
+    fn repo() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        git(dir.path(), &["init", "--quiet"]).unwrap();
+        fs::write(dir.path().join("a.txt"), BASE).unwrap();
+        dir
+    }
+
+    fn apply_patch(root: &Path, patch: &Path) {
+        let file = patch.display().to_string();
+        git(root, &["apply", "--binary", &file]).unwrap();
+    }
+
+    #[test]
+    fn the_patch_decision_sees_not_applied_applied_partial_and_changed() {
+        let dir = repo();
+        let root = dir.path();
+        let patch = root.join("full.patch");
+        fs::write(&patch, FULL).unwrap();
+
+        // Not applied: none of the patch is in the files.
+        assert!(
+            !already_applied(root, &patch),
+            "an absent patch must not count"
+        );
+
+        // Applied: every change of the patch is present.
+        apply_patch(root, &patch);
+        assert!(already_applied(root, &patch), "an applied patch must count");
+
+        // Applied in part: only the first change is there, so the whole is not.
+        fs::write(root.join("a.txt"), BASE).unwrap();
+        let part = root.join("part.patch");
+        fs::write(&part, PART).unwrap();
+        apply_patch(root, &part);
+        assert!(
+            !already_applied(root, &patch),
+            "a partial patch must not count"
+        );
+
+        // Changed afterwards: applied, then a patched line was edited further.
+        fs::write(root.join("a.txt"), "ALPHA\nbeta\nGAMMA\nDELTA\n").unwrap();
+        assert!(
+            !already_applied(root, &patch),
+            "a changed patch must not count"
+        );
     }
 }
