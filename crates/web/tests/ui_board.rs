@@ -1,6 +1,6 @@
 //! Render tests for the live board page and its HTML (docs/UI.md).
 
-use conyard_engine::{overview, queue};
+use conyard_engine::{overview, queue, waits};
 use conyard_web::view::board;
 
 fn card(id: i64, state: queue::State) -> overview::Card {
@@ -31,6 +31,7 @@ fn card(id: i64, state: queue::State) -> overview::Card {
         review: None,
         reviewers: Vec::new(),
         labels: Vec::new(),
+        waits: None,
     }
 }
 
@@ -126,9 +127,9 @@ fn seven_columns_in_docs_order_with_counts_and_folded_done() {
         last = at;
     }
     assert!(html.contains("<span class=\"count\">2</span>"), "{html}");
-    assert!(html.contains("<span class=\"count\">20</span>"), "{html}");
+    assert!(html.contains("<span class=\"count\">25</span>"), "{html}");
     assert!(
-        html.contains("1 rejected · 1 cancelled folded away"),
+        html.contains("5 more in the archive · 1 rejected · 1 cancelled folded away"),
         "{html}"
     );
     assert!(!html.contains("data-state=\"rejected\""));
@@ -137,6 +138,90 @@ fn seven_columns_in_docs_order_with_counts_and_folded_done() {
     assert!(html.contains("Create a stub order or ignore unknown refunds?"));
     assert!(html.contains("data-worker=") && html.contains("working"));
     assert!(html.contains("worker-state--muted") && html.contains("idle"));
+}
+
+#[test]
+fn done_with_five_tasks_keeps_them_all_visible() {
+    let data = overview::Overview {
+        cards: (10..15).map(|id| card(id, queue::State::Merged)).collect(),
+        workers: Vec::new(),
+    };
+    let html = board::page(&data).unwrap();
+    let done = column_html(&html, "done");
+    assert!(done.contains("<span class=\"count\">5</span>"), "{done}");
+    assert!(!done.contains("<details"), "{done}");
+    for id in 10..15 {
+        assert!(done.contains(&format!("data-id=\"{id}\"")), "{done}");
+    }
+}
+
+#[test]
+fn done_counts_every_merged_task_and_notes_those_in_the_archive() {
+    let mut cards: Vec<_> = (1..=25).map(|id| card(id, queue::State::Merged)).collect();
+    cards.push(card(500, queue::State::Rejected));
+    cards.push(card(501, queue::State::Cancelled));
+    let html = board::page(&overview::Overview {
+        cards,
+        workers: Vec::new(),
+    })
+    .unwrap();
+    let done = column_html(&html, "done");
+    assert!(done.contains("<span class=\"count\">25</span>"), "{done}");
+    assert!(done.contains("<summary>15 older</summary>"), "{done}");
+    assert!(
+        done.contains("5 more in the archive · 1 rejected · 1 cancelled folded away"),
+        "{done}"
+    );
+    assert!(!done.contains("data-id=\"5\""), "{done}");
+
+    let few = overview::Overview {
+        cards: (10..13).map(|id| card(id, queue::State::Merged)).collect(),
+        workers: Vec::new(),
+    };
+    let html = board::page(&few).unwrap();
+    let done = column_html(&html, "done");
+    assert!(done.contains("<span class=\"count\">3</span>"), "{done}");
+    assert!(!done.contains("more in the archive"), "{done}");
+    assert!(!done.contains("class=\"folded\""), "{done}");
+    assert!(!done.contains("<details"), "{done}");
+}
+
+#[test]
+fn done_with_six_tasks_folds_the_oldest_away() {
+    let data = overview::Overview {
+        cards: (10..16).map(|id| card(id, queue::State::Merged)).collect(),
+        workers: Vec::new(),
+    };
+    let html = board::page(&data).unwrap();
+    let done = column_html(&html, "done");
+    assert!(done.contains("<span class=\"count\">6</span>"), "{done}");
+    let (open, folded) = done.split_once("<details").unwrap();
+    // The five newest stay visible, newest first.
+    for id in 11..16 {
+        assert!(open.contains(&format!("data-id=\"{id}\"")), "{open}");
+    }
+    assert!(!open.contains("data-id=\"10\""), "{open}");
+    // The sixth folds into a closed list whose summary counts it.
+    assert!(folded.contains("<summary>1 older</summary>"), "{folded}");
+    assert!(folded.contains("data-id=\"10\""), "{folded}");
+}
+
+#[test]
+fn other_columns_keep_every_card_and_no_fold() {
+    let data = overview::Overview {
+        cards: (20..26).map(|id| card(id, queue::State::Queued)).collect(),
+        workers: Vec::new(),
+    };
+    let html = board::page(&data).unwrap();
+    let queued = column_html(&html, "queued");
+    assert!(
+        queued.contains("<span class=\"count\">6</span>"),
+        "{queued}"
+    );
+    assert!(!queued.contains("<details"), "{queued}");
+    for id in 20..26 {
+        assert!(queued.contains(&format!("data-id=\"{id}\"")), "{queued}");
+    }
 }
 
 #[test]
@@ -412,7 +497,7 @@ fn a_card_shows_its_area_first_and_two_kinds_without_priorities() {
     set_labels(&mut data.cards[0], &["bug", "P0", "area: web", "ui"]);
     let html = board::page(&data).unwrap();
     let one = card_html(&html, 320);
-    let area = "<span class=\"tag area\">web</span>";
+    let area = "<a class=\"tag area\" href=\"/#area=web\">web</a>";
     let bug = "<span class=\"tag\">bug</span>";
     let ui = "<span class=\"tag\">ui</span>";
     assert!(
@@ -437,7 +522,7 @@ fn many_labels_fold_the_extra_kinds_into_a_count() {
     let html = board::page(&data).unwrap();
     let one = card_html(&html, 320);
     for tag in [
-        "<span class=\"tag area\">engine</span>",
+        "<a class=\"tag area\" href=\"/#area=engine\">engine</a>",
         "<span class=\"tag\">bug</span>",
         "<span class=\"tag\">tests</span>",
         "<span class=\"tag more\">+2</span>",
@@ -474,7 +559,11 @@ fn a_card_carries_the_labels_of_its_task() {
     assert_eq!(view.cards[0].labels, ["area: web", "bug", "P0"]);
     let html = board::page(&view).unwrap();
     let one = card_html(&html, id);
-    assert!(one.contains("<span class=\"tag area\">web</span>"), "{one}");
+    assert!(
+        one.contains("<a class=\"tag area\" href=\"/#area=web\">web</a>"),
+        "{one}"
+    );
+    assert!(one.contains("data-area=\"web\""), "{one}");
     assert!(one.contains("<span class=\"tag\">bug</span>"), "{one}");
     assert!(!one.contains("<span class=\"tag\">P0</span>"), "{one}");
 }
@@ -532,6 +621,49 @@ fn a_postponed_queued_card_shows_why_it_waits_and_when_it_goes_on() {
 }
 
 #[test]
+fn queued_cards_say_what_they_wait_for_and_escape_the_file_name() {
+    let mut held = card(71, queue::State::Queued);
+    held.waits = Some(waits::Reason::Held(
+        70,
+        "crates/web/assets/board.css".into(),
+    ));
+    let mut after = card(72, queue::State::Queued);
+    after.waits = Some(waits::Reason::After(166));
+    let mut free = card(73, queue::State::Queued);
+    free.waits = Some(waits::Reason::FreeWorker);
+    let mut running = card(74, queue::State::Running);
+    running.waits = Some(waits::Reason::FreeWorker);
+    let mut unsafe_card = card(75, queue::State::Queued);
+    unsafe_card.waits = Some(waits::Reason::Held(70, "assets/<b>board&.css".into()));
+    let mut postponed = card(76, queue::State::Queued);
+    postponed.not_before = Some(14 * 3600);
+    postponed.reason = Some("Connection lost".into());
+    postponed.waits = Some(waits::Reason::Until(14 * 3600));
+    let html = board::page(&overview::Overview {
+        cards: vec![held, after, free, running, unsafe_card, postponed],
+        workers: Vec::new(),
+    })
+    .unwrap();
+    assert!(card_html(&html, 71).contains("waits for #70 (board.css)"));
+    assert!(card_html(&html, 72).contains("waits for issue #166"));
+    assert!(card_html(&html, 73).contains("waits for a free worker"));
+    assert!(!card_html(&html, 74).contains("waits for"));
+    let escaped = card_html(&html, 75);
+    assert!(
+        escaped.contains("waits for #70 (&#60;b&#62;board&#38;.css)"),
+        "{escaped}"
+    );
+    assert!(!escaped.contains("<b>") && !escaped.contains("board&.css"));
+    let still = card_html(&html, 76);
+    assert!(
+        still
+            .contains("Connection lost, tries again at <time data-unix=\"50400\">14:00 UTC</time>"),
+        "{still}"
+    );
+    assert!(!still.contains("waits for"));
+}
+
+#[test]
 fn a_card_without_labels_shows_no_tags_and_no_gap() {
     let html = board::page(&fixture()).unwrap();
     assert!(!html.contains("class=\"labels\""), "{html}");
@@ -548,17 +680,21 @@ fn area_and_kind_labels_are_escaped_in_the_html() {
     set_labels(
         &mut data.cards[0],
         &[
-            "area: <b>web</b> & co",
+            "area: <b>web</b> & co + #1 %",
             "<script>alert(1)</script>",
             "a & b",
         ],
     );
     let html = board::page(&data).unwrap();
     let one = card_html(&html, 320);
+    let odd = "&#60;b&#62;web&#60;/b&#62; &#38; co + #1 %";
     assert!(
-        one.contains("<span class=\"tag area\">&#60;b&#62;web&#60;/b&#62; &#38; co</span>"),
+        one.contains(&format!(
+            "<a class=\"tag area\" href=\"/#area=%3Cb%3Eweb%3C%2Fb%3E%20%26%20co%20%2B%20%231%20%25\">{odd}</a>"
+        )),
         "{one}"
     );
+    assert!(one.contains(&format!("data-area=\"{odd}\"")), "{one}");
     assert!(
         one.contains("<span class=\"tag\">&#60;script&#62;alert(1)&#60;/script&#62;</span>"),
         "{one}"
@@ -569,6 +705,65 @@ fn area_and_kind_labels_are_escaped_in_the_html() {
     );
     assert!(!one.contains("<script>alert(1)</script>"), "{one}");
     assert!(!one.contains("<b>web</b>"), "{one}");
+}
+
+#[test]
+fn every_card_carries_data_area_even_without_one() {
+    let mut data = overview::Overview {
+        cards: vec![card(1, queue::State::Queued), card(2, queue::State::Queued)],
+        workers: Vec::new(),
+    };
+    set_labels(&mut data.cards[0], &["area: web", "P1"]);
+    let html = board::page(&data).unwrap();
+    let one = card_html(&html, 1);
+    let two = card_html(&html, 2);
+    assert!(
+        one.contains("data-state=\"queued\" data-area=\"web\""),
+        "{one}"
+    );
+    assert!(
+        two.contains("data-state=\"queued\" data-area=\"\""),
+        "{two}"
+    );
+    assert!(!two.contains("class=\"tag area\""), "{two}");
+    let filter_line = html.split_once("<div id=\"live\">").unwrap().0;
+    assert!(filter_line.contains("id=\"area-filter\""), "{filter_line}");
+    assert!(filter_line.contains(">Show all</a>"), "{filter_line}");
+}
+
+#[test]
+fn the_board_script_filters_by_the_fragment_without_innerhtml_for_areas() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let js = std::fs::read_to_string(dir.join("assets/board.js")).unwrap();
+    let css = std::fs::read_to_string(dir.join("assets/board.css")).unwrap();
+    let tokens = std::fs::read_to_string(dir.join("assets/tokens.css")).unwrap();
+    assert!(
+        js.contains("location.hash") && js.contains("URLSearchParams"),
+        "{js}"
+    );
+    assert!(js.contains("hashchange") && js.contains("popstate"), "{js}");
+    assert!(js.contains("applyArea();"), "{js}");
+    assert!(
+        js.contains("c.dataset.area !== area") && js.contains("c.hidden = hide"),
+        "{js}"
+    );
+    assert!(
+        js.contains("text.textContent = `Only ${area}, ${hidden} hidden`"),
+        "{js}"
+    );
+    assert!(js.contains("history.pushState"), "{js}");
+    assert!(
+        !js.contains("innerHTML") || js.matches("innerHTML").count() == 1,
+        "{js}"
+    );
+    assert!(css.contains(".area-filter"), "{css}");
+    for name in css.split("var(--").skip(1) {
+        let token = name.split(')').next().unwrap();
+        assert!(
+            tokens.contains(&format!("--{token}:")),
+            "unknown token {token}"
+        );
+    }
 }
 
 #[test]

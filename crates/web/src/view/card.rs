@@ -1,7 +1,7 @@
 //! Pure view model for one task card (docs/UI.md).
 
 use crate::view::parts;
-use conyard_engine::{overview, queue};
+use conyard_engine::{overview, queue, waits};
 
 /// Why a queued task waits and when it goes on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +33,8 @@ pub struct CardView {
     pub attempt: Option<i64>,
     pub reason: Option<String>,
     pub retry: Option<Retry>,
+    /// One quiet line for a queued card's wait, from `waits::words`.
+    pub waits: Option<String>,
     pub show_progress: bool,
     pub show_question: bool,
     pub show_review: bool,
@@ -54,6 +56,8 @@ pub struct CardView {
     pub pull_request_url: Option<String>,
     /// Text after `area:` of the first area label, if any.
     pub area: Option<String>,
+    /// Encoded `/#area=NAME` address for the area tag, if any.
+    pub area_href: Option<String>,
     /// At most two kinds to show after the area.
     pub kinds: Vec<String>,
     /// Kinds left out after the first two.
@@ -79,6 +83,24 @@ pub fn sort_labels(labels: &[String]) -> (Option<String>, Vec<String>) {
         kinds.push(label.clone());
     }
     (area, kinds)
+}
+
+/// Percent-encodes an area name for a `/#area=NAME` link. Every byte outside
+/// the unreserved set is encoded, so spaces, quotes, HTML and address syntax
+/// survive the trip through the fragment and back through the browser.
+fn area_href(area: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::from("/#area=");
+    for b in area.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0xF) as usize] as char);
+        }
+    }
+    out
 }
 
 /// One sentence for the card. The rest, often a long log, is on the task's page.
@@ -158,8 +180,14 @@ pub fn from_card(card: &overview::Card) -> CardView {
         )
     };
     let (area, all_kinds) = sort_labels(&card.labels);
+    let area_href = area.as_deref().map(area_href);
     let kinds = all_kinds.iter().take(2).cloned().collect();
     let more_kinds = all_kinds.len().saturating_sub(2);
+    let retry = retry(card);
+    // A postponed card keeps its own line with the reason and time.
+    let waits = (card.state == queue::State::Queued && retry.is_none())
+        .then(|| card.waits.as_ref().and_then(waits::words))
+        .flatten();
     CardView {
         id: card.id,
         priority: card.priority,
@@ -178,7 +206,8 @@ pub fn from_card(card: &overview::Card) -> CardView {
         elapsed: card.seconds.map(format_time),
         attempt: card.attempt,
         reason: card.reason.as_deref().map(short),
-        retry: retry(card),
+        retry,
+        waits,
         show_progress: working,
         show_question: card.state == NeedsYou,
         show_review: card.state == Review,
@@ -197,6 +226,7 @@ pub fn from_card(card: &overview::Card) -> CardView {
         changed_at: card.changed_at,
         pull_request_url: github(&card.pull_request),
         area,
+        area_href,
         kinds,
         more_kinds,
     }
@@ -270,6 +300,7 @@ mod tests {
             review: None,
             reviewers: Vec::new(),
             labels: Vec::new(),
+            waits: None,
         }
     }
 
@@ -309,6 +340,22 @@ mod tests {
         assert_eq!(format_time(0), "0m 00s");
         assert_eq!(format_time(134), "2m 14s");
         assert_eq!(format_time(3605), "60m 05s");
+    }
+
+    #[test]
+    fn a_queued_card_shares_the_wait_line_and_a_running_one_has_none() {
+        let mut c = card(queue::State::Queued);
+        c.waits = Some(waits::Reason::Held(70, "assets/board.css".into()));
+        assert_eq!(
+            from_card(&c).waits.as_deref(),
+            Some("waits for #70 (board.css)")
+        );
+        c.not_before = Some(14 * 3600);
+        assert_eq!(from_card(&c).waits, None);
+        assert!(from_card(&c).retry.is_some());
+        let mut running = card(queue::State::Running);
+        running.waits = c.waits.clone();
+        assert_eq!(from_card(&running).waits, None);
     }
 
     #[test]

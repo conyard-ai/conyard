@@ -5,10 +5,11 @@ use crate::{
     check,
     queue::{self, Queue},
     settings::Settings,
-    work,
+    waits, work,
 };
 use serde_json::Value;
 use std::{
+    collections::HashMap,
     fs,
     path::Path,
     time::{SystemTime, UNIX_EPOCH},
@@ -52,6 +53,8 @@ pub struct Card {
     pub reviewers: Vec<queue::Reviewer>,
     /// Labels of the issue this task came from, in the order GitHub gave them.
     pub labels: Vec<String>,
+    /// What a queued task waits for, from `waits::reasons`.
+    pub waits: Option<waits::Reason>,
 }
 
 #[derive(Debug, Clone)]
@@ -79,12 +82,63 @@ pub fn read(conyard_home: &Path) -> Result<Overview, String> {
         .and_then(|q| q.summaries().ok())
         .unwrap_or_default();
     let now = now();
+    let tasks = queue
+        .as_ref()
+        .and_then(|q| q.tasks().ok())
+        .unwrap_or_default();
+    let merged = merged_issues(queue.as_ref(), &summaries);
+    let waits = wait_reasons(&tasks, &merged, now);
     let cards: Vec<Card> = summaries
         .into_iter()
-        .map(|s| card(conyard_home, queue.as_ref(), &settings, s, now))
+        .map(|s| {
+            let wait = waits.get(&s.id).cloned();
+            card(conyard_home, queue.as_ref(), &settings, s, now, wait)
+        })
         .collect();
     let workers = workers(&settings, &cards);
     Ok(Overview { cards, workers })
+}
+
+/// Source keys of merged github issues, grouped by their project path.
+fn merged_issues(
+    queue: Option<&Queue>,
+    summaries: &[queue::Summary],
+) -> HashMap<String, Vec<String>> {
+    let mut merged: HashMap<String, Vec<String>> = HashMap::new();
+    if let Some(q) = queue {
+        for s in summaries.iter().filter(|s| s.state == queue::State::Merged) {
+            if let Ok((source, key)) = q.source(s.id)
+                && source == "github"
+            {
+                merged.entry(s.project.clone()).or_default().push(key);
+            }
+        }
+    }
+    merged
+}
+
+/// Asks `waits::reasons` for each project's queued tasks with the merged github
+/// issues of that project, and indexes the reasons by task id.
+fn wait_reasons(
+    tasks: &[queue::Task],
+    merged: &HashMap<String, Vec<String>>,
+    at: i64,
+) -> HashMap<i64, waits::Reason> {
+    let mut projects: Vec<&str> = tasks.iter().map(|t| t.project.as_str()).collect();
+    projects.sort_unstable();
+    projects.dedup();
+    projects
+        .iter()
+        .flat_map(|project| {
+            let list: Vec<_> = tasks
+                .iter()
+                .filter(|t| t.project == *project)
+                .cloned()
+                .collect();
+            let keys = merged.get(*project).map(Vec::as_slice).unwrap_or(&[]);
+            waits::reasons(&list, keys, at)
+        })
+        .collect()
 }
 
 /// Settings are read directly so that a missing file is never created here.
@@ -101,6 +155,7 @@ fn card(
     settings: &Settings,
     s: queue::Summary,
     now: i64,
+    wait: Option<waits::Reason>,
 ) -> Card {
     let active = queue
         .and_then(|q| q.active(s.id).ok().flatten())
@@ -183,6 +238,7 @@ fn card(
         review: s.review,
         reviewers: s.reviewers,
         labels: s.labels,
+        waits: wait,
     }
 }
 
@@ -479,6 +535,7 @@ mod tests {
             review: None,
             reviewers: Vec::new(),
             labels: Vec::new(),
+            waits: None,
         };
         let cards = vec![
             card(10, queue::State::Running, Some("w")),
@@ -559,6 +616,115 @@ mod tests {
         let card = view.cards.iter().find(|c| c.id == id).unwrap();
         assert_eq!(card.labels, ["area: web", "bug", "P0"]);
         assert!(card.flags.is_empty());
+    }
+
+    #[test]
+    fn queued_cards_carry_what_they_wait_for_per_project() {
+        let home = tempfile::tempdir().unwrap();
+        let mut q = Queue::open(home.path()).unwrap();
+        let demo = Path::new("/projects/demo-shop");
+        let other = Path::new("/projects/other");
+        let add = |q: &mut Queue, project: &Path, source: &str, key: &str, contract: &str| {
+            q.add(&New {
+                project,
+                source,
+                source_key: key,
+                contract: &Contract::parse(contract).unwrap(),
+                worker: None,
+                priority: 0,
+            })
+            .unwrap()
+            .0
+        };
+        let base = "goal='g'\ndone_when='d'\nkind='code'\n";
+        let merged = add(
+            &mut q,
+            demo,
+            "github",
+            "166",
+            &format!("{base}paths=['done.rs']"),
+        );
+        let owner = queue::Owner {
+            pid: 1,
+            started: "x".into(),
+        };
+        let claim = q
+            .claim(Some(merged), &owner, |_| Ok(("w".into(), "sha".into())))
+            .unwrap()
+            .unwrap();
+        q.step(&claim, queue::State::Checking).unwrap();
+        q.finish(
+            &claim,
+            &queue::Ending {
+                state: queue::State::Review,
+                reason: None,
+                session: None,
+                patch: None,
+                tokens_in: 0,
+                tokens_out: 0,
+            },
+        )
+        .unwrap();
+        q.decide(merged, queue::State::Merged, None).unwrap();
+        let running = add(
+            &mut q,
+            demo,
+            "file",
+            "run",
+            &format!("{base}paths=['crates/web/assets/board.css']"),
+        );
+        q.claim(Some(running), &owner, |_| Ok(("w".into(), "sha".into())))
+            .unwrap();
+        let held = add(
+            &mut q,
+            demo,
+            "file",
+            "held",
+            &format!("{base}paths=['crates/web/assets/board.css']"),
+        );
+        let after = add(
+            &mut q,
+            demo,
+            "file",
+            "after",
+            &format!("{base}paths=['a.rs']\nafter=[166, 200]"),
+        );
+        let free = add(
+            &mut q,
+            demo,
+            "file",
+            "free",
+            &format!("{base}paths=['b.rs']\nafter=[166]"),
+        );
+        let across = add(
+            &mut q,
+            other,
+            "file",
+            "across",
+            &format!("{base}paths=['c.rs']\nafter=[166]"),
+        );
+        drop(q);
+
+        let view = read(home.path()).unwrap();
+        let got = |id| {
+            view.cards
+                .iter()
+                .find(|c| c.id == id)
+                .unwrap()
+                .waits
+                .clone()
+        };
+        assert_eq!(
+            got(held),
+            Some(waits::Reason::Held(
+                running,
+                "crates/web/assets/board.css".into()
+            ))
+        );
+        assert_eq!(got(after), Some(waits::Reason::After(200)));
+        assert_eq!(got(free), Some(waits::Reason::FreeWorker));
+        assert_eq!(got(across), Some(waits::Reason::After(166)));
+        assert_eq!(got(running), None);
     }
 
     #[test]

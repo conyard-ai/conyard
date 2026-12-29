@@ -16,11 +16,14 @@ pub struct Used {
     /// Sum of `part.cost` of the counted `step_finish` lines. `None` when no
     /// counted line reported a cost, so unknown never looks like zero.
     pub cost: Option<f64>,
+    /// Attempts with no `events.jsonl` file. They add no tokens to the sums,
+    /// so those token sums are lower bounds when this is not zero.
+    pub unknown_runs: usize,
 }
 
 /// Aggregates the recorded usage of every worker inside `from <= time < to`,
-/// sorted by worker name. An attempt whose event file is gone counts with
-/// unknown tokens and unknown cost, never zero.
+/// sorted by worker name. An attempt whose event file is gone counts as an
+/// unknown run; the sums stay the sum of what is known.
 pub fn by_worker(conyard_home: &Path, from: i64, to: i64) -> Result<Vec<Used>, String> {
     let queue = Queue::open_read_only(conyard_home)?;
     let touched = queue.attempts_touching(from, to)?;
@@ -30,25 +33,26 @@ pub fn by_worker(conyard_home: &Path, from: i64, to: i64) -> Result<Vec<Used>, S
             .join("runs")
             .join(attempt.task.to_string())
             .join(attempt.n.to_string());
-        let (total, cost) = read(&dir, from, to);
-        merge(&mut used, &attempt.worker, total, cost);
+        let (total, cost, unknown_runs) = read(&dir, from, to);
+        merge(&mut used, &attempt.worker, total, cost, unknown_runs);
     }
     used.sort_by(|a, b| a.worker.cmp(&b.worker));
     Ok(used)
 }
 
-/// Reads one attempt's `events.jsonl`. A missing file yields unknown tokens
-/// and unknown cost, never zero. Broken lines are skipped.
-fn read(dir: &Path, from: i64, to: i64) -> (usage::Total, Option<f64>) {
+/// Reads one attempt's `events.jsonl`. A missing file counts as one unknown
+/// run and adds nothing to the known sums. Broken lines are skipped.
+fn read(dir: &Path, from: i64, to: i64) -> (usage::Total, Option<f64>, usize) {
     let Ok(text) = fs::read_to_string(dir.join("events.jsonl")) else {
         return (
             usage::Total {
                 requests: 0,
                 refused: 0,
-                tokens_in: None,
-                tokens_out: None,
+                tokens_in: Some(0),
+                tokens_out: Some(0),
             },
             None,
+            1,
         );
     };
     let mut requests: Vec<usage::Request> = Vec::new();
@@ -72,15 +76,22 @@ fn read(dir: &Path, from: i64, to: i64) -> (usage::Total, Option<f64>) {
             requests.push(request);
         }
     }
-    (usage::total(&requests, from, to), cost)
+    (usage::total(&requests, from, to), cost, 0)
 }
 
 /// Adds one attempt's spending to the list of workers. A worker that is not
 /// there yet is pushed; the list is sorted by name afterwards.
-fn merge(used: &mut Vec<Used>, worker: &str, total: usage::Total, cost: Option<f64>) {
+fn merge(
+    used: &mut Vec<Used>,
+    worker: &str,
+    total: usage::Total,
+    cost: Option<f64>,
+    unknown_runs: usize,
+) {
     match used.iter_mut().find(|entry| entry.worker == worker) {
         Some(entry) => {
             entry.attempts += 1;
+            entry.unknown_runs += unknown_runs;
             entry.usage.requests += total.requests;
             entry.usage.refused += total.refused;
             entry.usage.tokens_in = add_token(entry.usage.tokens_in, total.tokens_in);
@@ -92,6 +103,7 @@ fn merge(used: &mut Vec<Used>, worker: &str, total: usage::Total, cost: Option<f
             attempts: 1,
             usage: total,
             cost,
+            unknown_runs,
         }),
     }
 }
@@ -182,6 +194,13 @@ mod tests {
         )
     }
 
+    fn step_without_tokens(at: i64) -> String {
+        format!(
+            r#"{{"type":"step_finish","timestamp":{},"part":{{"cost":1.0}}}}"#,
+            at * 1_000
+        )
+    }
+
     fn retry(at: i64) -> String {
         format!(r#"{{"type":"retry","timestamp":{}}}"#, at * 1_000)
     }
@@ -265,10 +284,86 @@ mod tests {
         let used = by_worker(home.path(), now - 60, now + 60).unwrap();
         assert_eq!(used.len(), 1);
         assert_eq!(used[0].attempts, 1);
+        assert_eq!(used[0].unknown_runs, 1);
         assert_eq!(used[0].usage.requests, 0);
+        assert_eq!(used[0].usage.tokens_in, Some(0));
+        assert_eq!(used[0].usage.tokens_out, Some(0));
+        assert_eq!(used[0].cost, None);
+    }
+
+    #[test]
+    fn one_unknown_run_keeps_the_sum_of_what_is_known() {
+        let home = tempfile::tempdir().unwrap();
+        let mut q = Queue::open(home.path()).unwrap();
+        let known = add(&mut q, "a", "'a.rs'");
+        let missing = add(&mut q, "b", "'b.rs'");
+        let now = now();
+        claim_task(&mut q, known, "fix");
+        claim_task(&mut q, missing, "fix");
+        write(home.path(), known, 1, &[step_finish(now - 10, Some(1.5))]);
+        // The other attempt has no events.jsonl.
+
+        let used = by_worker(home.path(), now - 60, now + 60).unwrap();
+        assert_eq!(used.len(), 1);
+        assert_eq!(used[0].attempts, 2);
+        assert_eq!(used[0].unknown_runs, 1);
+        assert_eq!(used[0].usage.requests, 1);
+        assert_eq!(used[0].usage.tokens_in, Some(10));
+        assert_eq!(used[0].usage.tokens_out, Some(5));
+        assert_eq!(used[0].cost, Some(1.5));
+    }
+
+    #[test]
+    fn two_unknown_runs_keep_the_sum_of_what_is_known() {
+        let home = tempfile::tempdir().unwrap();
+        let mut q = Queue::open(home.path()).unwrap();
+        let first = add(&mut q, "a", "'a.rs'");
+        let second = add(&mut q, "b", "'b.rs'");
+        let m1 = add(&mut q, "c", "'c.rs'");
+        let m2 = add(&mut q, "d", "'d.rs'");
+        let now = now();
+        for task in [first, second, m1, m2] {
+            claim_task(&mut q, task, "fix");
+        }
+        write(home.path(), first, 1, &[step_finish(now - 10, Some(1.0))]);
+        write(home.path(), second, 1, &[step_finish(now - 5, Some(2.0))]);
+        // Two attempts have no events.jsonl.
+
+        let used = by_worker(home.path(), now - 60, now + 60).unwrap();
+        assert_eq!(used.len(), 1);
+        assert_eq!(used[0].attempts, 4);
+        assert_eq!(used[0].unknown_runs, 2);
+        assert_eq!(used[0].usage.requests, 2);
+        assert_eq!(used[0].usage.tokens_in, Some(20));
+        assert_eq!(used[0].usage.tokens_out, Some(10));
+        assert_eq!(used[0].cost, Some(3.0));
+    }
+
+    #[test]
+    fn no_unknown_runs_and_a_step_without_tokens_still_reads_unknown() {
+        let home = tempfile::tempdir().unwrap();
+        let mut q = Queue::open(home.path()).unwrap();
+        let task = add(&mut q, "a", "'a.rs'");
+        let now = now();
+        claim_task(&mut q, task, "fix");
+        write(
+            home.path(),
+            task,
+            1,
+            &[
+                step_finish(now - 10, Some(1.0)),
+                step_without_tokens(now - 5),
+            ],
+        );
+
+        let used = by_worker(home.path(), now - 60, now + 60).unwrap();
+        assert_eq!(used.len(), 1);
+        assert_eq!(used[0].attempts, 1);
+        assert_eq!(used[0].unknown_runs, 0);
+        assert_eq!(used[0].usage.requests, 2);
         assert_eq!(used[0].usage.tokens_in, None);
         assert_eq!(used[0].usage.tokens_out, None);
-        assert_eq!(used[0].cost, None);
+        assert_eq!(used[0].cost, Some(2.0));
     }
 
     #[test]

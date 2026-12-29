@@ -74,28 +74,40 @@ pub fn lines(spans: &[(&str, &[meter::Used])]) -> Vec<String> {
         out.push((*name).to_string());
         for (label, used) in spans {
             let entry = used.iter().find(|u| u.worker == *name);
-            let (requests, refused, tokens_in, tokens_out, reported) = match entry {
+            let (requests, refused, tokens_in, tokens_out, reported, unknown) = match entry {
                 Some(u) => (
                     u.usage.requests,
                     u.usage.refused,
                     u.usage.tokens_in,
                     u.usage.tokens_out,
                     u.cost,
+                    u.unknown_runs,
                 ),
-                None => (0, 0, Some(0), Some(0), None),
+                None => (0, 0, Some(0), Some(0), None, 0),
             };
             let line = format!(
-                "{} requests, {} refused, {} in, {} out, {}",
+                "{} requests, {} refused, {}{} in, {} out, {}{}",
                 requests,
                 refused,
+                if unknown > 0 { "at least " } else { "" },
                 tokens(tokens_in),
                 tokens(tokens_out),
-                cost(reported)
+                cost(reported),
+                unknown_note(unknown)
             );
             out.push(format!("  {:<14}{}", format!("{label}:"), line));
         }
     }
     out
+}
+
+/// Runs without a log make the token sums lower bounds and get named at the end.
+fn unknown_note(runs: usize) -> String {
+    if runs == 0 {
+        return String::new();
+    }
+    let word = if runs == 1 { "run" } else { "runs" };
+    format!(", {runs} {word} unknown")
 }
 
 fn tokens(value: Option<u64>) -> String {
@@ -154,6 +166,7 @@ mod tests {
                 tokens_out,
             },
             cost,
+            unknown_runs: 0,
         }
     }
 
@@ -208,6 +221,48 @@ mod tests {
                 "fix",
                 "  last hour:    1 requests, 0 refused, 10 in, 5 out, none reported",
                 "  today:        2 requests, 0 refused, 20 in, 10 out, none reported",
+            ]
+        );
+    }
+
+    #[test]
+    fn one_unknown_run_marks_the_tokens_as_a_lower_bound() {
+        let hour = [meter::Used {
+            unknown_runs: 1,
+            ..used("fix", 2, 0, Some(1_200), Some(300), Some(0.4))
+        }];
+        assert_eq!(
+            lines(&[("last hour", &hour)]),
+            [
+                "fix",
+                "  last hour:    2 requests, 0 refused, at least 1.2K in, 300 out, $0.40, 1 run unknown",
+            ]
+        );
+    }
+
+    #[test]
+    fn two_unknown_runs_read_runs_in_plural() {
+        let hour = [meter::Used {
+            unknown_runs: 2,
+            ..used("fix", 3, 1, Some(10), Some(5), None)
+        }];
+        assert_eq!(
+            lines(&[("last hour", &hour)]),
+            [
+                "fix",
+                "  last hour:    3 requests, 1 refused, at least 10 in, 5 out, none reported, 2 runs unknown",
+            ]
+        );
+    }
+
+    #[test]
+    fn no_unknown_runs_reads_exact_numbers() {
+        let hour = [used("fix", 2, 0, Some(10), Some(5), Some(0.2))];
+        assert_eq!(
+            lines(&[("last hour", &hour)]),
+            [
+                "fix",
+                "  last hour:    2 requests, 0 refused, 10 in, 5 out, $0.20",
             ]
         );
     }

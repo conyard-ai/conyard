@@ -39,6 +39,9 @@ pub fn stopping() -> bool {
 const FIRST_WAIT: Duration = Duration::from_secs(2);
 const MAX_WAIT: Duration = Duration::from_secs(60);
 
+/// What an old worker says when the database was made by a newer Conyard.
+const UPDATED: &str = "Conyard was updated. This worker ends, start it again.";
+
 /// Waits longer after each error in a row and says each message only once.
 /// Pure: no files, no state.
 struct Backoff {
@@ -229,14 +232,45 @@ pub fn work(watch: bool, publish: bool, only: Option<&str>) -> Result<bool, Stri
     }
     let mut queue = ready(&place)?;
     let owner = owner().map_err(blocked_why)?;
+    if work_loop(&place, &mut queue, &owner, watch, publish, only)? {
+        return Ok(true);
+    }
+    list_from(&queue, false)?;
+    if queue.tasks()?.iter().any(|t| t.state == State::Queued) && !stopping() {
+        println!(
+            "\nThe queued tasks wait, because a result in review changes the same files or a worker did not answer."
+        );
+    }
+    Ok(true)
+}
+
+/// Runs rounds of work on a prepared queue. True when this worker ended because a
+/// newer Conyard made the database, after printing the one line about it.
+fn work_loop(
+    place: &Place,
+    queue: &mut Queue,
+    owner: &Owner,
+    watch: bool,
+    publish: bool,
+    only: Option<&str>,
+) -> Result<bool, String> {
     let mut asked = Instant::now();
     let mut errors = Backoff::new();
     if publish {
-        publish_proven(&place, &mut queue)?;
-        sync_or_say(&mut queue);
+        publish_proven(place, queue)?;
+        sync_or_say(queue);
     }
     while !stopping() {
-        match next(&place, &mut queue, &owner, None, only) {
+        // An old worker must not take a task from a database made by a newer one.
+        if queue.from_newer()? {
+            println!("{UPDATED}");
+            return Ok(true);
+        }
+        match next(place, queue, owner, None, only) {
+            Err(Blocked::Ask(why)) if why == UPDATED => {
+                println!("{why}");
+                return Ok(true);
+            }
             Ok(true) => {
                 println!();
                 errors.success();
@@ -248,7 +282,7 @@ pub fn work(watch: bool, publish: bool, only: Option<&str>) -> Result<bool, Stri
                 thread::sleep(Duration::from_secs(2));
                 // A merged pull request frees its files for the next task.
                 if publish && asked.elapsed() > Duration::from_secs(60) {
-                    sync_or_say(&mut queue);
+                    sync_or_say(queue);
                     asked = Instant::now();
                 }
             }
@@ -260,18 +294,12 @@ pub fn work(watch: bool, publish: bool, only: Option<&str>) -> Result<bool, Stri
                 pause(wait);
             }
         }
-        recover(&place, &mut queue)?;
+        recover(place, queue)?;
         if publish {
-            publish_proven(&place, &mut queue)?;
+            publish_proven(place, queue)?;
         }
     }
-    list_from(&queue, false)?;
-    if queue.tasks()?.iter().any(|t| t.state == State::Queued) && !stopping() {
-        println!(
-            "\nThe queued tasks wait, because a result in review changes the same files or a worker did not answer."
-        );
-    }
-    Ok(true)
+    Ok(false)
 }
 
 /// Without a connection the work goes on, and the next try learns the same.
@@ -519,6 +547,22 @@ fn next(
     let patch = fs::metadata(&patch)
         .is_ok_and(|m| m.len() > 0)
         .then(|| patch.display().to_string());
+    if end_attempt(queue, &claim, result, patch.as_deref())? {
+        return Err(Blocked::Ask(UPDATED.into()));
+    }
+    Ok(true)
+}
+
+/// Ends a claimed task after an attempt. True when an error came from a database
+/// made by a newer Conyard: the task goes back with postpone and the time now,
+/// never to needs_you, so the new worker can take it at once.
+fn end_attempt(
+    queue: &mut Queue,
+    claim: &Claim,
+    result: Result<run::Done, String>,
+    patch: Option<&str>,
+) -> Result<bool, Blocked> {
+    let updated = result.is_err() && queue.from_newer().map_err(Blocked::Ask)?;
     // A task that stopped only because of the connection keeps its worker and gets another try.
     let later = match &result {
         Ok(done) => match &done.outcome {
@@ -547,21 +591,24 @@ fn next(
         },
         Err(why) => (State::NeedsYou, Some(why.as_str()), None),
     };
-    let ended = queue.renew(&claim).and_then(|()| {
+    let ended = queue.renew(claim).and_then(|()| {
+        if updated {
+            return queue.postpone(claim, UPDATED, unix_now());
+        }
         if let (Some((why, _)), Some(pause)) = (later, pause) {
             return queue.postpone(
-                &claim,
+                claim,
                 why,
                 unix_now().saturating_add(pause.as_secs() as i64),
             );
         }
         queue.finish(
-            &claim,
+            claim,
             &Ending {
                 state,
                 reason,
                 session: progress.and_then(|p| p.session.as_deref()),
-                patch: patch.as_deref(),
+                patch,
                 tokens_in: progress.map_or(0, |p| p.tokens_in),
                 tokens_out: progress.map_or(0, |p| p.tokens_out),
             },
@@ -570,6 +617,9 @@ fn next(
     if let Err(why) = ended {
         // Cancelled, or taken over after a long sleep. The database already knows better.
         println!("The result is dropped: {why}.");
+        return Ok(false);
+    }
+    if updated {
         return Ok(true);
     }
     if let (Some((why, _)), Some(pause)) = (later, pause) {
@@ -578,7 +628,7 @@ fn next(
         println!("\nNEEDS YOU: {ask}");
     }
     result
-        .map(|_| true)
+        .map(|_| false)
         .map_err(|why| Blocked::Ask(format!("NEEDS YOU: {why}")))
 }
 
@@ -869,7 +919,17 @@ pub fn show(id: i64) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether the whole patch is already in the project's files. Asks git to undo it
+/// with `--check` only, so no file is ever changed. True when every change of the
+/// patch is present; a patch that is missing, partial or shifted afterwards does
+/// not fit and gives false.
+fn already_applied(root: &Path, patch: &Path) -> bool {
+    let file = patch.display().to_string();
+    git(root, &["apply", "--reverse", "--check", "--binary", &file]).is_ok()
+}
+
 /// `conyard apply`: puts a proven patch into the project's files, without a commit.
+/// When the whole patch is already in the files, the task is closed as merged.
 pub fn apply(id: i64) -> Result<(), String> {
     let mut queue = open()?;
     let task: Task = queue.task(id)?;
@@ -878,15 +938,26 @@ pub fn apply(id: i64) -> Result<(), String> {
     }
     let patch = queue.patch(id)?.ok_or("the patch is gone")?;
     let root = Path::new(&task.project);
-    git(root, &["apply", "--binary", "--whitespace=nowarn", &patch]).map_err(|e| {
-        format!("the patch does not fit your files any more. Nothing was changed.\n{e}")
-    })?;
-    queue.decide(id, State::Merged, Some("applied by the user"))?;
-    println!(
-        "Applied to {}. Look at it with git diff, then commit it.",
-        task.project
-    );
-    Ok(())
+    let refused = match git(root, &["apply", "--binary", "--whitespace=nowarn", &patch]) {
+        Ok(_) => {
+            queue.decide(id, State::Merged, Some("applied by the user"))?;
+            println!(
+                "Applied to {}. Look at it with git diff, then commit it.",
+                task.project
+            );
+            return Ok(());
+        }
+        Err(why) => why,
+    };
+    // The patch may already be in the files; then there is nothing left to apply.
+    if already_applied(root, Path::new(&patch)) {
+        queue.decide(id, State::Merged, Some("was already applied"))?;
+        println!("Task {id} is merged: the patch was already applied.");
+        return Ok(());
+    }
+    Err(format!(
+        "the patch does not fit your files any more. Nothing was changed.\n{refused}"
+    ))
 }
 
 /// `conyard reject`, `retry` and `cancel`
@@ -1150,6 +1221,100 @@ mod tests {
         assert!(why.contains("not an approved worker"), "{why}");
         assert_eq!(f.queue.task(unknown).unwrap().state, State::NeedsYou);
         assert_eq!(f.queue.postponements(unknown).unwrap(), 0);
+    }
+
+    fn db(f: &Fixture) -> rusqlite::Connection {
+        rusqlite::Connection::open(f.place.conyard_home.join("conyard.db")).unwrap()
+    }
+
+    fn version(f: &Fixture) -> i64 {
+        db(f)
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap()
+    }
+
+    fn raise_version(f: &Fixture, to: i64) {
+        db(f).pragma_update(None, "user_version", to).unwrap();
+    }
+
+    #[test]
+    fn an_old_worker_takes_nothing_when_the_database_is_newer() {
+        assert_eq!(
+            UPDATED,
+            "Conyard was updated. This worker ends, start it again."
+        );
+        let mut f = Fixture::new();
+        let id = f.add("newer");
+        raise_version(&f, version(&f) + 1);
+
+        assert!(work_loop(&f.place, &mut f.queue, &test_owner(), false, false, None).unwrap());
+        assert_eq!(f.queue.task(id).unwrap().state, State::Queued);
+        assert!(f.queue.attempts(id).unwrap().is_empty(), "it took nothing");
+    }
+
+    #[test]
+    fn an_error_after_an_update_postpones_now_instead_of_needing_you() {
+        let mut f = Fixture::new();
+        let id = f.add("updated");
+        let c = f.claim(id);
+        let before = unix_now();
+        raise_version(&f, version(&f) + 1);
+
+        assert!(end_attempt(&mut f.queue, &c, Err("the schema changed".into()), None).unwrap());
+        let task = f.queue.task(id).unwrap();
+        assert_eq!(task.state, State::Queued);
+        assert_eq!(task.reason.as_deref(), Some(UPDATED));
+        assert!(
+            task.not_before
+                .is_some_and(|at| (before..=unix_now()).contains(&at)),
+            "it must be ready for the new worker now"
+        );
+        assert_eq!(
+            f.queue.attempts(id).unwrap()[0].stop_reason.as_deref(),
+            Some(UPDATED)
+        );
+        let kinds: Vec<_> = f
+            .queue
+            .events(id)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.1)
+            .collect();
+        assert!(kinds.contains(&"postponed".to_string()));
+        assert!(!kinds.contains(&"needs_you".to_string()));
+    }
+
+    #[test]
+    fn a_lost_connection_waits_before_the_next_try() {
+        let mut f = Fixture::new();
+        let id = f.add("lost");
+        let c = f.claim(id);
+        let before = unix_now();
+        let lost = run::Done {
+            outcome: Err(Halt::Later("the connection was lost".into())),
+            progress: runner::Progress::default(),
+        };
+        assert!(!end_attempt(&mut f.queue, &c, Ok(lost), None).unwrap());
+        let task = f.queue.task(id).unwrap();
+        assert_eq!(task.state, State::Queued);
+        assert!(task.not_before.is_some_and(|at| at >= before + 60));
+        assert_eq!(f.queue.postponements(id).unwrap(), 1);
+    }
+
+    #[test]
+    fn an_equal_version_keeps_the_worker_and_its_needs_you() {
+        let mut f = Fixture::new();
+        let equal = version(&f);
+        raise_version(&f, equal);
+        assert!(!work_loop(&f.place, &mut f.queue, &test_owner(), false, false, None).unwrap());
+
+        let id = f.add("equal");
+        let c = f.claim(id);
+        assert_eq!(
+            end_attempt(&mut f.queue, &c, Err("the agent failed".into()), None).unwrap_err(),
+            Blocked::Ask("NEEDS YOU: the agent failed".into())
+        );
+        assert_eq!(f.queue.task(id).unwrap().state, State::NeedsYou);
     }
 
     #[test]
@@ -1529,5 +1694,60 @@ mod tests {
         let sample = include_str!("../tests/fixtures/opencode-fix.jsonl");
         fs::write(f.place.run_dir(id, 2).join("events.jsonl"), sample).unwrap();
         assert_eq!(recent_steps(&f.place.conyard_home, id), step_lines(sample));
+    }
+
+    const BASE: &str = "alpha\nbeta\ngamma\ndelta\n";
+    /// A patch with two changes on separate lines: `alpha` becomes `ALPHA`,
+    /// `delta` becomes `DELTA`.
+    const FULL: &str = "--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n-alpha\n+ALPHA\n beta\n@@ -3,2 +3,2 @@\n gamma\n-delta\n+DELTA\n";
+    /// Only the first change of the patch.
+    const PART: &str = "--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n-alpha\n+ALPHA\n beta\n";
+
+    /// A small git repository with one file, for the patch decision tests.
+    fn repo() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        git(dir.path(), &["init", "--quiet"]).unwrap();
+        fs::write(dir.path().join("a.txt"), BASE).unwrap();
+        dir
+    }
+
+    fn apply_patch(root: &Path, patch: &Path) {
+        let file = patch.display().to_string();
+        git(root, &["apply", "--binary", &file]).unwrap();
+    }
+
+    #[test]
+    fn the_patch_decision_sees_not_applied_applied_partial_and_changed() {
+        let dir = repo();
+        let root = dir.path();
+        let patch = root.join("full.patch");
+        fs::write(&patch, FULL).unwrap();
+
+        // Not applied: none of the patch is in the files.
+        assert!(
+            !already_applied(root, &patch),
+            "an absent patch must not count"
+        );
+
+        // Applied: every change of the patch is present.
+        apply_patch(root, &patch);
+        assert!(already_applied(root, &patch), "an applied patch must count");
+
+        // Applied in part: only the first change is there, so the whole is not.
+        fs::write(root.join("a.txt"), BASE).unwrap();
+        let part = root.join("part.patch");
+        fs::write(&part, PART).unwrap();
+        apply_patch(root, &part);
+        assert!(
+            !already_applied(root, &patch),
+            "a partial patch must not count"
+        );
+
+        // Changed afterwards: applied, then a patched line was edited further.
+        fs::write(root.join("a.txt"), "ALPHA\nbeta\nGAMMA\nDELTA\n").unwrap();
+        assert!(
+            !already_applied(root, &patch),
+            "a changed patch must not count"
+        );
     }
 }

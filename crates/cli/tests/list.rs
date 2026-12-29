@@ -1,4 +1,4 @@
-//! `conyard list` and `conyard list --open`.
+//! `conyard list`, `conyard list --open` and `conyard list --reasons`.
 
 use conyard_engine::{
     intake::Contract,
@@ -167,4 +167,62 @@ fn empty_queue_keeps_its_message_without_open_and_says_no_open_tasks_with_it() {
         "No tasks yet. Add one with: conyard add task.toml\n"
     );
     assert_eq!(home.conyard(&["list", "--open"]), "No open tasks.\n");
+}
+
+fn stop(queue: &mut Queue, key: &str, why: &str) -> i64 {
+    let id = add(queue, key);
+    let c = claim(queue, id);
+    queue.step(&c, State::Checking).unwrap();
+    queue
+        .finish(
+            &c,
+            &Ending {
+                state: State::NeedsYou,
+                reason: Some(why),
+                session: None,
+                patch: None,
+                tokens_in: 0,
+                tokens_out: 0,
+            },
+        )
+        .unwrap();
+    id
+}
+
+#[test]
+fn reasons_counts_stops_most_common_first_with_one_example_task() {
+    let home = Home::new();
+    let mut queue = home.queue();
+    let silent = stop(&mut queue, "silent-1", "the agent stopped answering");
+    stop(&mut queue, "silent-2", "the agent stopped answering");
+    let lines = stop(
+        &mut queue,
+        "lines",
+        "the change has 420 lines, the limit is 400",
+    );
+    stop(&mut queue, "unknown", "something new from another version");
+
+    let out = home.conyard(&["list", "--reasons"]);
+    let rows: Vec<&str> = out.lines().collect();
+    assert_eq!(rows.len(), 3, "{out}");
+    assert!(
+        rows[0].contains("2") && rows[0].contains("model went silent"),
+        "{out}"
+    );
+    assert!(rows[0].contains(&format!("example task {silent}")), "{out}");
+    assert!(
+        rows[1].contains("1") && rows[1].contains("too many lines"),
+        "{out}"
+    );
+    assert!(rows[1].contains(&format!("example task {lines}")), "{out}");
+    assert!(rows[2].contains("1") && rows[2].contains("other"), "{out}");
+}
+
+#[test]
+fn reasons_says_nothing_stopped_on_an_empty_queue() {
+    let home = Home::new();
+    assert_eq!(
+        home.conyard(&["list", "--reasons"]),
+        "Nothing stopped in the last 30 days.\n"
+    );
 }

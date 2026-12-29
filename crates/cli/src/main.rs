@@ -2,10 +2,11 @@
 
 mod up;
 mod usage;
+mod worker;
 
 use clap::{Parser, Subcommand};
 use conyard_engine::{
-    check, doctor, keycmd, project, queue::State, review, run, settings, setup, work,
+    check, doctor, keycmd, project, queue::State, reasons, review, run, settings, setup, work,
 };
 use conyard_web::server;
 use std::{
@@ -58,6 +59,37 @@ enum Command {
         /// Approve this model without asking; can be repeated
         #[arg(long)]
         model: Vec<String>,
+    },
+    /// Show one approved worker and set its switch, end date and budget
+    ///
+    /// Limits do not stop a worker yet; they are only recorded for now.
+    Worker {
+        /// A worker from settings.toml
+        name: String,
+        /// Turn it off, with an optional reason
+        #[arg(
+            long,
+            num_args = 0..=1,
+            default_missing_value = "",
+            value_name = "WHY",
+            conflicts_with = "on"
+        )]
+        off: Option<String>,
+        /// Turn it back on
+        #[arg(long)]
+        on: bool,
+        /// End of that day in UTC, YYYY-MM-DD
+        #[arg(long, value_name = "YYYY-MM-DD")]
+        until: Option<String>,
+        /// Most requests it may make
+        #[arg(long, value_name = "N")]
+        requests: Option<u64>,
+        /// Most tokens it may use
+        #[arg(long, value_name = "N")]
+        tokens: Option<u64>,
+        /// Remove all limits
+        #[arg(long, conflicts_with_all = ["off", "on", "until", "requests", "tokens"])]
+        clear: bool,
     },
     /// Create the project's .conyard/ folder, without using a model
     Init {
@@ -144,8 +176,11 @@ enum Command {
     /// List all tasks
     List {
         /// Show only tasks that are not merged, rejected or cancelled
-        #[arg(long)]
+        #[arg(long, conflicts_with = "reasons")]
         open: bool,
+        /// Count why tasks stopped in the last 30 days
+        #[arg(long)]
+        reasons: bool,
     },
     /// Show one task and what happened to it
     Show { id: i64 },
@@ -183,6 +218,23 @@ fn main() -> ExitCode {
     let result = match Cli::parse().command {
         Command::Doctor { offline, worker } => doctor::run(offline, worker.as_deref()),
         Command::Setup { model } => setup::run(&model).map(|()| true),
+        Command::Worker {
+            name,
+            off,
+            on,
+            until,
+            requests,
+            tokens,
+            clear,
+        } => worker::run(
+            &name,
+            off.as_deref(),
+            on,
+            until.as_deref(),
+            requests,
+            tokens,
+            clear,
+        ),
         Command::Init { project, dry_run } => project::init(&project, dry_run).map(|()| true),
         Command::Enable { project, yes } => enable(&project, yes),
         Command::Check { project } => run::check(&project),
@@ -221,7 +273,16 @@ fn main() -> ExitCode {
         Command::Key {
             action: KeyAction::Add { provider, name },
         } => keycmd::add(provider.as_deref(), name.as_deref()).map(|()| true),
-        Command::List { open } => if open {
+        Command::List {
+            open,
+            reasons: show_reasons,
+        } => if show_reasons {
+            reasons::report().map(|lines| {
+                for line in lines {
+                    println!("{line}");
+                }
+            })
+        } else if open {
             work::list_open()
         } else {
             work::list()

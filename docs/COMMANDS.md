@@ -18,6 +18,20 @@ Check the tools, the locks and one tiny live call per approved worker.
 conyard doctor
 ```
 
+### conyard worker
+
+Show one approved worker from `settings.toml`: whether it is on, its end date and
+its budget. `--off [WHY]` and `--on` switch it, `--until YYYY-MM-DD` ends it at the
+end of that day in UTC, `--requests N` and `--tokens N` set the budget, and
+`--clear` removes all limits. A date in the past, a wrong date and a number below
+one are refused without changing anything. These limits do not stop a worker yet;
+they are only recorded for now.
+```sh
+conyard worker fast
+conyard worker fast --off "too expensive" --until 2027-04-01 --requests 20
+conyard worker fast --clear
+```
+
 ### conyard init
 
 Create the project's `.conyard/` folder by detecting its tests and checks, without using a model.
@@ -131,9 +145,12 @@ conyard status
 
 ### conyard list
 
-List all tasks, or only the open ones with `--open`.
+List all tasks, or only the open ones with `--open`. With `--reasons`, count why
+tasks stopped in the last 30 days: one line per kind with its number and one example
+task, most common first, or say that nothing stopped.
 ```sh
 conyard list --open
+conyard list --reasons
 ```
 
 ### conyard show
