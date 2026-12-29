@@ -299,6 +299,17 @@ fn newest_file(dir: &Path) -> Option<SystemTime> {
     newest
 }
 
+/// The worker of `--only` by name and model, so a task stored under either one fits.
+/// It is only looked up, not asked whether it answers: that is done once a task is there.
+/// An error here would come back in every round, without a pause.
+fn named(place: &Place, only: Option<&str>) -> Result<Option<(String, String)>, String> {
+    only.map(|name| {
+        let worker = place.settings.approved(name)?;
+        Ok((worker.name.clone(), worker.model.clone()))
+    })
+    .transpose()
+}
+
 /// Runs the next task. False when none may run now. `only` is the worker named
 /// by `--only`: tasks that name another worker are left queued and block nothing.
 fn next(
@@ -312,14 +323,7 @@ fn next(
         pid,
         started: process::started(pid).ok_or("cannot read when Conyard started")?,
     };
-    // The named worker by name and model, so a task stored under either one fits.
-    let named = match only {
-        Some(name) => {
-            let worker = place.worker(Some(name))?;
-            Some((worker.name.clone(), worker.model.clone()))
-        }
-        None => None,
-    };
+    let named = named(place, only)?;
     let chosen = RefCell::new(None);
     let claim = queue.claim_only(
         id,
@@ -848,6 +852,19 @@ mod tests {
             let f = File::create(path).unwrap();
             f.set_modified(SystemTime::now() - age).unwrap();
         }
+    }
+
+    #[test]
+    fn waiting_for_one_worker_does_not_need_it_to_answer() {
+        let mut f = Fixture::new();
+        // A local worker without any server counts as switched off.
+        let text = "[[workers]]\nname='mine'\ncli='opencode'\nmodel='a/b'\nlocal=true\n";
+        f.place.settings = toml::from_str(text).unwrap();
+        assert!(f.place.worker(Some("mine")).is_err());
+        let found = named(&f.place, Some("mine")).unwrap();
+        assert_eq!(found, Some(("mine".into(), "a/b".into())));
+        assert_eq!(named(&f.place, None), Ok(None));
+        assert!(named(&f.place, Some("unknown")).is_err());
     }
 
     #[test]
