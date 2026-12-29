@@ -253,6 +253,7 @@ mod tests {
             changed_at,
             review: None,
             reviewers: Vec::new(),
+            labels: Vec::new(),
         }
     }
 

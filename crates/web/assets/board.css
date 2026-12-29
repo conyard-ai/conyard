@@ -50,8 +50,7 @@
   margin-bottom: 7px; }
 .labels { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 7px; }
 .labels .tag { font-size: 10px; max-width: 100%; overflow-wrap: anywhere; }
-.labels .tag.area { font-weight: 600; color: var(--amber-text);
-  background: var(--amber-soft); border-color: var(--amber); }
+.labels .tag.area { font-weight: 700; color: var(--text); background: var(--surface-3); }
 .labels .tag.more { color: var(--muted); }
 .chip { display: flex; align-items: center; justify-content: space-between; gap: 4px;
   padding: 5px 6px; background: var(--surface-2); border: 1px solid var(--line-2);

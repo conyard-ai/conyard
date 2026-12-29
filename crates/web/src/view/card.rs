@@ -98,13 +98,12 @@ pub fn from_card(card: &overview::Card) -> CardView {
     let took_label = matches!(card.state, Review | Merged)
         .then(|| card.took.map(|s| format!("took {}", format_time(s))))
         .flatten();
-    let check_flags = card.check_flags();
-    let flag_text = if check_flags.is_empty() {
+    let flag_text = if card.flags.is_empty() {
         "no flags".to_string()
-    } else if check_flags.len() == 1 {
-        check_flags[0].clone()
+    } else if card.flags.len() == 1 {
+        card.flags[0].clone()
     } else {
-        format!("{} flags", check_flags.len())
+        format!("{} flags", card.flags.len())
     };
     let preview_time = if working {
         match card.seconds {
@@ -129,7 +128,7 @@ pub fn from_card(card: &overview::Card) -> CardView {
             card.tokens_in, card.tokens_out
         )
     };
-    let (area, all_kinds) = sort_labels(&card.labels());
+    let (area, all_kinds) = sort_labels(&card.labels);
     let kinds = all_kinds.iter().take(2).cloned().collect();
     let more_kinds = all_kinds.len().saturating_sub(2);
     CardView {
@@ -163,7 +162,7 @@ pub fn from_card(card: &overview::Card) -> CardView {
         tokens_label,
         preview_steps: card.recent_steps.clone(),
         flag_text,
-        has_flags: !check_flags.is_empty(),
+        has_flags: !card.flags.is_empty(),
         pull_request,
         changed_at: card.changed_at,
         pull_request_url: github(&card.pull_request),
@@ -239,6 +238,7 @@ mod tests {
             changed_at: 100,
             review: None,
             reviewers: Vec::new(),
+            labels: Vec::new(),
         }
     }
 

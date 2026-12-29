@@ -29,6 +29,7 @@ fn card(id: i64, state: queue::State) -> overview::Card {
         changed_at: 1000 + id,
         review: None,
         reviewers: Vec::new(),
+        labels: Vec::new(),
     }
 }
 
@@ -382,7 +383,7 @@ fn card_html(html: &str, id: i64) -> &str {
 }
 
 fn set_labels(card: &mut overview::Card, labels: &[&str]) {
-    card.set_labels(&labels.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+    card.labels = labels.iter().map(|s| s.to_string()).collect();
 }
 
 #[test]
@@ -450,7 +451,7 @@ fn a_card_carries_the_labels_of_its_task() {
     drop(q);
 
     let view = overview::read(home.path()).unwrap();
-    assert_eq!(view.cards[0].labels(), ["area: web", "bug", "P0"]);
+    assert_eq!(view.cards[0].labels, ["area: web", "bug", "P0"]);
     let html = board::page(&view).unwrap();
     let one = card_html(&html, id);
     assert!(one.contains("<span class=\"tag area\">web</span>"), "{one}");
