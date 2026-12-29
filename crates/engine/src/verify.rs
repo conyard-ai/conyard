@@ -313,9 +313,11 @@ impl Verifier<'_> {
             .map(|l| l[1..].trim())
             .collect();
         let mut flags = Vec::new();
-        let skips = ["@skip", ".skip", "skipTest", "xfail", "#[ignore", "skipIf"];
-        if added.iter().any(|l| skips.iter().any(|s| l.contains(s))) {
+        if skips_tests(&patch) {
             flags.push("it adds a marker that skips tests".into());
+        }
+        for path in plain_scripts(&patch) {
+            flags.push(format!("{path} is a script, but not executable"));
         }
         let exits = ["os._exit", "sys.exit", "process::exit", "process.exit"];
         if added.iter().any(|l| exits.iter().any(|s| l.contains(s))) {
@@ -377,6 +379,49 @@ fn catches(report: &Report, new_tests: &[&String]) -> bool {
             .any(|t| report.tests.get(*t) != Some(&Status::Pass))
 }
 
+/// True when an added line switches a test off. In Rust, `.skip(1)` is ordinary list code.
+fn skips_tests(patch: &str) -> bool {
+    let mut rust = false;
+    for line in patch.lines() {
+        if let Some(path) = line.strip_prefix("+++ ") {
+            rust = path.trim_end().trim_end_matches('"').ends_with(".rs");
+        } else if let Some(added) = line.strip_prefix('+') {
+            let words: &[&str] = if rust {
+                &["#[ignore", "skipTest", "skipIf", "@skip", "xfail"]
+            } else {
+                &["@skip", ".skip", "skipTest", "xfail", "#[ignore", "skipIf"]
+            };
+            if words.iter().any(|w| added.contains(w)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// New files that begin with `#!/` and cannot be started. An agent has no way to change that.
+fn plain_scripts(patch: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let (mut plain, mut path, mut first) = (false, "", false);
+    for line in patch.lines() {
+        if line.starts_with("diff --git ") {
+            (plain, path, first) = (false, "", false);
+        } else if line == "new file mode 100644" {
+            plain = true;
+        } else if path.is_empty() && line.starts_with("+++ b/") {
+            path = &line[6..];
+        } else if line.starts_with("@@ ") && plain && !path.is_empty() {
+            first = true;
+        } else if first {
+            if line.starts_with("+#!/") {
+                found.push(path.to_string());
+            }
+            (plain, first) = (false, false);
+        }
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -394,6 +439,49 @@ mod tests {
             doubt: None,
             steps: Vec::new(),
         }
+    }
+
+    #[test]
+    fn only_a_real_marker_counts_as_skipping_tests() {
+        let patch = |file: &str, line: &str| {
+            format!(
+                "diff --git a/{file} b/{file}\n--- a/{file}\n+++ b/{file}\n@@ -1 +1 @@\n+{line}\n"
+            )
+        };
+        for (file, line) in [
+            ("src/a.rs", "    #[ignore]"),
+            ("web/a.test.js", "it.skip('adds', () => {})"),
+            ("web/a.test.ts", "describe.skip('sums', () => {})"),
+            ("tests/test_a.py", "@skip('later')"),
+            ("tests/test_a.py", "@pytest.mark.skip"),
+        ] {
+            assert!(skips_tests(&patch(file, line)), "{file}: {line}");
+        }
+        for (file, line) in [
+            ("src/a.rs", "let rest = words.skip(1);"),
+            ("src/a.rs", "    .skip(page * SIZE)"),
+            ("src/a.py", "total = 1"),
+        ] {
+            assert!(!skips_tests(&patch(file, line)), "{file}: {line}");
+        }
+        // The kind of file is asked again for each file of the change.
+        let both = patch("src/a.rs", "x.skip(1)") + &patch("a.js", "test.skip('b')");
+        assert!(skips_tests(&both));
+    }
+
+    #[test]
+    fn a_new_script_without_the_right_to_start_is_named() {
+        let new = |mode: &str, file: &str, line: &str| {
+            format!(
+                "diff --git a/{file} b/{file}\nnew file mode {mode}\nindex 000..111\n--- /dev/null\n+++ b/{file}\n@@ -0,0 +1,2 @@\n+{line}\n+more\n"
+            )
+        };
+        let patch = new("100644", "run.sh", "#!/bin/sh")
+            + &new("100755", "good.sh", "#!/bin/sh")
+            + &new("100644", "lib.rs", "#![allow(dead_code)]")
+            + &new("100644", "note.md", "text")
+            + "diff --git a/old.sh b/old.sh\n--- a/old.sh\n+++ b/old.sh\n@@ -1 +1 @@\n+#!/bin/sh\n";
+        assert_eq!(plain_scripts(&patch), ["run.sh"]);
     }
 
     #[test]
