@@ -660,47 +660,6 @@ async fn the_archive_opens_from_the_menu_and_reads_its_search_from_the_address()
 }
 
 #[tokio::test]
-async fn the_board_ends_although_a_page_is_open() {
-    let home = tempfile::tempdir().unwrap();
-    drop(Queue::open(home.path()).unwrap());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let (src, _, _) = sources();
-    let state = AppState::new(home.path(), port, TOKEN.to_string(), src);
-    let Ok(auth::LoginOutcome::Ok(id)) = state.auth.login(TOKEN) else {
-        panic!("no session");
-    };
-    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let told = stop.clone();
-    let server = tokio::spawn(serve(listener, state, async move {
-        while !told.load(Ordering::SeqCst) {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    }));
-
-    let ask =
-        format!("GET /events HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: {COOKIE}={id}\r\n\r\n");
-    let (page, first, n) = tokio::task::spawn_blocking(move || {
-        let mut page = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-        page.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        page.write_all(ask.as_bytes()).unwrap();
-        let mut first = [0; 512];
-        let n = page.read(&mut first).unwrap();
-        (page, first, n)
-    })
-    .await
-    .unwrap();
-    let first = String::from_utf8_lossy(&first[..n]);
-    assert!(first.contains("200 OK"), "{first}");
-    assert!(!server.is_finished());
-
-    stop.store(true, Ordering::SeqCst);
-    let ended = tokio::time::timeout(Duration::from_secs(4), server).await;
-    assert_eq!(ended.expect("the board still runs").unwrap(), Ok(()));
-    drop(page);
-}
-
-#[tokio::test]
 async fn the_usage_page_reads_the_logs_at_most_once_a_minute() {
     let home = tempfile::tempdir().unwrap();
     let h = Harness::with_home(home.path().to_path_buf());
@@ -725,4 +684,51 @@ async fn the_usage_page_reads_the_logs_at_most_once_a_minute() {
     let new = h.get("/usage", Some(&cookie)).await;
     assert_eq!(new.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_headers(&new);
+}
+
+/// The lock of the checks denies connections, so Conyard skips this and CI runs it.
+mod needs_lock {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_board_ends_although_a_page_is_open() {
+        let home = tempfile::tempdir().unwrap();
+        drop(Queue::open(home.path()).unwrap());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (src, _, _) = sources();
+        let state = AppState::new(home.path(), port, TOKEN.to_string(), src);
+        let Ok(auth::LoginOutcome::Ok(id)) = state.auth.login(TOKEN) else {
+            panic!("no session");
+        };
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let told = stop.clone();
+        let server = tokio::spawn(serve(listener, state, async move {
+            while !told.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }));
+
+        let ask = format!(
+            "GET /events HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: {COOKIE}={id}\r\n\r\n"
+        );
+        let (page, first, n) = tokio::task::spawn_blocking(move || {
+            let mut page = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            page.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            page.write_all(ask.as_bytes()).unwrap();
+            let mut first = [0; 512];
+            let n = page.read(&mut first).unwrap();
+            (page, first, n)
+        })
+        .await
+        .unwrap();
+        let first = String::from_utf8_lossy(&first[..n]);
+        assert!(first.contains("200 OK"), "{first}");
+        assert!(!server.is_finished());
+
+        stop.store(true, Ordering::SeqCst);
+        let ended = tokio::time::timeout(Duration::from_secs(4), server).await;
+        assert_eq!(ended.expect("the board still runs").unwrap(), Ok(()));
+        drop(page);
+    }
 }
