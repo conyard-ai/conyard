@@ -3,7 +3,9 @@
 mod up;
 
 use clap::{Parser, Subcommand};
-use conyard_engine::{check, doctor, project, queue::State, review, run, settings, setup, work};
+use conyard_engine::{
+    check, doctor, keycmd, project, queue::State, review, run, settings, setup, work,
+};
 use conyard_web::server;
 use std::{
     io::{self, IsTerminal, Write},
@@ -22,6 +24,19 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+enum KeyAction {
+    /// Store a key. It is typed hidden or piped in, never an argument
+    Add {
+        /// As in the names of its models, for example groq or nvidia
+        #[arg(long)]
+        provider: Option<String>,
+        /// A name of your own. Without it: the provider
+        #[arg(long)]
+        name: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
 enum Command {
     /// Check the tools, the locks and one tiny live call per approved worker
     Doctor {
@@ -31,6 +46,11 @@ enum Command {
         /// Call only this worker, by its name or model
         #[arg(long)]
         worker: Option<String>,
+    },
+    /// Your own keys of model providers
+    Key {
+        #[command(subcommand)]
+        action: KeyAction,
     },
     /// Choose which models may do your tasks
     Setup {
@@ -190,6 +210,9 @@ fn main() -> ExitCode {
         } => review::run(number, watch, dry_run, &project, worker.as_deref()),
         Command::Sync => work::sync().map(|()| true),
         Command::Status => status(),
+        Command::Key {
+            action: KeyAction::Add { provider, name },
+        } => keycmd::add(provider.as_deref(), name.as_deref()).map(|()| true),
         Command::List { open } => if open {
             work::list_open()
         } else {
