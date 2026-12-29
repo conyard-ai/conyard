@@ -8,23 +8,32 @@
     {% match panel.ended %}{% when Some with (t) %}<span class="mono">ended <time data-unix="{{ t.unix }}">{{ t.clock }}</time> · {{ t.since }}</span>{% when None %}{% endmatch %}
   </span>
 </div>
-{% match panel.reason %}{% when Some with (why) %}<div class="panel-reason">{{ why }}</div>{% when None %}{% endmatch %}
+{% match panel.explanation %}{% when Some with (e) %}
+<div class="panel-explain">
+  <p class="explain-what">{{ e.what }}</p>
+  <p>{{ e.cause }}</p>
+  <p>{{ e.next }}</p>
+  {% match panel.reason_line %}{% when Some with (line) %}<p class="explain-reason"><small>{{ line }}</small></p>{% when None %}{% endmatch %}
+</div>
+{% when None %}{% match panel.reason %}{% when Some with (why) %}<div class="panel-reason">{{ why }}</div>{% when None %}{% endmatch %}{% endmatch %}
 {% match panel.note %}{% when Some with (n) %}<p class="panel-note" role="status">{{ n }}</p>{% when None %}{% endmatch %}
 
 <section class="sect" aria-labelledby="contract-h">
-  <h2 id="contract-h">Contract</h2>
-  <div class="contract">
-    <dl>
-      <dt>Priority</dt><dd>P{{ panel.priority }}</dd>
-      <dt>Project</dt><dd>{{ panel.project }}</dd>
-      <dt>Goal</dt><dd>{{ panel.goal }}</dd>
-      <dt>Done when</dt><dd>{{ panel.done_when }}</dd>
-      <dt>Paths</dt><dd class="mono"><ul class="contract-list">{% for p in panel.paths %}<li>{{ p }}</li>{% endfor %}</ul></dd>
-      {% if !panel.not.is_empty() %}<dt>Not</dt><dd class="mono"><ul class="contract-list">{% for n in panel.not %}<li>{{ n }}</li>{% endfor %}</ul></dd>{% endif %}
-      {% match panel.issue %}{% when Some with (n) %}<dt>Issue</dt><dd>#{{ n }}</dd>{% when None %}{% endmatch %}
-      {% match panel.pull_request_url %}{% when Some with (url) %}<dt>PR</dt><dd><a class="link-btn" href="{{ url }}" target="_blank" rel="noreferrer">{{ url }}</a></dd>{% when None %}{% endmatch %}
-    </dl>
-  </div>
+  <details class="contract-details" data-details="contract-{{ panel.state }}"{% if panel.contract_open %} open{% endif %}>
+    <summary id="contract-h">Contract</summary>
+    <div class="contract">
+      <dl>
+        <dt>Priority</dt><dd>P{{ panel.priority }}</dd>
+        <dt>Project</dt><dd>{{ panel.project }}</dd>
+        <dt>Goal</dt><dd>{{ panel.goal }}</dd>
+        <dt>Done when</dt><dd>{{ panel.done_when }}</dd>
+        <dt>Paths</dt><dd class="mono"><ul class="contract-list">{% for p in panel.paths %}<li>{{ p }}</li>{% endfor %}</ul></dd>
+        {% if !panel.not.is_empty() %}<dt>Not</dt><dd class="mono"><ul class="contract-list">{% for n in panel.not %}<li>{{ n }}</li>{% endfor %}</ul></dd>{% endif %}
+        {% match panel.issue %}{% when Some with (n) %}<dt>Issue</dt><dd>#{{ n }}</dd>{% when None %}{% endmatch %}
+        {% match panel.pull_request_url %}{% when Some with (url) %}<dt>PR</dt><dd><a class="link-btn" href="{{ url }}" target="_blank" rel="noreferrer">{{ url }}</a></dd>{% when None %}{% endmatch %}
+      </dl>
+    </div>
+  </details>
 </section>
 
 <section class="sect" aria-labelledby="attempts-h">

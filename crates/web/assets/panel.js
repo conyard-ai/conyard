@@ -6,10 +6,16 @@ const status = () => document.getElementById('status');
 const story = () => document.getElementById('live-story');
 const KEY = 'conyard-theme';
 
+// The contract's key carries the state, so a stopped task's closed contract is
+// not reopened by a live update from a state where it was open.
+function detailKey(d) {
+  return d.dataset.details || d.querySelector('summary').textContent.trim();
+}
+
 function openDetails(host) {
   const keys = new Set();
   host.querySelectorAll('details').forEach(d => {
-    if (d.open) keys.add(d.querySelector('summary').textContent.trim());
+    if (d.open) keys.add(detailKey(d));
   });
   return keys;
 }
@@ -39,7 +45,7 @@ function apply(html) {
   tpl.innerHTML = html;
   host.replaceChildren(tpl.content);
   host.querySelectorAll('details').forEach(d => {
-    if (oldOpen.has(d.querySelector('summary').textContent.trim())) d.open = true;
+    if (oldOpen.has(detailKey(d))) d.open = true;
   });
   host.scrollTop = top;
   scrollTo(0, pageY);
