@@ -311,6 +311,13 @@ fn add_queues_a_task_for_a_silent_worker() {
     let tasks = home.queue().tasks().unwrap();
     assert_eq!(tasks.len(), 1);
     assert_eq!(tasks[0].state, State::Queued);
+
+    // Added again, nothing new waits, so only the present state is told.
+    let task = task.to_str().unwrap();
+    let root = root.to_str().unwrap();
+    let again = home.conyard(&["add", task, "--worker", "silent", "--project", root]);
+    assert!(again.contains("already task 1"), "{again}");
+    assert!(!again.contains("so the task waits"), "{again}");
     assert_eq!(tasks[0].worker.as_deref(), Some("silent"));
 }
 

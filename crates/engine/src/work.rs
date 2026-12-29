@@ -127,11 +127,11 @@ fn hint_line(contract: &Contract) -> Option<String> {
     contract.size_hint().map(|hint| format!("Hint: {hint}"))
 }
 
-/// One more line after adding a task whose named worker only does not answer.
+/// One more line after adding a task whose worker only does not answer.
 const WAITING: &str = "The worker does not answer now, so the task waits.";
 
-/// Checks the worker of a new task. True only when the named worker just does not
-/// answer, so the task may wait in the queue; any other problem refuses the add.
+/// Checks the worker of a new task. True only when it just does not answer, so the
+/// task may wait in the queue; any other problem refuses the add.
 fn worker_waits(place: &Place, worker: Option<&str>) -> Result<bool, String> {
     match place.worker_or_later(worker) {
         Ok(_) => Ok(false),
@@ -161,7 +161,7 @@ pub fn add(file: &Path, dir: &Path, worker: Option<&str>, priority: i64) -> Resu
     } else {
         println!("This is already task {id}, and it is {state}.");
     }
-    if waiting {
+    if waiting && new {
         println!("{WAITING}");
     }
     if let Some(line) = hint_line(&contract) {
@@ -191,7 +191,7 @@ pub fn add_issue(number: u64, dir: &Path, worker: Option<&str>) -> Result<(), St
         "Issue {number} {how} task {id}, with priority P{}.",
         issue.priority
     );
-    if waiting {
+    if waiting && new {
         println!("{WAITING}");
     }
     if let Some(line) = hint_line(&issue.contract) {
@@ -1162,11 +1162,7 @@ mod tests {
                 .unwrap_err()
                 .contains("not an approved worker")
         );
-        assert!(
-            worker_waits(&f.place, None)
-                .unwrap_err()
-                .contains("no approved model")
-        );
+        assert_eq!(worker_waits(&f.place, None), Ok(true), "none answers");
 
         // A refused login is not silence.
         fs::write(
