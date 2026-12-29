@@ -572,6 +572,26 @@ fn area_and_kind_labels_are_escaped_in_the_html() {
 }
 
 #[test]
+fn a_working_chip_breathes_in_work_colour_and_a_waiting_one_does_not() {
+    let html = board::page(&fixture()).unwrap();
+    let live = "<span class=\"state s-working\"><i class=\"dot dot--live\" aria-hidden=\"true\"></i>working</span>";
+    let running = card_html(&html, 311);
+    assert!(running.contains(live), "{running}");
+    let waiting = card_html(&html, 314);
+    assert!(
+        waiting.contains("<span class=\"state\">planned</span>") && !waiting.contains("dot--live"),
+        "{waiting}"
+    );
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let board = std::fs::read_to_string(dir.join("assets/board.css")).unwrap();
+    let rule = board
+        .split('}')
+        .find(|r| r.contains(".s-working .dot--live"))
+        .unwrap_or_else(|| panic!("missing .s-working .dot--live"));
+    assert!(rule.contains("var(--work)"), "{rule}");
+}
+
+#[test]
 fn card_edge_and_dot_colours_come_from_state_tokens() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let board = std::fs::read_to_string(dir.join("assets/board.css")).unwrap();
