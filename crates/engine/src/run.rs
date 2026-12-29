@@ -6,7 +6,7 @@ use crate::{
     keystore::KeyStore,
     lock::{self, Lock},
     login,
-    project::{Config, Project, TestFormat},
+    project::{self, Config, Project, TestFormat},
     queue::{Claim, Queue, State},
     refusal::Refusal,
     runner::{self, LocalProvider, OpenCode, Progress, Reply, Stop},
@@ -466,6 +466,20 @@ Search first to find the right place. For a file with more than about 300 lines,
 needed part: a long conversation is cut and what it read is lost.";
 
 fn how_to_work() -> String {
+    how_to_work_with(&[])
+}
+
+fn how_to_work_with(named: &[String]) -> String {
+    let test_rule = if named.is_empty() {
+        "Never edit, delete or skip an existing test. If one looks wrong, leave it, stop and say why."
+            .to_string()
+    } else {
+        format!(
+            "Never edit, delete or skip an existing test, except in these files, and there only \
+             what the task asks for: {}.",
+            named.join(", ")
+        )
+    };
     format!(
         "\nHow to work here:\n\
          - You are in the project folder. Use relative paths and edit files directly. Do not use git.\n\
@@ -473,10 +487,63 @@ fn how_to_work() -> String {
          - The only shell command is `{}`, without arguments. It runs the project's checks. Run it \
          after your edits and fix what fails.\n\
          - If a command is denied, do not try it again.\n\
-         - Never edit, delete or skip an existing test. If one looks wrong, leave it, stop and say why.\n\
+         - {test_rule}\n\
          - End with a short answer: what you changed and anything that is not certain.\n",
         check::NAME
     )
+}
+
+/// Relative paths of the files in the untouched base copy, skipping links.
+fn base_files(dir: &Path) -> Result<Vec<String>, String> {
+    fn walk(dir: &Path, prefix: &str, out: &mut Vec<String>) -> Result<(), String> {
+        let io = |e: std::io::Error| format!("cannot read {}: {e}", dir.display());
+        for entry in fs::read_dir(dir).map_err(io)? {
+            let entry = entry.map_err(io)?;
+            // `file_type` describes the entry itself, so links are not followed.
+            let kind = entry.file_type().map_err(io)?;
+            let rel = format!("{prefix}{}", entry.file_name().to_string_lossy());
+            if kind.is_dir() {
+                walk(&entry.path(), &format!("{rel}/"), out)?;
+            } else if kind.is_file() {
+                out.push(rel);
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    walk(dir, "", &mut out)?;
+    Ok(out)
+}
+
+/// Existing test files the contract names exactly. `Verifier::forbidden` allows an
+/// existing test only when its exact path is in `paths`, so a wildcard never counts.
+fn named_existing_tests(
+    config: &Config,
+    contract: &Contract,
+    files: &[String],
+) -> Result<Vec<String>, String> {
+    let tests = project::globs(&config.tests)?;
+    let named: Vec<&String> = contract
+        .paths
+        .iter()
+        .filter(|p| !p.contains(['*', '?', '[', '{']))
+        .collect();
+    let mut found: Vec<String> = files
+        .iter()
+        .filter(|f| tests.is_match(f) && named.contains(f))
+        .cloned()
+        .collect();
+    found.sort();
+    Ok(found)
+}
+
+fn rules(config: &Config, contract: &Contract, files: &[String]) -> Result<String, String> {
+    let named = named_existing_tests(config, contract, files)?;
+    Ok(if named.is_empty() {
+        how_to_work()
+    } else {
+        how_to_work_with(&named)
+    })
 }
 
 fn first_prompt(job: &Job) -> Result<String, String> {
@@ -499,7 +566,7 @@ fn first_prompt(job: &Job) -> Result<String, String> {
     if c.kind == TaskKind::Tests {
         text += "The new tests must fail when the behaviour above is broken.\n";
     }
-    text += &how_to_work();
+    text += &rules(job.config, job.contract, &base_files(&job.ws.files)?)?;
     for name in ["AGENTS.md", "CLAUDE.md"] {
         let path = job.ws.files.join(name);
         // A link could point at a file the agent may not see.
@@ -664,5 +731,53 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    #[test]
+    fn the_rules_name_only_existing_tests_the_contract_names_exactly() {
+        let config: Config = toml::from_str(
+            "checks = ['cargo test']\ntests = ['crates/*/tests/**']\ntest_format = 'cargo'\n",
+        )
+        .unwrap();
+        let contract = |paths: &[&str]| -> Contract {
+            toml::from_str(&format!("kind = 'code'\npaths = {paths:?}\n")).unwrap()
+        };
+        let files = vec![
+            "crates/engine/tests/refusal.rs".to_string(),
+            "crates/web/tests/server.rs".to_string(),
+            "crates/engine/src/run.rs".to_string(),
+        ];
+        let plain = rules(&config, &contract(&["crates/engine/src/run.rs"]), &files).unwrap();
+        assert!(
+            plain.contains(
+                "- Never edit, delete or skip an existing test. If one looks wrong, leave it, stop and say why."
+            ),
+            "{plain}"
+        );
+        assert!(!plain.contains("except in these files"), "{plain}");
+
+        let paths = &[
+            "crates/engine/tests/refusal.rs",
+            "crates/web/tests/server.rs",
+            // A wildcard and a new test file never allow an existing test to be edited.
+            "crates/*/tests/**",
+            "crates/cli/tests/new.rs",
+            "crates/engine/src/run.rs",
+        ];
+        assert_eq!(
+            named_existing_tests(&config, &contract(paths), &files).unwrap(),
+            vec![
+                "crates/engine/tests/refusal.rs".to_string(),
+                "crates/web/tests/server.rs".to_string(),
+            ]
+        );
+        let named = rules(&config, &contract(paths), &files).unwrap();
+        assert!(
+            named.contains(
+                "- Never edit, delete or skip an existing test, except in these files, and there only what the task asks for: crates/engine/tests/refusal.rs, crates/web/tests/server.rs."
+            ),
+            "{named}"
+        );
+        assert!(!named.contains("If one looks wrong"), "{named}");
     }
 }
