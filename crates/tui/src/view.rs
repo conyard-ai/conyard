@@ -8,7 +8,7 @@ use ratatui::{
     Frame,
     layout::Rect,
     style::{Color, Style},
-    text::Line,
+    text::{Line, Span},
     widgets::{Block, Borders, Clear, Paragraph},
 };
 
@@ -21,6 +21,37 @@ const TITLES: [&str; 6] = [
     "Done",
 ];
 const AMBER: Style = Style::new().fg(Color::Yellow);
+
+/// The states of the columns, in TITLES order.
+const TITLE_STATES: [State; 6] = [
+    State::Proposed,
+    State::Queued,
+    State::Running,
+    State::NeedsYou,
+    State::Review,
+    State::Merged,
+];
+
+/// One colour per state (docs/UI.md, "State colour and movement").
+fn state_color(state: State) -> Color {
+    match state {
+        State::Queued | State::Cancelled => Color::Gray,
+        State::Running | State::Checking => Color::Blue,
+        // A proposed task waits for the user too.
+        State::Proposed | State::NeedsYou => Color::Yellow,
+        State::Review | State::Merged => Color::Green,
+        State::Rejected => Color::Red,
+    }
+}
+
+/// A card that runs has a filled dot, every other an empty one.
+fn state_dot(state: State) -> char {
+    if matches!(state, State::Running | State::Checking) {
+        '●'
+    } else {
+        '○'
+    }
+}
 
 /// Draws the worker strip and the board. Selection is a border and a `>` sign.
 pub fn draw(frame: &mut Frame, data: &Overview, selected: Option<i64>) {
@@ -72,11 +103,7 @@ fn draw_column(
 ) {
     frame.render_widget(
         Paragraph::new(Line::raw(format!("{} ({})", TITLES[i], cards.len())))
-            .style(if matches!(i, 2 | 3) {
-                AMBER
-            } else {
-                Style::new()
-            })
+            .style(Style::new().fg(state_color(TITLE_STATES[i])))
             .block(Block::default().borders(Borders::BOTTOM)),
         Rect::new(x, body.y, w, body.height.min(2)),
     );
@@ -221,12 +248,14 @@ pub(crate) fn group(data: &Overview) -> [Vec<&Card>; 6] {
 }
 
 fn card_lines(c: &Card, selected: bool, width: usize) -> Vec<Line<'static>> {
-    let mut out = vec![Line::raw(format!(
-        "{}#{} P{}",
-        if selected { '>' } else { ' ' },
-        c.id,
-        c.priority
-    ))];
+    let colour = Style::new().fg(state_color(c.state));
+    let mut out = vec![Line::from(vec![
+        Span::raw(if selected { ">" } else { " " }),
+        Span::raw(" "),
+        Span::raw(state_dot(c.state).to_string()).style(colour),
+        Span::raw(format!(" #{} P{}", c.id, c.priority)).style(colour),
+        Span::raw(format!(" {}", c.state.name().replace('_', " "))).style(colour),
+    ])];
     out.extend(fit(&c.goal, width, 2).into_iter().map(Line::raw));
     let active = matches!(c.state, State::Running | State::Checking);
     if active && let Some(step) = &c.step {
