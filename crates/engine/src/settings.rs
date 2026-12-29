@@ -30,6 +30,9 @@ pub struct Worker {
     /// Conyard asks the model itself, without another agent program.
     #[serde(default)]
     pub direct: bool,
+    /// How much a direct model thinks, in the provider's own word such as `low`. Without
+    /// it the provider decides.
+    pub thinking: Option<String>,
     /// Full path of the CLI, when it is not simply the one on PATH.
     pub program: Option<PathBuf>,
     /// Longest run, in seconds.

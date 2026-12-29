@@ -29,6 +29,7 @@
 # cli = "opencode"
 # model = "provider/model"
 # direct = true                        # so far only reviews can work this way
+# thinking = "low"                     # optional: how much it thinks, if the model knows this
 #
 # How models read pull requests. These are the usual values.
 #
