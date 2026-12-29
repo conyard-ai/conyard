@@ -6,6 +6,8 @@ Pick an existing issue or open one before you start work.
 
 Fork the repository, create a branch from `develop`, and open a pull request to `develop`. Never open a pull request to `master`. Keep one topic per pull request.
 
+Releases are described in [docs/RELEASING.md](docs/RELEASING.md).
+
 Before you ask for review, run the checks that CI runs:
 
 ```sh
