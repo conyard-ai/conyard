@@ -407,8 +407,8 @@ impl Queue {
     /// Adds a task, or returns the existing one with the same source. True when new.
     /// A known task that was cancelled comes back: the same transaction stores the
     /// new contract, worker and priority, sets the state to queued, clears the
-    /// reason and records an event, and returns the same id with true. Every other
-    /// state stays untouched and returns false.
+    /// reason, deletes its old publication and records an event, and returns the
+    /// same id with true. Every other state stays untouched and returns false.
     pub fn add(&mut self, new: &New) -> Result<(i64, bool), String> {
         let contract = serde_json::to_string(new.contract).map_err(|e| e.to_string())?;
         let tx = self.write()?;
@@ -439,6 +439,9 @@ impl Queue {
                 params![contract, new.worker, new.priority, Queued.name(), id],
             )
             .map_err(text)?;
+            // The old branch and pull request belong to the cancelled attempt.
+            tx.execute("DELETE FROM publications WHERE task_id = ?1", [id])
+                .map_err(text)?;
             event(&tx, id, None, "added", new.source)?;
             tx.commit().map_err(text)?;
             return Ok((id, true));
@@ -1237,6 +1240,72 @@ mod tests {
         assert_eq!(kinds, ["added", "cancelled", "added"]);
         // It runs again as a new attempt of the same task.
         assert_eq!(claim(&mut q).unwrap().n, 1);
+    }
+
+    #[test]
+    fn adding_a_cancelled_task_forgets_its_old_publication() {
+        let (_home, mut q) = open();
+        let id = add(&mut q, "a", "'a'", 2);
+        let c = claim(&mut q).unwrap();
+        q.step(&c, Checking).unwrap();
+        q.finish(&c, &ending(Review)).unwrap();
+        q.reserve(id, "conyard/1-a", "c").unwrap();
+        q.record_pull_request(id, "https://github.com/o/r/pull/7")
+            .unwrap();
+        assert!(q.publication(id).unwrap().is_some());
+
+        q.decide(id, Cancelled, None).unwrap();
+        let again = New {
+            project: Path::new("/p"),
+            source: "test",
+            source_key: "a",
+            contract: &contract("'b'"),
+            worker: None,
+            priority: 2,
+        };
+        assert_eq!(q.add(&again).unwrap(), (id, true));
+        assert_eq!(q.publication(id).unwrap(), None);
+    }
+
+    #[test]
+    fn a_queued_or_waiting_task_keeps_its_publication() {
+        let (_home, mut q) = open();
+        let queued = add(&mut q, "queued", "'q'", 1);
+        let waiting = add(&mut q, "waiting", "'w'", 2);
+        // A queued task with a publication row, and one waiting for review.
+        q.db.execute(
+            "INSERT INTO publications (task_id, branch, commit_sha) VALUES (?1, 'b', 'c')",
+            [queued],
+        )
+        .unwrap();
+        let owner = Owner {
+            pid: 1,
+            started: "x".into(),
+        };
+        let c = q
+            .claim(Some(waiting), &owner, |_| Ok(("w".into(), "sha".into())))
+            .unwrap()
+            .unwrap();
+        q.step(&c, Checking).unwrap();
+        q.finish(&c, &ending(Review)).unwrap();
+        q.reserve(waiting, "conyard/2-w", "c").unwrap();
+
+        for (key, id, branch) in [("queued", queued, "b"), ("waiting", waiting, "conyard/2-w")] {
+            let again = New {
+                project: Path::new("/p"),
+                source: "test",
+                source_key: key,
+                contract: &contract("'other'"),
+                worker: None,
+                priority: 9,
+            };
+            assert_eq!(q.add(&again).unwrap(), (id, false));
+            assert_eq!(
+                q.publication(id).unwrap().unwrap().branch,
+                branch,
+                "task {id} lost its publication"
+            );
+        }
     }
 
     #[test]
