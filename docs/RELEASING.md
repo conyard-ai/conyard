@@ -1,6 +1,6 @@
 # Releasing Conyard
 
-`master` holds releases. Only the owner opens the release pull request, and only a person merges it. Never push straight to `develop` or `master`, force-push, or delete them ([AGENTS.md](../AGENTS.md), [GOVERNANCE.md](../GOVERNANCE.md)).
+`master` holds releases. Only a person merges the release pull request. Never push straight to `develop` or `master`, force-push, or delete them ([AGENTS.md](../AGENTS.md), [GOVERNANCE.md](../GOVERNANCE.md)).
 
 ## Version numbers
 
@@ -32,7 +32,7 @@ git push -u origin prepare-vX.Y.Z
 git checkout develop && git pull
 gh pr create --base master --head develop --title "Release vX.Y.Z"
 ```
-5. A person (the owner) checks green CI and merges with **Create a merge commit**, never squash or rebase (`git checkout master && git pull && git merge --no-ff develop && git push origin master` does the same).
+5. A person (the owner) checks green CI and merges with **Create a merge commit**, never squash or rebase.
 6. Tag the merge commit on `master`, then publish the GitHub release for that tag using this version's changelog section as notes:
 ```sh
 git tag -a vX.Y.Z -m "vX.Y.Z"
