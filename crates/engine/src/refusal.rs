@@ -100,6 +100,18 @@ fn classify(kind: &str, message: &str, status: Option<i64>) -> Refusal {
         }
         _ => {}
     }
+    if kind.contains("provider.no-route")
+        || words.contains("provider.no-route")
+        || words.trim_start().starts_with("model unavailable")
+        || any(
+            &words,
+            &["timed out", "timed_out", "timedout", "time out", "timeout"],
+        )
+        || kind.contains("timeout")
+        || kind.contains("timed_out")
+    {
+        return Refusal::ProviderDown;
+    }
     if any(&words, &["credit", "balance", "billing"])
         || any(&kind, &["credit", "billing", "payment"])
     {
