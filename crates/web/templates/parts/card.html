@@ -1,4 +1,4 @@
-<article class="card" data-id="{{ card.id }}" data-state="{{ card.state }}" aria-label="Task {{ card.id }}, P{{ card.priority }}, {{ card.goal }}, {{ card.project }}{% match card.worker %}{% when Some with (w) %}, {{ w }}{% when None %}{% endmatch %}">
+<article class="card" data-id="{{ card.id }}" data-state="{{ card.state }}" data-area="{{ card.area.as_deref().unwrap_or_default() }}" aria-label="Task {{ card.id }}, P{{ card.priority }}, {{ card.goal }}, {{ card.project }}{% match card.worker %}{% when Some with (w) %}, {{ w }}{% when None %}{% endmatch %}">
   <div class="card-top">
     <i class="dot{% if card.working %} dot--live{% endif %}" aria-hidden="true"></i><span class="visually-hidden">{{ card.label }}</span>
     <span class="id">#{{ card.id }}</span>
@@ -19,7 +19,7 @@
   </div>
   {% if card.area.is_some() || !card.kinds.is_empty() || card.more_kinds > 0 %}
   <div class="labels">
-    {% match card.area %}{% when Some with (a) %}<span class="tag area">{{ a }}</span>{% when None %}{% endmatch %}
+    {% match card.area %}{% when Some with (a) %}<a class="tag area" href="{{ card.area_href.as_deref().unwrap_or_default() }}">{{ a }}</a>{% when None %}{% endmatch %}
     {% for kind in card.kinds %}<span class="tag">{{ kind }}</span>{% endfor %}
     {% if card.more_kinds > 0 %}<span class="tag more">+{{ card.more_kinds }}</span>{% endif %}
   </div>
