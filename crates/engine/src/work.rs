@@ -39,6 +39,9 @@ pub fn stopping() -> bool {
 const FIRST_WAIT: Duration = Duration::from_secs(2);
 const MAX_WAIT: Duration = Duration::from_secs(60);
 
+/// What an old worker says when the database was made by a newer Conyard.
+const UPDATED: &str = "Conyard was updated. This worker ends, start it again.";
+
 /// Waits longer after each error in a row and says each message only once.
 /// Pure: no files, no state.
 struct Backoff {
@@ -229,14 +232,45 @@ pub fn work(watch: bool, publish: bool, only: Option<&str>) -> Result<bool, Stri
     }
     let mut queue = ready(&place)?;
     let owner = owner().map_err(blocked_why)?;
+    if work_loop(&place, &mut queue, &owner, watch, publish, only)? {
+        return Ok(true);
+    }
+    list_from(&queue, false)?;
+    if queue.tasks()?.iter().any(|t| t.state == State::Queued) && !stopping() {
+        println!(
+            "\nThe queued tasks wait, because a result in review changes the same files or a worker did not answer."
+        );
+    }
+    Ok(true)
+}
+
+/// Runs rounds of work on a prepared queue. True when this worker ended because a
+/// newer Conyard made the database, after printing the one line about it.
+fn work_loop(
+    place: &Place,
+    queue: &mut Queue,
+    owner: &Owner,
+    watch: bool,
+    publish: bool,
+    only: Option<&str>,
+) -> Result<bool, String> {
     let mut asked = Instant::now();
     let mut errors = Backoff::new();
     if publish {
-        publish_proven(&place, &mut queue)?;
-        sync_or_say(&mut queue);
+        publish_proven(place, queue)?;
+        sync_or_say(queue);
     }
     while !stopping() {
-        match next(&place, &mut queue, &owner, None, only) {
+        // An old worker must not take a task from a database made by a newer one.
+        if queue.from_newer()? {
+            println!("{UPDATED}");
+            return Ok(true);
+        }
+        match next(place, queue, owner, None, only) {
+            Err(Blocked::Ask(why)) if why == UPDATED => {
+                println!("{why}");
+                return Ok(true);
+            }
             Ok(true) => {
                 println!();
                 errors.success();
@@ -248,7 +282,7 @@ pub fn work(watch: bool, publish: bool, only: Option<&str>) -> Result<bool, Stri
                 thread::sleep(Duration::from_secs(2));
                 // A merged pull request frees its files for the next task.
                 if publish && asked.elapsed() > Duration::from_secs(60) {
-                    sync_or_say(&mut queue);
+                    sync_or_say(queue);
                     asked = Instant::now();
                 }
             }
@@ -260,18 +294,12 @@ pub fn work(watch: bool, publish: bool, only: Option<&str>) -> Result<bool, Stri
                 pause(wait);
             }
         }
-        recover(&place, &mut queue)?;
+        recover(place, queue)?;
         if publish {
-            publish_proven(&place, &mut queue)?;
+            publish_proven(place, queue)?;
         }
     }
-    list_from(&queue, false)?;
-    if queue.tasks()?.iter().any(|t| t.state == State::Queued) && !stopping() {
-        println!(
-            "\nThe queued tasks wait, because a result in review changes the same files or a worker did not answer."
-        );
-    }
-    Ok(true)
+    Ok(false)
 }
 
 /// Without a connection the work goes on, and the next try learns the same.
@@ -519,6 +547,22 @@ fn next(
     let patch = fs::metadata(&patch)
         .is_ok_and(|m| m.len() > 0)
         .then(|| patch.display().to_string());
+    if end_attempt(queue, &claim, result, patch.as_deref())? {
+        return Err(Blocked::Ask(UPDATED.into()));
+    }
+    Ok(true)
+}
+
+/// Ends a claimed task after an attempt. True when an error came from a database
+/// made by a newer Conyard: the task goes back with postpone and the time now,
+/// never to needs_you, so the new worker can take it at once.
+fn end_attempt(
+    queue: &mut Queue,
+    claim: &Claim,
+    result: Result<run::Done, String>,
+    patch: Option<&str>,
+) -> Result<bool, Blocked> {
+    let updated = result.is_err() && queue.from_newer().map_err(Blocked::Ask)?;
     // A task that stopped only because of the connection keeps its worker and gets another try.
     let later = match &result {
         Ok(done) => match &done.outcome {
@@ -547,21 +591,17 @@ fn next(
         },
         Err(why) => (State::NeedsYou, Some(why.as_str()), None),
     };
-    let ended = queue.renew(&claim).and_then(|()| {
-        if let (Some((why, _)), Some(pause)) = (later, pause) {
-            return queue.postpone(
-                &claim,
-                why,
-                unix_now().saturating_add(pause.as_secs() as i64),
-            );
+    let ended = queue.renew(claim).and_then(|()| {
+        if updated {
+            return queue.postpone(claim, UPDATED, unix_now());
         }
         queue.finish(
-            &claim,
+            claim,
             &Ending {
                 state,
                 reason,
                 session: progress.and_then(|p| p.session.as_deref()),
-                patch: patch.as_deref(),
+                patch,
                 tokens_in: progress.map_or(0, |p| p.tokens_in),
                 tokens_out: progress.map_or(0, |p| p.tokens_out),
             },
@@ -570,6 +610,9 @@ fn next(
     if let Err(why) = ended {
         // Cancelled, or taken over after a long sleep. The database already knows better.
         println!("The result is dropped: {why}.");
+        return Ok(false);
+    }
+    if updated {
         return Ok(true);
     }
     if let (Some((why, _)), Some(pause)) = (later, pause) {
@@ -578,7 +621,7 @@ fn next(
         println!("\nNEEDS YOU: {ask}");
     }
     result
-        .map(|_| true)
+        .map(|_| false)
         .map_err(|why| Blocked::Ask(format!("NEEDS YOU: {why}")))
 }
 
@@ -1150,6 +1193,83 @@ mod tests {
         assert!(why.contains("not an approved worker"), "{why}");
         assert_eq!(f.queue.task(unknown).unwrap().state, State::NeedsYou);
         assert_eq!(f.queue.postponements(unknown).unwrap(), 0);
+    }
+
+    fn db(f: &Fixture) -> rusqlite::Connection {
+        rusqlite::Connection::open(f.place.conyard_home.join("conyard.db")).unwrap()
+    }
+
+    fn version(f: &Fixture) -> i64 {
+        db(f)
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap()
+    }
+
+    fn raise_version(f: &Fixture, to: i64) {
+        db(f).pragma_update(None, "user_version", to).unwrap();
+    }
+
+    #[test]
+    fn an_old_worker_takes_nothing_when_the_database_is_newer() {
+        assert_eq!(
+            UPDATED,
+            "Conyard was updated. This worker ends, start it again."
+        );
+        let mut f = Fixture::new();
+        let id = f.add("newer");
+        raise_version(&f, version(&f) + 1);
+
+        assert!(work_loop(&f.place, &mut f.queue, &test_owner(), false, false, None).unwrap());
+        assert_eq!(f.queue.task(id).unwrap().state, State::Queued);
+        assert!(f.queue.attempts(id).unwrap().is_empty(), "it took nothing");
+    }
+
+    #[test]
+    fn an_error_after_an_update_postpones_now_instead_of_needing_you() {
+        let mut f = Fixture::new();
+        let id = f.add("updated");
+        let c = f.claim(id);
+        let before = unix_now();
+        raise_version(&f, version(&f) + 1);
+
+        assert!(end_attempt(&mut f.queue, &c, Err("the schema changed".into()), None).unwrap());
+        let task = f.queue.task(id).unwrap();
+        assert_eq!(task.state, State::Queued);
+        assert_eq!(task.reason.as_deref(), Some(UPDATED));
+        assert!(
+            task.not_before
+                .is_some_and(|at| (before..=unix_now()).contains(&at)),
+            "it must be ready for the new worker now"
+        );
+        assert_eq!(
+            f.queue.attempts(id).unwrap()[0].stop_reason.as_deref(),
+            Some(UPDATED)
+        );
+        let kinds: Vec<_> = f
+            .queue
+            .events(id)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.1)
+            .collect();
+        assert!(kinds.contains(&"postponed".to_string()));
+        assert!(!kinds.contains(&"needs_you".to_string()));
+    }
+
+    #[test]
+    fn an_equal_version_keeps_the_worker_and_its_needs_you() {
+        let mut f = Fixture::new();
+        let equal = version(&f);
+        raise_version(&f, equal);
+        assert!(!work_loop(&f.place, &mut f.queue, &test_owner(), false, false, None).unwrap());
+
+        let id = f.add("equal");
+        let c = f.claim(id);
+        assert_eq!(
+            end_attempt(&mut f.queue, &c, Err("the agent failed".into()), None).unwrap_err(),
+            Blocked::Ask("NEEDS YOU: the agent failed".into())
+        );
+        assert_eq!(f.queue.task(id).unwrap().state, State::NeedsYou);
     }
 
     #[test]
