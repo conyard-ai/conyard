@@ -47,8 +47,15 @@ impl Place {
     }
 
     /// The named worker, or the first one that can run tasks. Never swaps silently.
+    /// `Err(None)` means the named worker does not answer: try the same task later.
+    pub fn worker_or_later(&self, name: Option<&str>) -> Result<&Worker, Option<String>> {
+        self.choose_or_later(name, |w| self.reply(w))
+    }
+
+    /// The named worker, or the first one that can run tasks. Never swaps silently.
     pub fn worker(&self, name: Option<&str>) -> Result<&Worker, String> {
-        self.choose(name, |w| self.reply(w))
+        self.worker_or_later(name)
+            .map_err(|why| silent_why(name, why))
     }
 
     /// The worker for a review. Only here a direct one may be named, since it just reads.
@@ -62,23 +69,33 @@ impl Place {
         self.worker(name)
     }
 
+    #[cfg(test)]
     fn choose(
         &self,
         name: Option<&str>,
         ask: impl Fn(&Worker) -> Reply,
     ) -> Result<&Worker, String> {
+        self.choose_or_later(name, ask)
+            .map_err(|why| silent_why(name, why))
+    }
+
+    fn choose_or_later(
+        &self,
+        name: Option<&str>,
+        ask: impl Fn(&Worker) -> Reply,
+    ) -> Result<&Worker, Option<String>> {
         // Asking a model directly has no tools yet, so it cannot change files.
         let able = |w: &Worker| w.cli == Cli::Opencode && !w.direct;
-        let refused = |w: &Worker| format!("{} {}", w.name, runner::LOGIN_REFUSED);
+        let refused = |w: &Worker| Some(format!("{} {}", w.name, runner::LOGIN_REFUSED));
         if let Some(name) = name {
-            let worker = self.settings.approved(name)?;
+            let worker = self.settings.approved(name).map_err(Some)?;
             if !able(worker) {
-                return Err(format!("{} cannot run tasks yet", worker.name));
+                return Err(Some(format!("{} cannot run tasks yet", worker.name)));
             }
             return match ask(worker) {
                 Reply::Ready => Ok(worker),
                 Reply::Refused => Err(refused(worker)),
-                Reply::Silent => Err(format!("{} does not answer. Is it running?", worker.name)),
+                Reply::Silent => Err(None),
             };
         }
         for worker in self.settings.workers.iter().filter(|w| able(w)) {
@@ -90,7 +107,9 @@ impl Place {
                 Reply::Silent => {}
             }
         }
-        Err("no approved model can work now. Choose one with `conyard setup`".into())
+        Err(Some(
+            "no approved model can work now. Choose one with `conyard setup`".into(),
+        ))
     }
 
     /// Only a model on a machine of the user is asked. A hosted one counts as ready.
@@ -114,6 +133,15 @@ impl Place {
     pub fn locks_hold(&self) -> Result<(), String> {
         locks_hold(&self.home, &self.conyard_home, &new_id())
     }
+}
+
+fn silent_why(name: Option<&str>, why: Option<String>) -> String {
+    why.unwrap_or_else(|| {
+        format!(
+            "{} does not answer. Is it running?",
+            name.unwrap_or("The worker")
+        )
+    })
 }
 
 /// The user's own key for this provider, when they gave Conyard one.
@@ -669,6 +697,40 @@ mod tests {
         let why = choose(Some("mine"), Reply::Silent).unwrap_err();
         assert!(why.contains("does not answer"), "{why}");
         assert_eq!(choose(Some("hosted"), Reply::Refused).unwrap(), "hosted");
+    }
+
+    #[test]
+    fn worker_or_later_says_none_only_for_a_silent_named_worker() {
+        let settings = "[[workers]]\nname='mine'\ncli='opencode'\nmodel='a/b'\nlocal=true\n";
+        let place = Place {
+            home: "/".into(),
+            conyard_home: "/".into(),
+            settings: toml::from_str(settings).unwrap(),
+        };
+        let choose = |name, reply| {
+            place
+                .choose_or_later(name, |_| reply)
+                .map(|w| w.name.clone())
+        };
+        assert_eq!(choose(Some("mine"), Reply::Silent), Err(None));
+        assert!(
+            choose(Some("mine"), Reply::Refused)
+                .unwrap_err()
+                .unwrap()
+                .contains("refused the login")
+        );
+        assert!(
+            choose(Some("unknown"), Reply::Ready)
+                .unwrap_err()
+                .unwrap()
+                .contains("not an approved worker")
+        );
+        assert!(
+            choose(None, Reply::Silent)
+                .unwrap_err()
+                .unwrap()
+                .contains("no approved model")
+        );
     }
 
     #[test]

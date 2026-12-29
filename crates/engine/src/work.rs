@@ -5,7 +5,7 @@ use crate::{
     process::{self, Family},
     project::Project,
     publish,
-    queue::{Claim, Ending, New, Owner, Queue, RENEW, State, Task},
+    queue::{Blocked, Claim, Ending, New, Owner, Queue, RENEW, State, Task},
     run::{self, Halt, Place},
     runner,
     workspace::{Workspace, git},
@@ -91,6 +91,16 @@ fn later_line(id: i64, why: &str, pause: Duration) -> String {
         "Task {id} tries again in {} min because {why}.",
         pause.as_secs() / 60
     )
+}
+
+fn later_give_up(why: &str, tries: i64) -> String {
+    format!("{why}; tried {tries} times in a row, so check the connection and retry")
+}
+
+fn blocked_why(blocked: Blocked) -> String {
+    match blocked {
+        Blocked::Ask(why) | Blocked::Later(why, _) => why,
+    }
 }
 
 fn unix_now() -> i64 {
@@ -188,6 +198,7 @@ pub fn run(file: &Path, dir: &Path, worker: Option<&str>) -> Result<bool, String
     let place = Place::find()?;
     let (contract, project) = read(&place, file, dir, worker)?;
     let mut queue = ready(&place)?;
+    let owner = owner().map_err(blocked_why)?;
     let (id, _) = queue.add(&New {
         project: &project.root,
         source: "run",
@@ -196,7 +207,7 @@ pub fn run(file: &Path, dir: &Path, worker: Option<&str>) -> Result<bool, String
         worker,
         priority: 0,
     })?;
-    if !next(&place, &mut queue, Some(id), None)? {
+    if !next(&place, &mut queue, &owner, Some(id), None).map_err(blocked_why)? {
         println!("Task {id} waits, because another task is changing the same files.");
     }
     Ok(queue.task(id)?.state == State::Review)
@@ -207,11 +218,15 @@ pub fn run(file: &Path, dir: &Path, worker: Option<&str>) -> Result<bool, String
 /// named worker run with it.
 pub fn work(watch: bool, publish: bool, only: Option<&str>) -> Result<bool, String> {
     let place = Place::find()?;
-    // The named worker must be approved and able before any task runs.
-    if let Some(name) = only {
-        place.worker(Some(name))?;
+    // The named worker must be approved and able before any task runs. When it only
+    // fails to answer, its tasks wait in the queue and try again by themselves.
+    if let Some(name) = only
+        && let Err(Some(why)) = place.worker_or_later(Some(name))
+    {
+        return Err(why);
     }
     let mut queue = ready(&place)?;
+    let owner = owner().map_err(blocked_why)?;
     let mut asked = Instant::now();
     let mut errors = Backoff::new();
     if publish {
@@ -219,12 +234,15 @@ pub fn work(watch: bool, publish: bool, only: Option<&str>) -> Result<bool, Stri
         sync_or_say(&mut queue);
     }
     while !stopping() {
-        match next(&place, &mut queue, None, only) {
+        match next(&place, &mut queue, &owner, None, only) {
             Ok(true) => {
                 println!();
                 errors.success();
             }
-            Ok(false) if watch => {
+            Ok(false) | Err(Blocked::Later(_, _)) => {
+                if !watch {
+                    break;
+                }
                 thread::sleep(Duration::from_secs(2));
                 // A merged pull request frees its files for the next task.
                 if publish && asked.elapsed() > Duration::from_secs(60) {
@@ -232,8 +250,7 @@ pub fn work(watch: bool, publish: bool, only: Option<&str>) -> Result<bool, Stri
                     asked = Instant::now();
                 }
             }
-            Ok(false) => break,
-            Err(why) => {
+            Err(Blocked::Ask(why)) => {
                 let (wait, fresh) = errors.error(&why);
                 if fresh {
                     println!("{why}\n");
@@ -407,36 +424,70 @@ fn named(place: &Place, only: Option<&str>) -> Result<Option<(String, String)>, 
     .transpose()
 }
 
+fn owner() -> Result<Owner, Blocked> {
+    let pid = std::process::id();
+    Ok(Owner {
+        pid,
+        started: process::started(pid)
+            .ok_or_else(|| Blocked::Ask("cannot read when Conyard started".into()))?,
+    })
+}
+
 /// Runs the next task. False when none may run now. `only` is the worker named
 /// by `--only`: tasks that name another worker are left queued and block nothing.
+/// A silent worker's task waits in the queue and tries again after `later_pause`.
 fn next(
     place: &Place,
     queue: &mut Queue,
+    owner: &Owner,
     id: Option<i64>,
     only: Option<&str>,
-) -> Result<bool, String> {
-    let pid = std::process::id();
-    let owner = Owner {
-        pid,
-        started: process::started(pid).ok_or("cannot read when Conyard started")?,
-    };
+) -> Result<bool, Blocked> {
     let named = named(place, only)?;
     let chosen = RefCell::new(None);
-    let claim = queue.claim_only(
+    let silent = RefCell::new(None);
+    let claim = match queue.claim_only(
         id,
         named
             .as_ref()
             .map(|(name, model)| (name.as_str(), model.as_str())),
-        &owner,
+        owner,
         |task| {
-            let project = run::open_enabled(Path::new(&task.project), &place.conyard_home)?;
             // A task without a named worker runs with the one named by `--only`.
-            let worker = place.worker(task.worker.as_deref().or(only))?;
+            let name = task.worker.as_deref().or(only);
+            let worker = match place.worker_or_later(name) {
+                Ok(worker) => worker,
+                Err(Some(why)) => return Err(Blocked::Ask(why)),
+                Err(None) => {
+                    let why = format!(
+                        "{} does not answer. Is it running?",
+                        name.unwrap_or("the worker")
+                    );
+                    let tries = Queue::open_read_only(&place.conyard_home)
+                        .map_err(Blocked::Ask)?
+                        .postponements(task.id)
+                        .map_err(Blocked::Ask)?;
+                    let Some(pause) = later_pause(tries) else {
+                        return Err(Blocked::Ask(later_give_up(&why, tries)));
+                    };
+                    let until = unix_now().saturating_add(pause.as_secs() as i64);
+                    *silent.borrow_mut() = Some((task.id, why.clone(), pause, until));
+                    return Err(Blocked::Later(why, until));
+                }
+            };
+            let project = run::open_enabled(Path::new(&task.project), &place.conyard_home)?;
             let found = (worker.name.clone(), project.base_sha.clone());
             *chosen.borrow_mut() = Some((project, worker));
             Ok(found)
         },
-    )?;
+    ) {
+        Ok(claim) => claim,
+        Err(why) => return Err(Blocked::Ask(why)),
+    };
+    if let Some((id, why, pause, until)) = silent.into_inner() {
+        println!("{}", later_line(id, &why, pause));
+        return Err(Blocked::Later(why, until));
+    }
     let (Some(claim), Some((project, worker))) = (claim, chosen.into_inner()) else {
         return Ok(false);
     };
@@ -469,11 +520,8 @@ fn next(
         _ => None,
     };
     let pause = later.and_then(|(_, tries)| later_pause(tries));
-    let ask_later = later.and_then(|(why, tries)| {
-        (pause.is_none()).then(|| {
-            format!("{why}; tried {tries} times in a row, so check the connection and retry")
-        })
-    });
+    let ask_later =
+        later.and_then(|(why, tries)| (pause.is_none()).then(|| later_give_up(why, tries)));
     let (state, reason, progress) = match &result {
         Ok(d) => match &d.outcome {
             Ok(_) => (State::Review, None, Some(&d.progress)),
@@ -523,7 +571,7 @@ fn next(
     }
     result
         .map(|_| true)
-        .map_err(|why| format!("NEEDS YOU: {why}"))
+        .map_err(|why| Blocked::Ask(format!("NEEDS YOU: {why}")))
 }
 
 fn keep_alive(place: &Place, claim: &Claim, lost: &AtomicBool, done: &AtomicBool) {
@@ -849,6 +897,13 @@ mod tests {
     const OLD: Duration = Duration::from_secs(31 * 24 * 60 * 60);
     const RECENT: Duration = Duration::from_secs(2 * 24 * 60 * 60);
 
+    fn test_owner() -> Owner {
+        Owner {
+            pid: 1,
+            started: "x".into(),
+        }
+    }
+
     #[test]
     fn is_open_covers_all_nine_states() {
         let cases = [
@@ -895,6 +950,10 @@ mod tests {
         }
 
         fn add(&mut self, key: &str) -> i64 {
+            self.add_for(key, None)
+        }
+
+        fn add_for(&mut self, key: &str, worker: Option<&str>) -> i64 {
             let text = format!("goal='g'\ndone_when='d'\nkind='code'\npaths=['{key}']");
             let contract = Contract::parse(&text).unwrap();
             self.queue
@@ -903,7 +962,7 @@ mod tests {
                     source: "test",
                     source_key: key,
                     contract: &contract,
-                    worker: None,
+                    worker,
                     priority: 0,
                 })
                 .unwrap()
@@ -997,6 +1056,73 @@ mod tests {
         assert_eq!(found, Some(("mine".into(), "a/b".into())));
         assert_eq!(named(&f.place, None), Ok(None));
         assert!(named(&f.place, Some("unknown")).is_err());
+    }
+
+    #[test]
+    fn a_silent_named_worker_waits_in_the_queue_and_tries_again() {
+        let mut f = Fixture::new();
+        // A local worker with no provider configured does not answer.
+        f.place.settings =
+            toml::from_str("[[workers]]\nname='mine'\ncli='opencode'\nmodel='a/b'\nlocal=true\n")
+                .unwrap();
+        let id = f.add_for("silent", Some("mine"));
+        let before = unix_now();
+        for (n, secs) in [(1, 60), (2, 120)] {
+            let blocked = next(&f.place, &mut f.queue, &test_owner(), Some(id), None).unwrap_err();
+            let Blocked::Later(why, until) = blocked else {
+                panic!("a silent worker should try again later: {blocked:?}");
+            };
+            assert!(why.contains("mine does not answer"), "{why}");
+            assert!(
+                (before + secs..=unix_now() + secs).contains(&until),
+                "{until}"
+            );
+            assert_eq!(f.queue.postponements(id).unwrap(), n);
+            assert_eq!(f.queue.task(id).unwrap().state, State::Queued);
+        }
+        for _ in 3..=8 {
+            assert!(matches!(
+                next(&f.place, &mut f.queue, &test_owner(), Some(id), None),
+                Err(Blocked::Later(_, _))
+            ));
+        }
+        let blocked = next(&f.place, &mut f.queue, &test_owner(), Some(id), None).unwrap_err();
+        let Blocked::Ask(why) = blocked else {
+            panic!("too many postponements must ask: {blocked:?}");
+        };
+        assert!(why.contains("tried 8 times in a row"), "{why}");
+        assert_eq!(f.queue.task(id).unwrap().state, State::NeedsYou);
+    }
+
+    #[test]
+    fn a_refused_login_and_an_unknown_worker_ask_without_postponing() {
+        let mut f = Fixture::new();
+        f.place.settings =
+            toml::from_str("[[workers]]\nname='mine'\ncli='opencode'\nmodel='a/b'\nlocal=true\n")
+                .unwrap();
+        // A key with a control character is refused before any network call.
+        fs::write(
+            f.place.home.join("opencode.json"),
+            r#"{"providers":{"a":{"settings":{"baseURL":"http://127.0.0.1:9","apiKey":"bad\nkey"}}}}"#,
+        )
+        .unwrap();
+        let refused = f.add_for("refused", Some("mine"));
+        let blocked = next(&f.place, &mut f.queue, &test_owner(), Some(refused), None).unwrap_err();
+        let Blocked::Ask(why) = blocked else {
+            panic!("a refused login must ask: {blocked:?}");
+        };
+        assert!(why.contains("refused the login"), "{why}");
+        assert_eq!(f.queue.task(refused).unwrap().state, State::NeedsYou);
+        assert_eq!(f.queue.postponements(refused).unwrap(), 0);
+
+        let unknown = f.add_for("unknown", Some("nobody"));
+        let blocked = next(&f.place, &mut f.queue, &test_owner(), Some(unknown), None).unwrap_err();
+        let Blocked::Ask(why) = blocked else {
+            panic!("an unknown worker must ask: {blocked:?}");
+        };
+        assert!(why.contains("not an approved worker"), "{why}");
+        assert_eq!(f.queue.task(unknown).unwrap().state, State::NeedsYou);
+        assert_eq!(f.queue.postponements(unknown).unwrap(), 0);
     }
 
     #[test]
