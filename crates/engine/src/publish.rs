@@ -840,6 +840,15 @@ mod tests {
     }
 
     #[test]
+    fn a_commit_that_deletes_every_file_is_refused() {
+        // It happened when two processes shared one index file.
+        let r = Repo::new(&[("a", "one\n"), ("b", "two\n")]);
+        let patch = r.patch(&r.tree(&[("a", "one\n"), ("b", "three\n")]), "one.patch");
+        let nothing = r.commit(EMPTY_TREE);
+        assert!(matches_patch(&r.root, &r.base, &nothing, &patch).is_err());
+    }
+
+    #[test]
     fn one_file_too_many_is_refused_before_reserving() {
         let r = Repo::new(&[("a", "one\n"), ("b", "two\n")]);
         let patch = r.patch(&r.tree(&[("a", "one\n"), ("b", "three\n")]), "one.patch");
