@@ -44,6 +44,94 @@ pub fn choose(folder: &Path, contract: &Contract) -> Result<Vec<Part>, String> {
     Ok(parts)
 }
 
+/// Joins parts into one text of at most `max_bytes` bytes, each under a heading with its name.
+/// Text is cut only between paragraphs. A final line reports how many parts were cut or left
+/// out, unless that line does not fit.
+pub fn join(parts: &[Part], max_bytes: usize) -> String {
+    let mut reserve = 0;
+    loop {
+        let (mut text, cut) = build(parts, max_bytes.saturating_sub(reserve));
+        if cut == 0 {
+            return text;
+        }
+        let line = note(cut);
+        if text.len() + line.len() <= max_bytes {
+            text.push_str(&line);
+            return text;
+        }
+        // Leave room for the note and try again; its digit count may grow with `cut`.
+        if line.len() == reserve || line.len() > max_bytes {
+            return text;
+        }
+        reserve = line.len();
+    }
+}
+
+fn note(cut: usize) -> String {
+    format!(
+        "[{} {} cut or left out]\n",
+        cut,
+        if cut == 1 { "part" } else { "parts" }
+    )
+}
+
+/// Appends whole headings and paragraphs while they fit in `budget`.
+/// Returns the text and the number of parts cut or left out.
+fn build(parts: &[Part], budget: usize) -> (String, usize) {
+    let mut out = String::new();
+    let mut cut = 0;
+    for part in parts {
+        let heading = format!("## {}\n\n", part.name);
+        let paras = paragraphs(&part.text);
+        let mut size = heading.len();
+        let mut added = 0;
+        for para in &paras {
+            let next = size + para.len() + 2;
+            if out.len() + next > budget {
+                break;
+            }
+            size = next;
+            added += 1;
+        }
+        // A heading without any paragraph is no use, so leave the whole part out.
+        if added == 0 {
+            cut += 1;
+            continue;
+        }
+        out.push_str(&heading);
+        for para in &paras[..added] {
+            out.push_str(para);
+            out.push_str("\n\n");
+        }
+        if added < paras.len() {
+            cut += 1;
+        }
+    }
+    (out, cut)
+}
+
+/// Splits text into paragraphs at blank lines, keeping lines of one paragraph together.
+fn paragraphs(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            if !current.is_empty() {
+                out.push(std::mem::take(&mut current));
+            }
+        } else {
+            if !current.is_empty() {
+                current.push('\n');
+            }
+            current.push_str(line);
+        }
+    }
+    if !current.is_empty() {
+        out.push(current);
+    }
+    out
+}
+
 /// Folder names in the task's paths, skipping globs and file names.
 fn folders(contract: &Contract) -> Vec<String> {
     let mut out = Vec::new();
@@ -427,5 +515,79 @@ mod tests {
         )
         .unwrap();
         assert!(choose(&folder, &c).unwrap().is_empty());
+    }
+
+    #[test]
+    fn join_never_exceeds_limit() {
+        let parts: Vec<Part> = (0..8)
+            .map(|i| Part {
+                name: match i % 4 {
+                    0 => "a.md".into(),
+                    1 => format!("knowledge/日本語-note-{i}.md"),
+                    2 => format!("playbooks/very-long-name-for-part-{i}.md"),
+                    _ => format!("map.md: café §{i}"),
+                },
+                text: match i % 3 {
+                    0 => "First paragraph.\nSecond with é and 日本語.\n\nThird paragraph.\n".into(),
+                    1 => format!("{}\n\n{}", "x".repeat(120), "y".repeat(200)),
+                    _ => "One long paragraph without a blank line.\n".repeat(5),
+                },
+            })
+            .collect();
+        for count in 1..=parts.len() {
+            for max in 0..=900 {
+                let text = join(&parts[..count], max);
+                assert!(
+                    text.len() <= max,
+                    "{count} parts, limit {max}, got {} bytes",
+                    text.len()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn join_keeps_everything_when_it_fits() {
+        let parts = vec![
+            Part {
+                name: "strategy.md".into(),
+                text: "Always check.\n\nKeep it small.\n".into(),
+            },
+            Part {
+                name: "map.md".into(),
+                text: "Code lives in `src/`.\n".into(),
+            },
+        ];
+        assert_eq!(
+            join(&parts, 1000),
+            "## strategy.md\n\nAlways check.\n\nKeep it small.\n\n\
+             ## map.md\n\nCode lives in `src/`.\n\n"
+        );
+    }
+
+    #[test]
+    fn join_cuts_only_between_paragraphs_and_counts() {
+        let parts = vec![
+            Part {
+                name: "a.md".into(),
+                text: "one\n\n".repeat(20),
+            },
+            Part {
+                name: "b.md".into(),
+                text: "two\n\n".repeat(20),
+            },
+        ];
+        let line = "[2 parts cut or left out]\n";
+        let text = join(&parts, 100);
+        assert!(text.len() <= 100);
+        assert!(text.ends_with(line));
+        for block in text.strip_suffix(line).unwrap().split("\n\n") {
+            assert!(
+                block.is_empty() || block == "## a.md" || block == "one",
+                "unexpected block: {block:?}"
+            );
+        }
+        assert_eq!(join(&parts, 0), "");
+        assert_eq!(join(&parts, 10_000).matches("one").count(), 20);
     }
 }
