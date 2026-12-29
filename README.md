@@ -137,7 +137,7 @@ bug = true
 | 1 | Needs you, with the reason |
 | 2 | Conyard could not run |
 
-Patches and logs are kept in `~/.conyard/runs`. More options are in [docs/task.example.toml](docs/task.example.toml).
+Patches and logs are kept in `~/.conyard/runs`. More options are in [docs/task.example.toml](docs/task.example.toml). Every command and an example of each are in [docs/COMMANDS.md](docs/COMMANDS.md).
 
 Common messages and what to do about them are in [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
 
