@@ -82,6 +82,17 @@ any → needs_you   any → cancelled
 
 Raw agent output is a file per attempt, `runs/<task>/<n>/events.jsonl`. Keep 30 days.
 
+### Keys of providers
+
+A user may add keys of model providers for temporary workers (#212).
+
+- **The key itself** lives in the key store of the system. On macOS that is the user's login keychain, written and read with the system's own `security` program. The key goes in through its input, never through its arguments.
+- **The database** knows only the name, the provider, the last four characters, dates and limits. Nothing in it is worth stealing.
+- **On a server without a key store**, the key is in a file, encrypted with an established library and a new random value for each write. The master key is in a second file that only the user can read. Someone who copies both files has the keys, so backups leave the master key out.
+- **No salted hash:** that fits passwords, which are only compared. A key must be readable again.
+- **Who reads it:** only Conyard, right before an attempt. The attempt gets the one key of its own provider, as with other logins, and the copy goes away with it. The agent lock forbids `security` and hides the user's folders. The check lock has no network and never gets a key.
+- **What stays possible:** another program of the same user could ask the key store too, and a hijacked agent could leak the one key it was lent. So a key should have a limit at its provider, and removing it in Conyard does not cancel it there.
+
 ## 5. Project folder
 
 Every project carries its own `.conyard/` folder in its git, so the project can move to another machine or be imported later and any agent has what it needs. Nothing in it may depend on this Mac: no absolute paths, logins or secrets.
