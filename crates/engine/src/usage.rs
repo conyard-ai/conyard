@@ -411,6 +411,114 @@ fn add_token(sum: Option<u64>, value: Option<u64>) -> Option<u64> {
     }
 }
 
+/// Where the numbers of an [`Outlook`] came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// A provider report whose reset is still ahead.
+    Reported,
+    /// Our own counted requests against a known limit.
+    Estimated,
+    /// No current report and no known limit: nothing is guessed.
+    Unknown,
+}
+
+/// How much of a worker's allowance is left, and how many more tasks fit in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outlook {
+    /// Percent of the tightest allowance still left, when known.
+    pub left_percent: Option<u8>,
+    /// More runs that fit at the average use of one run, rounded down.
+    /// `None` when there was no run to average.
+    pub more: Option<u64>,
+    /// Unix seconds when the reported allowance resets, when ahead of `now`.
+    pub resets_at: Option<i64>,
+    pub source: Source,
+}
+
+/// Predicts how many more tasks a worker can do before its limit (PLAN section 6).
+///
+/// A report with a reset still ahead wins: the tightest of requests and tokens
+/// counts. Without one, a known limit in requests minus our counted requests is
+/// used. Otherwise nothing is guessed. `more` divides what is left by the
+/// average use of one run, rounded down, and is `None` without any run.
+pub fn outlook(
+    left: Option<&Left>,
+    used: &Total,
+    runs: u64,
+    known_limit: Option<u64>,
+    now: i64,
+) -> Outlook {
+    if let Some(report) = left.filter(|l| l.resets_at.is_some_and(|at| at > now)) {
+        let tokens_used = used
+            .tokens_in
+            .zip(used.tokens_out)
+            .and_then(|(input, output)| input.checked_add(output));
+        let req_percent = report
+            .requests
+            .zip(report.requests_limit.filter(|n| *n > 0))
+            .map(|(left, limit)| percent_left(left, limit));
+        let tok_percent = report
+            .tokens
+            .zip(report.tokens_limit.filter(|n| *n > 0))
+            .map(|(left, limit)| percent_left(left, limit));
+        return Outlook {
+            left_percent: tighter(req_percent, tok_percent),
+            more: tighter(
+                more_runs(report.requests, Some(used.requests), runs),
+                more_runs(report.tokens, tokens_used, runs),
+            ),
+            resets_at: report.resets_at,
+            source: Source::Reported,
+        };
+    }
+
+    if let Some(limit) = known_limit {
+        let left_requests = limit.saturating_sub(used.requests);
+        let left_percent = (limit > 0).then(|| percent_left(left_requests, limit));
+        return Outlook {
+            left_percent,
+            more: more_runs(Some(left_requests), Some(used.requests), runs),
+            resets_at: None,
+            source: Source::Estimated,
+        };
+    }
+
+    Outlook {
+        left_percent: None,
+        more: None,
+        resets_at: None,
+        source: Source::Unknown,
+    }
+}
+
+fn percent_left(left: u64, limit: u64) -> u8 {
+    ((left as u128 * 100 / limit as u128).min(100)) as u8
+}
+
+fn more_runs(left: Option<u64>, used: Option<u64>, runs: u64) -> Option<u64> {
+    if runs == 0 {
+        return None;
+    }
+    let left = left?;
+    if left == 0 {
+        return Some(0);
+    }
+    let used = used?;
+    if used == 0 {
+        return None;
+    }
+    let more = left as u128 * runs as u128 / used as u128;
+    Some(u64::try_from(more).unwrap_or(u64::MAX))
+}
+
+fn tighter<T: Ord>(a: Option<T>, b: Option<T>) -> Option<T> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, None) => a,
+        (None, b) => b,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -966,6 +1074,205 @@ mod tests {
                 left(&hdr(&[("retry-after", raw)]), now),
                 Left::default(),
                 "should reject {raw}"
+            );
+        }
+    }
+
+    fn report(
+        requests: Option<u64>,
+        requests_limit: Option<u64>,
+        tokens: Option<u64>,
+        tokens_limit: Option<u64>,
+        resets_at: Option<i64>,
+    ) -> Left {
+        Left {
+            requests,
+            requests_limit,
+            tokens,
+            tokens_limit,
+            resets_at,
+        }
+    }
+
+    fn spent(requests: u64, tokens_in: Option<u64>, tokens_out: Option<u64>) -> Total {
+        Total {
+            requests,
+            refused: 0,
+            tokens_in,
+            tokens_out,
+        }
+    }
+
+    fn want(
+        left_percent: Option<u8>,
+        more: Option<u64>,
+        resets_at: Option<i64>,
+        source: Source,
+    ) -> Outlook {
+        Outlook {
+            left_percent,
+            more,
+            resets_at,
+            source,
+        }
+    }
+
+    #[test]
+    fn outlook_covers_reported_estimated_unknown_used_up_and_zero_runs() {
+        let now = 1_000;
+        let ahead = Some(now + 600);
+        let known = spent(4, Some(1_000), Some(500));
+        type Case<'a> = (&'a str, Option<Left>, Total, u64, Option<u64>, Outlook);
+        let cases: Vec<Case<'_>> = vec![
+            (
+                "reported, requests tighter",
+                Some(report(
+                    Some(10),
+                    Some(100),
+                    Some(90_000),
+                    Some(100_000),
+                    ahead,
+                )),
+                known.clone(),
+                2,
+                Some(100),
+                want(Some(10), Some(5), ahead, Source::Reported),
+            ),
+            (
+                "reported, tokens tighter",
+                Some(report(
+                    Some(90),
+                    Some(100),
+                    Some(1_000),
+                    Some(100_000),
+                    ahead,
+                )),
+                known.clone(),
+                2,
+                Some(100),
+                want(Some(1), Some(1), ahead, Source::Reported),
+            ),
+            (
+                "reported, limit used up",
+                Some(report(
+                    Some(0),
+                    Some(100),
+                    Some(10_000),
+                    Some(100_000),
+                    ahead,
+                )),
+                known.clone(),
+                2,
+                Some(100),
+                want(Some(0), Some(0), ahead, Source::Reported),
+            ),
+            (
+                "reported, unknown token use does not become zero",
+                Some(report(
+                    Some(40),
+                    Some(100),
+                    Some(90_000),
+                    Some(100_000),
+                    ahead,
+                )),
+                spent(4, None, Some(500)),
+                2,
+                Some(100),
+                want(Some(40), Some(20), ahead, Source::Reported),
+            ),
+            (
+                "reported, missing limit is not guessed",
+                Some(report(Some(8), None, None, None, ahead)),
+                known.clone(),
+                2,
+                Some(100),
+                want(None, Some(4), ahead, Source::Reported),
+            ),
+            (
+                "reported, no runs means no prediction",
+                Some(report(
+                    Some(10),
+                    Some(100),
+                    Some(90_000),
+                    Some(100_000),
+                    ahead,
+                )),
+                known.clone(),
+                0,
+                Some(100),
+                want(Some(10), None, ahead, Source::Reported),
+            ),
+            (
+                "reset in the past does not count, known limit estimates",
+                Some(report(Some(50), Some(100), None, None, Some(now - 100))),
+                spent(6, None, None),
+                2,
+                Some(20),
+                want(Some(70), Some(4), None, Source::Estimated),
+            ),
+            (
+                "reset exactly now does not count",
+                Some(report(Some(50), Some(100), None, None, Some(now))),
+                spent(6, None, None),
+                2,
+                None,
+                want(None, None, None, Source::Unknown),
+            ),
+            (
+                "estimated from a known limit",
+                None,
+                spent(6, None, None),
+                2,
+                Some(20),
+                want(Some(70), Some(4), None, Source::Estimated),
+            ),
+            (
+                "estimated, limit used up",
+                None,
+                spent(20, None, None),
+                4,
+                Some(20),
+                want(Some(0), Some(0), None, Source::Estimated),
+            ),
+            (
+                "estimated, past the limit",
+                None,
+                spent(25, None, None),
+                5,
+                Some(20),
+                want(Some(0), Some(0), None, Source::Estimated),
+            ),
+            (
+                "estimated, zero limit gives no percentage",
+                None,
+                spent(0, None, None),
+                2,
+                Some(0),
+                want(None, Some(0), None, Source::Estimated),
+            ),
+            (
+                "estimated, no runs means no prediction",
+                None,
+                spent(6, None, None),
+                0,
+                Some(20),
+                want(Some(70), None, None, Source::Estimated),
+            ),
+            (
+                "unknown without a current report or known limit",
+                None,
+                known,
+                2,
+                None,
+                want(None, None, None, Source::Unknown),
+            ),
+        ];
+
+        for (name, left, used, runs, limit, expected) in cases {
+            assert_eq!(
+                outlook(left.as_ref(), &used, runs, limit, now),
+                expected,
+                "case: {name}"
             );
         }
     }
