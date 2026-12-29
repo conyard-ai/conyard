@@ -6,6 +6,7 @@ use crate::view::{
 };
 use askama::Template;
 use conyard_engine::{overview, queue};
+use std::collections::HashMap;
 
 /// Done stays short, so old merged work does not push the board down.
 pub const DONE_LIMIT: usize = 20;
@@ -172,24 +173,32 @@ struct Live<'a> {
     strip: &'a Strip<'a>,
 }
 
-/// The plain text for every task a worker does now.
-fn task_line(tasks: &[i64]) -> String {
-    match tasks {
-        [] => "No task".into(),
-        [id] => format!("Task #{id}"),
-        ids => format!(
-            "Tasks {}",
-            ids.iter()
-                .map(|id| format!("#{id}"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
+/// The plain text for every task a worker does now: `#57 router`, `#58`, and so on.
+fn task_line(tasks: &[i64], areas: &HashMap<i64, String>) -> String {
+    if tasks.is_empty() {
+        return "No task".into();
     }
+    tasks
+        .iter()
+        .map(|id| match areas.get(id) {
+            Some(area) => format!("#{id} {area}"),
+            None => format!("#{id}"),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// What each worker does now, in the order of the settings.
 fn current(data: &overview::Overview) -> Vec<String> {
-    data.workers.iter().map(|w| task_line(&w.tasks)).collect()
+    let areas: HashMap<i64, String> = data
+        .cards
+        .iter()
+        .filter_map(|c| card::sort_labels(&c.labels).0.map(|area| (c.id, area)))
+        .collect();
+    data.workers
+        .iter()
+        .map(|w| task_line(&w.tasks, &areas))
+        .collect()
 }
 
 fn strip_of<'a>(data: &'a overview::Overview, current: &'a [String]) -> Strip<'a> {
@@ -361,9 +370,11 @@ mod tests {
 
     #[test]
     fn the_strip_names_every_task_a_worker_does() {
-        assert_eq!(task_line(&[]), "No task");
-        assert_eq!(task_line(&[8]), "Task #8");
-        assert_eq!(task_line(&[8, 9]), "Tasks #8, #9");
-        assert_eq!(task_line(&[8, 9, 10]), "Tasks #8, #9, #10");
+        let areas = HashMap::from([(8, "router".into())]);
+        assert_eq!(task_line(&[], &areas), "No task");
+        assert_eq!(task_line(&[8], &areas), "#8 router");
+        assert_eq!(task_line(&[9], &areas), "#9");
+        assert_eq!(task_line(&[8, 9], &areas), "#8 router, #9");
+        assert_eq!(task_line(&[8, 9, 10], &areas), "#8 router, #9, #10");
     }
 }
