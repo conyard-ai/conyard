@@ -1,0 +1,4 @@
+/* The box around the usage tables. It scrolls, because a table alone cannot. */
+.usage-page { flex: 1; min-height: 0; overflow: auto; margin-bottom: 12px; background: var(--surface);
+  border: 1px solid var(--line); border-radius: 7px; }
+.usage-page table + table { margin-top: 14px; }

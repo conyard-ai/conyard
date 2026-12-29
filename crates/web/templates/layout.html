@@ -20,7 +20,7 @@
         <span>Conyard</span>
       </div>
       <span class="project-tag">{% block tag %}board{% endblock %}</span>
-      <nav aria-label="Primary">{% block nav %}<a href="/" aria-current="page">Board</a><a href="/archive">Archive</a>{% endblock %}</nav>
+      <nav aria-label="Primary">{% block nav %}<a href="/" aria-current="page">Board</a><a href="/usage">Usage</a><a href="/archive">Archive</a>{% endblock %}</nav>
       <span class="spacer"></span>
       {% block status %}<span id="status" class="status" role="status" aria-live="polite">Live</span>{% endblock %}
       <form method="post" action="/logout"><button type="submit" class="theme-btn">Sign out</button></form>
