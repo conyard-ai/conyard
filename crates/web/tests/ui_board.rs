@@ -246,29 +246,48 @@ fn live_is_only_the_strip_and_the_columns() {
 
 #[test]
 fn the_worker_strip_shows_every_task_a_worker_does() {
-    let html = board::page(&fixture()).unwrap();
+    let mut data = fixture();
+    set_labels(
+        data.cards.iter_mut().find(|c| c.id == 311).unwrap(),
+        &["area: router", "P1"],
+    );
+    data.workers[1].state = "working";
+    data.workers[1].tasks = vec![312];
+    let html = board::page(&data).unwrap();
     assert!(
-        html.contains("<p class=\"worker-tile__now\">Task #311</p>"),
+        html.contains("<p class=\"worker-tile__now\">#311 router</p>"),
+        "{html}"
+    );
+    assert!(
+        html.contains("<p class=\"worker-tile__now\">#312</p>"),
+        "{html}"
+    );
+
+    let mut many = fixture();
+    set_labels(
+        many.cards.iter_mut().find(|c| c.id == 311).unwrap(),
+        &["area: router"],
+    );
+    many.workers[0].tasks = vec![8, 311];
+    many.workers.push(overview::WorkerInfo {
+        name: "third-w".into(),
+        local: false,
+        state: "working",
+        tasks: vec![10, 12],
+    });
+    let html = board::page(&many).unwrap();
+    assert!(
+        html.contains("<p class=\"worker-tile__now\">#8, #311 router</p>"),
+        "{html}"
+    );
+    assert!(
+        html.contains("<p class=\"worker-tile__now\">#10, #12</p>"),
         "{html}"
     );
     assert!(
         html.contains("<p class=\"worker-tile__now\">No task</p>"),
         "{html}"
     );
-
-    let mut many = fixture();
-    many.workers[0].tasks = vec![8, 9];
-    many.workers[1].tasks = vec![10];
-    let html = board::page(&many).unwrap();
-    assert!(
-        html.contains("<p class=\"worker-tile__now\">Tasks #8, #9</p>"),
-        "{html}"
-    );
-    assert!(
-        html.contains("<p class=\"worker-tile__now\">Task #10</p>"),
-        "{html}"
-    );
-    assert!(!html.contains("No task"), "{html}");
 }
 
 /// The markup of one column, up to the next column's opening tag.
