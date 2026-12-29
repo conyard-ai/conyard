@@ -2,7 +2,7 @@
 
 use crate::{
     lock, process,
-    runner::LocalProvider,
+    runner::{LOGIN_REFUSED, LocalProvider, Reply},
     settings::{self, Cli, Settings, Worker},
 };
 use serde_json::{Value, json};
@@ -168,8 +168,11 @@ fn call_opencode(w: &Worker, home: &Path, dir: &Path) -> Result<Option<String>, 
     let mut config = json!({"model": w.model, "small_model": w.model, "permissions": deny});
     if w.local {
         let provider = LocalProvider::read(home, &w.model)?;
-        if !provider.answers(dir) {
-            return Ok(None); // It may be stopped on purpose, and Conyard never starts it.
+        match provider.ask(dir) {
+            Reply::Ready => {}
+            Reply::Refused => return Err(format!("it {LOGIN_REFUSED}")),
+            // It may be stopped on purpose, and Conyard never starts it.
+            Reply::Silent => return Ok(None),
         }
         config["providers"] = provider.config();
     }

@@ -254,6 +254,20 @@ impl OpenCode<'_> {
     }
 }
 
+/// What a local model server says when Conyard asks whether it is there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Reply {
+    Ready,
+    /// It runs, but it does not accept the key, or it wants one and there is none.
+    Refused,
+    /// Nothing usable answers there, for example because it was stopped on purpose.
+    Silent,
+}
+
+/// What to tell the user about `Reply::Refused`. It never holds the key.
+pub const LOGIN_REFUSED: &str =
+    "runs, but refused the login. Check the key of this provider in your opencode.json";
+
 /// A model on a machine of the user, as set up in their own OpenCode config.
 pub struct LocalProvider {
     name: String,
@@ -298,15 +312,35 @@ impl LocalProvider {
         self.entry["settings"]["baseURL"].as_str()
     }
 
-    /// False when nothing answers there, for example because it was stopped on purpose.
-    pub fn answers(&self, dir: &Path) -> bool {
+    /// Asks for the list of models, with the user's key when the entry has one.
+    pub fn ask(&self, dir: &Path) -> Reply {
         let Some(base) = self.address() else {
-            return false;
+            return Reply::Silent;
         };
         let models = format!("{base}/models");
-        let ping = ["-s", "-f", "-o", "/dev/null", "--max-time", "6", &models];
-        process::run("/usr/bin/curl", &ping, dir, Duration::from_secs(10))
-            .is_ok_and(|out| out.code == Some(0))
+        let mut args = vec!["-s", "-o", "/dev/null", "-w", "%{http_code}"];
+        args.extend(["--max-time", "6"]);
+        let mut header = String::new();
+        if let Some(key) = self.entry["settings"]["apiKey"].as_str() {
+            // A line break would add a header of its own.
+            if key.chars().any(char::is_control) {
+                return Reply::Refused;
+            }
+            // Read from the input, because every program can see the arguments of another.
+            header = format!("Authorization: Bearer {key}\n");
+            args.extend(["-H", "@-"]);
+        }
+        args.push(&models);
+        let limit = Duration::from_secs(10);
+        let out = process::run_input("/usr/bin/curl", &args, dir, &[], &header, limit);
+        match out {
+            Ok(out) if out.code == Some(0) => match out.stdout.trim() {
+                "401" | "403" => Reply::Refused,
+                code if code.starts_with('2') => Reply::Ready,
+                _ => Reply::Silent,
+            },
+            _ => Reply::Silent,
+        }
     }
 }
 
@@ -360,7 +394,7 @@ mod tests {
         std::fs::write(home.path().join("opencode.json"), text).unwrap();
         let mine = LocalProvider::read(home.path(), "mine/m").unwrap();
         assert!(mine.config()["other"].is_null() && !mine.config()["mine"].is_null());
-        assert!(!mine.answers(home.path()), "nothing listens on this port");
+        assert_eq!(mine.ask(home.path()), Reply::Silent, "nothing listens here");
         assert!(LocalProvider::read(home.path(), "missing/m").is_err());
         assert!(LocalProvider::read(home.path(), "no-slash").is_err());
     }
@@ -454,5 +488,64 @@ mod tests {
             .collect();
         assert_eq!(allowed.len(), 1);
         assert_eq!(allowed[0]["resource"], json!(crate::check::NAME));
+    }
+
+    /// These need a network, which the check lock does not give.
+    mod needs_lock {
+        use super::*;
+        use std::{io::Write, net::TcpListener};
+
+        /// A model server that answers one question. It wants this key, if there is one.
+        fn server(wants: Option<&'static str>) -> String {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut login = None;
+                for line in BufReader::new(stream.try_clone().unwrap()).lines() {
+                    let line = line.unwrap();
+                    if let Some(key) = line.strip_prefix("Authorization: Bearer ") {
+                        login = Some(key.to_string());
+                    }
+                    if line.is_empty() {
+                        break;
+                    }
+                }
+                let status = if login.as_deref() == wants {
+                    "200 OK"
+                } else {
+                    "401 No"
+                };
+                let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n");
+            });
+            format!("http://{address}/v1")
+        }
+
+        fn reply(wants: Option<&'static str>, key: Option<&str>) -> Reply {
+            let mut settings = json!({"baseURL": server(wants)});
+            if let Some(key) = key {
+                settings["apiKey"] = json!(key);
+            }
+            let provider = LocalProvider {
+                name: "mine".into(),
+                entry: json!({"settings": settings}),
+            };
+            provider.ask(Path::new("/"))
+        }
+
+        #[test]
+        fn a_local_server_gets_the_key_of_the_user() {
+            let odd = r#"a "b" \c @d"#;
+            assert_eq!(reply(Some("right"), Some("right")), Reply::Ready);
+            assert_eq!(reply(Some(odd), Some(odd)), Reply::Ready);
+            assert_eq!(reply(None, None), Reply::Ready, "no key, as before");
+        }
+
+        #[test]
+        fn a_refused_login_is_not_a_missing_server() {
+            assert_eq!(reply(Some("right"), Some("wrong")), Reply::Refused);
+            assert_eq!(reply(Some("right"), None), Reply::Refused);
+            assert_eq!(reply(Some("a"), Some("a\nX-Other: b")), Reply::Refused);
+        }
     }
 }
