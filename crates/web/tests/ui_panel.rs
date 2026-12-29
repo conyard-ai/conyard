@@ -229,3 +229,61 @@ fn contract_without_not_leaves_the_row_out() {
     );
     assert!(!html.contains("<dt>Not</dt>"), "{html}");
 }
+
+#[test]
+fn a_stopped_task_leads_with_a_plain_explanation_and_closes_the_contract() {
+    let mut s = story();
+    s.state = queue::State::NeedsYou;
+    s.reason = Some("the checks fail\nAgent words after the reason".into());
+    let html = panel::page(&s).unwrap();
+    assert!(
+        html.contains("<div class=\"panel-explain\">\n  <p class=\"explain-what\">The checks failed on the result.</p>"),
+        "{html}"
+    );
+    assert!(html.contains("<p>The changed code did not pass the project&#39;s checks.</p>"));
+    assert!(html.contains("<p>Fix what failed, then run `conyard retry 311`.</p>"));
+    assert!(!html.contains("retry ID"));
+    assert!(html.contains("<p class=\"explain-reason\"><small>the checks fail</small></p>"));
+    assert!(!html.contains("Agent words after the reason"));
+    assert!(!html.contains("class=\"panel-reason\""));
+    assert!(
+        html.contains("<details class=\"contract-details\" data-details=\"contract-needs_you\">"),
+        "{html}"
+    );
+    assert!(
+        panel::live(&s)
+            .unwrap()
+            .contains("<div class=\"panel-explain\">")
+    );
+}
+
+#[test]
+fn a_running_task_keeps_the_contract_open_and_shows_its_reason() {
+    let mut s = story();
+    s.state = queue::State::Running;
+    s.reason = Some("working on the fix".into());
+    let html = panel::page(&s).unwrap();
+    assert!(
+        html.contains(
+            "<details class=\"contract-details\" data-details=\"contract-running\" open>"
+        ),
+        "{html}"
+    );
+    assert!(html.contains("<div class=\"panel-reason\">working on the fix</div>"));
+    assert!(!html.contains("panel-explain"));
+    assert!(!html.contains("conyard retry"));
+}
+
+#[test]
+fn the_stopped_reason_is_escaped_and_the_command_gets_this_task_id() {
+    let mut s = story();
+    s.id = 742;
+    s.state = queue::State::NeedsYou;
+    s.reason = Some("<script>alert(1)</script>\n<b>not shown</b>".into());
+    let html = panel::live(&s).unwrap();
+    assert!(html.contains("Read the run log, fix what is wrong, then run `conyard retry 742`."));
+    assert!(!html.contains("retry ID"));
+    assert!(html.contains("<small>&#60;script&#62;alert(1)&#60;/script&#62;</small>"));
+    assert!(!html.contains("<script>alert(1)</script>"));
+    assert!(!html.contains("<b>not shown</b>"));
+}

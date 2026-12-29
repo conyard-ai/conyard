@@ -3,7 +3,10 @@
 
 use crate::view::{checks, diff, parts};
 use askama::Template;
-use conyard_engine::story::{Kind, Story};
+use conyard_engine::{
+    queue::State,
+    story::{Explanation, Kind, Story, explain},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Filter {
@@ -74,6 +77,12 @@ pub struct Panel {
     pub label: &'static str,
     pub tone: &'static str,
     pub reason: Option<String>,
+    /// Plain explanation shown first when the task is waiting for the user.
+    pub explanation: Option<Explanation>,
+    /// First line of the recorded reason, shown in small text under the explanation.
+    pub reason_line: Option<String>,
+    /// The contract is folded away only while the task is stopped.
+    pub contract_open: bool,
     pub done_when: String,
     pub paths: Vec<String>,
     pub not: Vec<String>,
@@ -128,6 +137,19 @@ fn github(url: &Option<String>) -> Option<String> {
     url.starts_with("https://github.com/").then(|| url.into())
 }
 
+/// `explain` puts `ID` only inside the commands it suggests; fill in this task's number.
+fn stopped_explanation(story: &Story) -> Option<Explanation> {
+    (story.state == State::NeedsYou).then(|| {
+        let e = explain(story.reason.as_deref().unwrap_or(""));
+        let id = story.id.to_string();
+        Explanation {
+            what: e.what.replace("ID", &id),
+            cause: e.cause.replace("ID", &id),
+            next: e.next.replace("ID", &id),
+        }
+    })
+}
+
 fn model(story: &Story) -> Panel {
     let base = story
         .attempts
@@ -176,6 +198,12 @@ fn model(story: &Story) -> Panel {
         label: parts::state_label(state),
         tone: parts::state_tone(state),
         reason: story.reason.clone(),
+        explanation: stopped_explanation(story),
+        reason_line: story
+            .reason
+            .as_deref()
+            .map(|r| r.trim().lines().next().unwrap_or("").to_string()),
+        contract_open: state != State::NeedsYou,
         done_when: story.done_when.clone(),
         paths: story.paths.clone(),
         not: story.not.clone(),
