@@ -496,7 +496,7 @@ fn a_card_shows_its_area_first_and_two_kinds_without_priorities() {
     set_labels(&mut data.cards[0], &["bug", "P0", "area: web", "ui"]);
     let html = board::page(&data).unwrap();
     let one = card_html(&html, 320);
-    let area = "<span class=\"tag area\">web</span>";
+    let area = "<a class=\"tag area\" href=\"/#area=web\">web</a>";
     let bug = "<span class=\"tag\">bug</span>";
     let ui = "<span class=\"tag\">ui</span>";
     assert!(
@@ -521,7 +521,7 @@ fn many_labels_fold_the_extra_kinds_into_a_count() {
     let html = board::page(&data).unwrap();
     let one = card_html(&html, 320);
     for tag in [
-        "<span class=\"tag area\">engine</span>",
+        "<a class=\"tag area\" href=\"/#area=engine\">engine</a>",
         "<span class=\"tag\">bug</span>",
         "<span class=\"tag\">tests</span>",
         "<span class=\"tag more\">+2</span>",
@@ -558,7 +558,11 @@ fn a_card_carries_the_labels_of_its_task() {
     assert_eq!(view.cards[0].labels, ["area: web", "bug", "P0"]);
     let html = board::page(&view).unwrap();
     let one = card_html(&html, id);
-    assert!(one.contains("<span class=\"tag area\">web</span>"), "{one}");
+    assert!(
+        one.contains("<a class=\"tag area\" href=\"/#area=web\">web</a>"),
+        "{one}"
+    );
+    assert!(one.contains("data-area=\"web\""), "{one}");
     assert!(one.contains("<span class=\"tag\">bug</span>"), "{one}");
     assert!(!one.contains("<span class=\"tag\">P0</span>"), "{one}");
 }
@@ -632,17 +636,21 @@ fn area_and_kind_labels_are_escaped_in_the_html() {
     set_labels(
         &mut data.cards[0],
         &[
-            "area: <b>web</b> & co",
+            "area: <b>web</b> & co + #1 %",
             "<script>alert(1)</script>",
             "a & b",
         ],
     );
     let html = board::page(&data).unwrap();
     let one = card_html(&html, 320);
+    let odd = "&#60;b&#62;web&#60;/b&#62; &#38; co + #1 %";
     assert!(
-        one.contains("<span class=\"tag area\">&#60;b&#62;web&#60;/b&#62; &#38; co</span>"),
+        one.contains(&format!(
+            "<a class=\"tag area\" href=\"/#area=%3Cb%3Eweb%3C%2Fb%3E%20%26%20co%20%2B%20%231%20%25\">{odd}</a>"
+        )),
         "{one}"
     );
+    assert!(one.contains(&format!("data-area=\"{odd}\"")), "{one}");
     assert!(
         one.contains("<span class=\"tag\">&#60;script&#62;alert(1)&#60;/script&#62;</span>"),
         "{one}"
@@ -653,6 +661,65 @@ fn area_and_kind_labels_are_escaped_in_the_html() {
     );
     assert!(!one.contains("<script>alert(1)</script>"), "{one}");
     assert!(!one.contains("<b>web</b>"), "{one}");
+}
+
+#[test]
+fn every_card_carries_data_area_even_without_one() {
+    let mut data = overview::Overview {
+        cards: vec![card(1, queue::State::Queued), card(2, queue::State::Queued)],
+        workers: Vec::new(),
+    };
+    set_labels(&mut data.cards[0], &["area: web", "P1"]);
+    let html = board::page(&data).unwrap();
+    let one = card_html(&html, 1);
+    let two = card_html(&html, 2);
+    assert!(
+        one.contains("data-state=\"queued\" data-area=\"web\""),
+        "{one}"
+    );
+    assert!(
+        two.contains("data-state=\"queued\" data-area=\"\""),
+        "{two}"
+    );
+    assert!(!two.contains("class=\"tag area\""), "{two}");
+    let filter_line = html.split_once("<div id=\"live\">").unwrap().0;
+    assert!(filter_line.contains("id=\"area-filter\""), "{filter_line}");
+    assert!(filter_line.contains(">Show all</a>"), "{filter_line}");
+}
+
+#[test]
+fn the_board_script_filters_by_the_fragment_without_innerhtml_for_areas() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let js = std::fs::read_to_string(dir.join("assets/board.js")).unwrap();
+    let css = std::fs::read_to_string(dir.join("assets/board.css")).unwrap();
+    let tokens = std::fs::read_to_string(dir.join("assets/tokens.css")).unwrap();
+    assert!(
+        js.contains("location.hash") && js.contains("URLSearchParams"),
+        "{js}"
+    );
+    assert!(js.contains("hashchange") && js.contains("popstate"), "{js}");
+    assert!(js.contains("applyArea();"), "{js}");
+    assert!(
+        js.contains("c.dataset.area !== area") && js.contains("c.hidden = hide"),
+        "{js}"
+    );
+    assert!(
+        js.contains("text.textContent = `Only ${area}, ${hidden} hidden`"),
+        "{js}"
+    );
+    assert!(js.contains("history.pushState"), "{js}");
+    assert!(
+        !js.contains("innerHTML") || js.matches("innerHTML").count() == 1,
+        "{js}"
+    );
+    assert!(css.contains(".area-filter"), "{css}");
+    for name in css.split("var(--").skip(1) {
+        let token = name.split(')').next().unwrap();
+        assert!(
+            tokens.contains(&format!("--{token}:")),
+            "unknown token {token}"
+        );
+    }
 }
 
 #[test]

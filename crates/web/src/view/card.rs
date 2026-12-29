@@ -54,6 +54,8 @@ pub struct CardView {
     pub pull_request_url: Option<String>,
     /// Text after `area:` of the first area label, if any.
     pub area: Option<String>,
+    /// Encoded `/#area=NAME` address for the area tag, if any.
+    pub area_href: Option<String>,
     /// At most two kinds to show after the area.
     pub kinds: Vec<String>,
     /// Kinds left out after the first two.
@@ -79,6 +81,24 @@ pub fn sort_labels(labels: &[String]) -> (Option<String>, Vec<String>) {
         kinds.push(label.clone());
     }
     (area, kinds)
+}
+
+/// Percent-encodes an area name for a `/#area=NAME` link. Every byte outside
+/// the unreserved set is encoded, so spaces, quotes, HTML and address syntax
+/// survive the trip through the fragment and back through the browser.
+fn area_href(area: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::from("/#area=");
+    for b in area.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0xF) as usize] as char);
+        }
+    }
+    out
 }
 
 /// One sentence for the card. The rest, often a long log, is on the task's page.
@@ -158,6 +178,7 @@ pub fn from_card(card: &overview::Card) -> CardView {
         )
     };
     let (area, all_kinds) = sort_labels(&card.labels);
+    let area_href = area.as_deref().map(area_href);
     let kinds = all_kinds.iter().take(2).cloned().collect();
     let more_kinds = all_kinds.len().saturating_sub(2);
     CardView {
@@ -197,6 +218,7 @@ pub fn from_card(card: &overview::Card) -> CardView {
         changed_at: card.changed_at,
         pull_request_url: github(&card.pull_request),
         area,
+        area_href,
         kinds,
         more_kinds,
     }

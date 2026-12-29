@@ -14,6 +14,7 @@ function before() {
   const scrolls = new Map();
   const open = new Map();
   live.querySelectorAll('.card').forEach(c => {
+    if (c.hidden) return;
     const col = c.closest('[data-column]');
     cards.set(c.dataset.id, {
       rect: c.getBoundingClientRect(),
@@ -104,6 +105,28 @@ function paintTimes() {
   });
 }
 
+// The fragment after # stays in the browser: it never reaches the server.
+function areaOfAddress() {
+  const hash = location.hash.startsWith('#') ? location.hash.slice(1) : location.hash;
+  const area = new URLSearchParams(hash).get('area');
+  return area || null;
+}
+
+// The area name is always written with textContent, never parsed as HTML.
+function applyArea() {
+  const area = areaOfAddress();
+  const line = document.getElementById('area-filter');
+  const text = document.getElementById('area-filter-text');
+  let hidden = 0;
+  document.querySelectorAll('#live .card').forEach(c => {
+    const hide = area !== null && c.dataset.area !== area;
+    c.hidden = hide;
+    if (hide) hidden++;
+  });
+  line.hidden = area === null;
+  if (area !== null) text.textContent = `Only ${area}, ${hidden} hidden`;
+}
+
 function apply(html) {
   closePreview();
   const live = document.getElementById('live');
@@ -111,6 +134,7 @@ function apply(html) {
   const tpl = document.createElement('template');
   tpl.innerHTML = html;
   live.replaceChildren(tpl.content);
+  applyArea();
   paintTimes();
   restore(old, live);
   animate(old, live);
@@ -230,7 +254,16 @@ document.getElementById('theme').addEventListener('click', () => {
   try { localStorage.setItem(KEY, dark ? 'dark' : 'light'); } catch (_) { /* private mode */ }
 });
 
+document.getElementById('area-filter-clear').addEventListener('click', e => {
+  e.preventDefault();
+  history.pushState(null, '', location.pathname + location.search);
+  applyArea();
+});
+addEventListener('hashchange', applyArea);
+addEventListener('popstate', applyArea);
+
 paintTimes();
+applyArea();
 previews();
 connect();
 setInterval(tick, 1000);
