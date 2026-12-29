@@ -27,6 +27,7 @@ protected = [
     "crates/engine/src/process.rs",
     "crates/engine/src/project.rs",
     "crates/engine/src/review.rs",
+    "crates/engine/src/secrets.rs",
     "crates/engine/src/settings.default.toml",
     "crates/engine/src/settings.rs",
     "crates/engine/src/setup.rs",

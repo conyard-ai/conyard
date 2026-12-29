@@ -136,14 +136,15 @@ pub fn agent<'a>(
     // In the agent's private folder, the one place both sides can reach in every lock.
     let socket = ws.private.join("s");
     let mut env = runner::private_env(&ws.private)?;
-    if worker.local {
+    let secrets = if worker.local {
         // In the CLI's private folder, so its login never lies between the project's files.
         let config = ws.private.join("config/opencode");
-        let providers = LocalProvider::read(&place.home, &worker.model)?.config();
-        let text = json!({ "providers": providers }).to_string();
+        let provider = LocalProvider::read(&place.home, &worker.model)?;
+        let text = json!({ "providers": provider.config() }).to_string();
         fs::create_dir_all(&config)
             .and_then(|()| fs::write(config.join("opencode.json"), text))
             .map_err(|e| format!("cannot set up the local model: {e}"))?;
+        provider.secrets()
     } else {
         let provider = worker.model.split('/').next().unwrap_or(&worker.model);
         match own_key(place, provider)? {
@@ -151,7 +152,7 @@ pub fn agent<'a>(
             // Twice the time, because there may be a second turn.
             None => login::lend(&program, &worker.model, &env, &ws.private, time_limit * 2)?,
         }
-    }
+    };
     let search = place.home.join(".local/share/opencode/bin/rg");
     if search.exists() {
         // Otherwise OpenCode would download it again for every attempt.
@@ -179,6 +180,7 @@ pub fn agent<'a>(
         silence: worker.silence(),
         env,
         log_dir: run_dir.into(),
+        secrets,
         told_to_stop,
     };
     Ok((agent, socket))
@@ -348,6 +350,7 @@ fn attempt(job: &Job, progress: &mut Progress) -> Result<Result<Accepted, Halt>,
         home: &job.place.home,
         baseline: &baseline,
         run_dir: job.run_dir,
+        secrets: &agent.secrets,
     };
     let config = runner::opencode_config(&job.worker.model);
     // Checks run on a copy, so what they write never lands in the result.
@@ -389,7 +392,7 @@ fn attempt(job: &Job, progress: &mut Progress) -> Result<Result<Accepted, Halt>,
         })??;
         if stop != Stop::Finished {
             // Unfinished work is kept, but never offered as a result.
-            let _ = job.ws.collect(&verifier.patch());
+            verifier.keep_unfinished();
             return if stop == Stop::Told {
                 Ok(Err(Halt::Told))
             } else {

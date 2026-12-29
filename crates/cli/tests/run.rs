@@ -185,7 +185,6 @@ mod needs_lock {
     }
 
     /// Every file below this folder that holds the text.
-    #[cfg(target_os = "macos")]
     fn files_with(dir: &Path, text: &str) -> Vec<String> {
         let mut found = Vec::new();
         for entry in fs::read_dir(dir).unwrap().flatten() {
@@ -200,6 +199,39 @@ mod needs_lock {
             }
         }
         found
+    }
+
+    #[test]
+    fn an_agent_cannot_give_its_login_away() {
+        const REFUSED: &str = "contains the login of the agent";
+        let cases = [
+            ("leak_file", 1, REFUSED),
+            ("leak_base64", 1, REFUSED),
+            ("leak_name", 1, REFUSED),
+            ("leak_unfinished", 1, "exit code 3"),
+            ("leak_error", 1, "refused [login hidden]"),
+            // Talking about it is no reason to refuse good work.
+            ("leak_words", 0, "VERIFIED"),
+        ];
+        for (behaviour, code, text) in cases {
+            let s = Setup::new(behaviour);
+            s.enable();
+            let (ended, shown) = s.run();
+            assert_eq!(ended, Some(code), "{behaviour}: {shown}");
+            assert!(shown.contains(text), "{behaviour}: {shown}");
+            let home = s.dir.path().join("home");
+            // The login itself, and a piece of it that is the same in every base64 text.
+            for secret in [
+                "key-of-fake",
+                "eS1vZi1mYWtl",
+                "a2V5LW9mLWZha2",
+                "tleS1vZi1mYWtl",
+            ] {
+                assert!(!shown.contains(secret), "{behaviour} showed {secret}");
+                let kept = files_with(&home, secret);
+                assert_eq!(kept, [""; 0], "{behaviour} kept {secret}");
+            }
+        }
     }
 
     /// One whole run with a made-up key, from the key store to the proven patch.
