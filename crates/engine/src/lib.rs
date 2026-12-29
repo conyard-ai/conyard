@@ -4,6 +4,7 @@
 pub mod check;
 pub mod direct;
 pub mod doctor;
+pub mod ideas;
 pub mod intake;
 pub mod keycmd;
 pub mod keys;
