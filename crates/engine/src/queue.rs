@@ -22,7 +22,7 @@ const MAX_INTERRUPTED: i64 = 3;
 const MAX_WAITING: i64 = 5;
 
 /// One step per version. Never change a step that was released; add a new one.
-const MIGRATIONS: [&str; 3] = [
+const MIGRATIONS: [&str; 4] = [
     "
 CREATE TABLE projects (
     id INTEGER PRIMARY KEY,
@@ -84,6 +84,15 @@ CREATE TABLE publications (
     "
     ALTER TABLE publications ADD COLUMN review TEXT;
     ALTER TABLE publications ADD COLUMN reviewers TEXT;
+    ",
+    "
+    CREATE TABLE provider_keys (
+        name TEXT NOT NULL UNIQUE,
+        provider TEXT NOT NULL,
+        last4 TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        replaced_at INTEGER
+    );
     ",
 ];
 
@@ -1370,17 +1379,14 @@ mod tests {
         let (home, q) = open();
         drop(q);
         let mut db = Connection::open(home.path().join("conyard.db")).unwrap();
-        let steps = [
-            MIGRATIONS[0],
-            MIGRATIONS[1],
-            MIGRATIONS[2],
-            "CREATE TABLE more (id INTEGER)",
-        ];
+        let mut steps = MIGRATIONS.to_vec();
+        steps.push("CREATE TABLE more (id INTEGER)");
         migrate(&mut db, &steps, home.path()).unwrap();
+        let backup = format!("backup-v{}", MIGRATIONS.len());
         let backups = fs::read_dir(home.path())
             .unwrap()
             .flatten()
-            .filter(|f| f.file_name().to_string_lossy().contains("backup-v3"))
+            .filter(|f| f.file_name().to_string_lossy().contains(&backup))
             .count();
         assert_eq!(backups, 1);
         drop(db);
@@ -1402,6 +1408,30 @@ mod tests {
                 .collect();
         assert!(columns.contains(&"review".to_string()));
         assert!(columns.contains(&"reviewers".to_string()));
+    }
+
+    #[test]
+    fn the_fourth_migration_makes_provider_keys() {
+        let (_home, q) = open();
+        let columns: Vec<String> =
+            q.db.prepare("PRAGMA table_info(provider_keys)")
+                .unwrap()
+                .query_map([], |r| r.get(1))
+                .unwrap()
+                .map(|c| c.unwrap())
+                .collect();
+        for name in ["name", "provider", "last4", "created_at", "replaced_at"] {
+            assert!(columns.contains(&name.to_string()), "{name}");
+        }
+        let unique: i64 =
+            q.db.query_row(
+                "SELECT COUNT(*) FROM pragma_index_list('provider_keys')
+                 WHERE \"unique\" = 1 AND origin = 'u'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(unique, 1);
     }
 
     #[test]
