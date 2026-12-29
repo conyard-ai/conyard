@@ -141,13 +141,16 @@ impl Endpoint {
             return Err(fail(refusal, &why, headers));
         }
         let choice = &body["choices"][0];
-        let Some(text) = choice["message"]["content"].as_str() else {
+        let cut = choice["finish_reason"].as_str() == Some("length");
+        // A model that only got to think gives no text at all, but says that it was cut.
+        let text = choice["message"]["content"].as_str();
+        let Some(text) = text.or(cut.then_some("")) else {
             let why = "the answer of the provider holds no text";
             return Err(fail(Refusal::Unknown, why, headers));
         };
         Ok(Answer {
             text: secrets.hide(text),
-            cut: choice["finish_reason"].as_str() == Some("length"),
+            cut,
             tokens_in: body["usage"]["prompt_tokens"].as_u64(),
             tokens_out: body["usage"]["completion_tokens"].as_u64(),
             headers,
@@ -372,6 +375,14 @@ mod tests {
                 (&asked["model"], &asked["max_tokens"]),
                 (&json!("made-up/model"), &json!(5))
             );
+        }
+
+        #[test]
+        fn an_answer_that_was_only_thinking_counts_as_cut() {
+            let body = r#"{"choices":[{"message":{"content":null},"finish_reason":"length"}]}"#;
+            let (base, _seen) = server("200 OK", body);
+            let answer = endpoint(&base, None).ask(&hello(), 5, LIMIT).unwrap();
+            assert_eq!((answer.text.as_str(), answer.cut), ("", true));
         }
 
         #[test]

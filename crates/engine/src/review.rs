@@ -410,7 +410,7 @@ fn ask_direct(
             Ok(answer) => match read_answer(&answer.text) {
                 Some(found) => return Ok(found),
                 None if answer.cut => {
-                    return Err("the answer was longer than answer_tokens allows".into());
+                    return Err("the model reached answer_tokens before it had answered. Allow more, or less thinking".into());
                 }
                 None if tries < TRIES => continue,
                 None => return Err("the model gave no readable answer".into()),
@@ -435,7 +435,15 @@ fn pause(failure: &Failure, tries: u32, now: i64, longest: u64) -> Option<Durati
     if !passes || tries >= TRIES {
         return None;
     }
-    let resets = usage::left(&failure.headers, now).resets_at;
+    // Only what is meant for this moment. The other headers can speak of a whole day,
+    // although a pause of seconds is enough.
+    let asked: Vec<_> = failure
+        .headers
+        .iter()
+        .filter(|(n, _)| n == "retry-after")
+        .cloned()
+        .collect();
+    let resets = usage::left(&asked, now).resets_at;
     let until = match refusal::next(failure.refusal, tries, now, resets) {
         Next::Wait(until) | Next::Rest(until) => until,
         Next::SwitchOff(_) => return None,
@@ -650,6 +658,11 @@ mod tests {
         assert_eq!(wait(Refusal::TooFast, "7", 1), Some(7));
         assert_eq!(wait(Refusal::TooFast, "0", 1), Some(1));
         assert_eq!(wait(Refusal::ProviderDown, "", 1), Some(10));
+        // A reset of the day next to it does not make the pause longer.
+        let mut both = failure(Refusal::TooFast, "4");
+        let day = ("x-ratelimit-reset-requests".into(), "28m48s".into());
+        both.headers.insert(0, day);
+        assert_eq!(pause(&both, 1, 1_000, 90).map(|d| d.as_secs()), Some(4));
         // Too long, too often, or nothing that passes by itself.
         assert_eq!(wait(Refusal::TooFast, "91", 1), None);
         assert_eq!(wait(Refusal::TooFast, "7", TRIES), None);
