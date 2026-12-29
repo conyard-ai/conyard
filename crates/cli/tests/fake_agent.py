@@ -66,6 +66,14 @@ def check():
 emit("step_start")
 if behaviour == "fix":
     fix()
+elif behaviour == "own_key":
+    # The user gave Conyard a key for this provider: exactly this one must arrive.
+    with open(os.path.join(os.environ["XDG_DATA_HOME"], "login")) as f:
+        logins = json.load(f)
+    if len(logins) != 1 or not logins[0]["value"]["key"].startswith("made-up-secret-"):
+        sys.exit("wrong logins")
+    time.sleep(1)
+    fix()
 elif behaviour == "replay":
     fix()
     sys.stdout.write(RECORDED)

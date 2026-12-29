@@ -184,6 +184,82 @@ mod needs_lock {
         ]);
     }
 
+    /// Every file below this folder that holds the text.
+    #[cfg(target_os = "macos")]
+    fn files_with(dir: &Path, text: &str) -> Vec<String> {
+        let mut found = Vec::new();
+        for entry in fs::read_dir(dir).unwrap().flatten() {
+            let (path, kind) = (entry.path(), entry.file_type().unwrap());
+            if kind.is_dir() {
+                found.extend(files_with(&path, text));
+            } else if kind.is_file() {
+                let bytes = fs::read(&path).unwrap();
+                if bytes.windows(text.len()).any(|w| w == text.as_bytes()) {
+                    found.push(path.display().to_string());
+                }
+            }
+        }
+        found
+    }
+
+    /// One whole run with a made-up key, from the key store to the proven patch.
+    /// Afterwards the key may be nowhere: not in a file, the output or a process list. The
+    /// list shows the environment too, but macOS hides that of its own programs.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_provider_key_reaches_the_agent_and_nothing_else() {
+        use conyard_engine::{keystore, queue::Queue};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let s = Setup::new("own_key");
+        s.enable();
+        let key = format!("made-up-secret-{}", std::process::id());
+        let file = s.dir.path().join("test.keychain-db");
+        let security = |args: &[&str]| {
+            let mut all = Command::new("/usr/bin/security");
+            assert!(all.args(args).arg(&file).status().unwrap().success());
+        };
+        security(&["create-keychain", "-p", "test"]);
+        security(&["unlock-keychain", "-p", "test"]);
+        let store = keystore::KeyStore::at(file.clone());
+        store.put("mine", &key).unwrap();
+        let queue = Queue::open(&s.dir.path().join("home")).unwrap();
+        queue.remember_key("mine", "fake", "1234").unwrap();
+        drop(queue);
+
+        let (done, seen) = (AtomicBool::new(false), AtomicBool::new(false));
+        let out = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    let ps = Command::new("/bin/ps")
+                        .args(["-axwwE", "-o", "command"])
+                        .output()
+                        .unwrap();
+                    if String::from_utf8_lossy(&ps.stdout).contains(&key) {
+                        seen.store(true, Ordering::Relaxed);
+                    }
+                }
+            });
+            let out = Command::new(env!("CARGO_BIN_EXE_conyard"))
+                .args(["run", "../task.toml", "--worker", "fake"])
+                .current_dir(s.dir.path().join("project"))
+                .env("CONYARD_HOME", s.dir.path().join("home"))
+                .env(keystore::FILE_ENV, &file)
+                .output();
+            done.store(true, Ordering::Relaxed);
+            out.unwrap()
+        });
+        let shown = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+        security(&["delete-keychain"]);
+        assert_eq!(out.status.code(), Some(0), "{shown}");
+        assert!(!shown.contains(&key), "the key was shown");
+        assert!(
+            !seen.load(Ordering::Relaxed),
+            "the key was in a process list"
+        );
+        assert_eq!(files_with(s.dir.path(), &key), [""; 0]);
+    }
+
     #[test]
     fn cheating_is_rejected_with_the_right_reason() {
         all(&[
