@@ -296,6 +296,14 @@ pub struct AttemptRow {
     pub tokens_out: u64,
 }
 
+/// One attempt whose time touches a span of time, for the usage meter.
+#[derive(Debug, Clone)]
+pub struct SpanAttempt {
+    pub task: i64,
+    pub n: i64,
+    pub worker: String,
+}
+
 /// The attempt that currently holds a running or checking task.
 #[derive(Debug, Clone)]
 pub struct Active {
@@ -546,6 +554,30 @@ impl Queue {
                     stop_reason: r.get(5)?,
                     tokens_in: r.get::<_, i64>(6)? as u64,
                     tokens_out: r.get::<_, i64>(7)? as u64,
+                })
+            })
+            .map_err(text)?;
+        rows.collect::<Result<_, _>>().map_err(text)
+    }
+
+    /// Every attempt whose time touches `from <= time < to`, running ones too.
+    /// An attempt touches the span when it started before `to` and had not ended
+    /// before `from`. Oldest task first, then by attempt number.
+    pub fn attempts_touching(&self, from: i64, to: i64) -> Result<Vec<SpanAttempt>, String> {
+        let mut q = self
+            .db
+            .prepare(
+                "SELECT task_id, n, worker FROM attempts
+                 WHERE started_at < ?1 AND (ended_at IS NULL OR ended_at >= ?2)
+                 ORDER BY task_id, n",
+            )
+            .map_err(text)?;
+        let rows = q
+            .query_map(params![to, from], |r| {
+                Ok(SpanAttempt {
+                    task: r.get(0)?,
+                    n: r.get(1)?,
+                    worker: r.get(2)?,
                 })
             })
             .map_err(text)?;
@@ -1904,5 +1936,32 @@ mod tests {
         assert_eq!(before, None);
         drop(db);
         assert!(Queue::open(home.path()).is_ok());
+    }
+
+    #[test]
+    fn attempts_touching_lists_running_and_ended_attempts_of_a_span() {
+        let (_home, mut q) = open();
+        let task = add(&mut q, "a", "'a'", 2);
+        let c = claim(&mut q).unwrap();
+        let now = now();
+        // A running attempt has not ended, so a span that lies ahead of its
+        // start still counts it.
+        let ahead = q.attempts_touching(now + 60, now + 120).unwrap();
+        assert_eq!(ahead.len(), 1);
+        assert_eq!(ahead[0].task, task);
+        assert_eq!(ahead[0].n, 1);
+        assert_eq!(ahead[0].worker, "w");
+        q.step(&c, Checking).unwrap();
+        q.finish(&c, &ending(Review)).unwrap();
+        // The ended attempt still touches the span that covers its end.
+        assert_eq!(q.attempts_touching(now - 60, now + 60).unwrap().len(), 1);
+        // A span wholly after the end holds nothing.
+        assert!(q.attempts_touching(now + 60, now + 120).unwrap().is_empty());
+        // A span wholly before the start holds nothing.
+        assert!(
+            q.attempts_touching(now - 7200, now - 3600)
+                .unwrap()
+                .is_empty()
+        );
     }
 }

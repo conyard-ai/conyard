@@ -10,6 +10,7 @@ pub mod keys;
 pub mod keystore;
 pub mod lock;
 pub mod login;
+pub mod meter;
 pub mod overview;
 pub mod package;
 pub mod process;
