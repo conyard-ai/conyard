@@ -143,6 +143,13 @@ Show one task and what happened to it.
 conyard show 1
 ```
 
+### conyard usage
+
+Show the requests and tokens each worker used in the last hour, today and the last 30 days. `--watch` prints it again every few seconds.
+```sh
+conyard usage
+```
+
 ## Keys
 
 ### conyard key
