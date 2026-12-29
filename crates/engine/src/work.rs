@@ -239,10 +239,10 @@ pub fn work(watch: bool, publish: bool, only: Option<&str>) -> Result<bool, Stri
                 println!();
                 errors.success();
             }
-            Ok(false) | Err(Blocked::Later(_, _)) => {
-                if !watch {
-                    break;
-                }
+            // That task now waits for its time, so the ones behind it get their turn.
+            Err(Blocked::Later(_, _)) => {}
+            Ok(false) if !watch => break,
+            Ok(false) => {
                 thread::sleep(Duration::from_secs(2));
                 // A merged pull request frees its files for the next task.
                 if publish && asked.elapsed() > Duration::from_secs(60) {
@@ -265,7 +265,9 @@ pub fn work(watch: bool, publish: bool, only: Option<&str>) -> Result<bool, Stri
     }
     list_from(&queue, false)?;
     if queue.tasks()?.iter().any(|t| t.state == State::Queued) && !stopping() {
-        println!("\nThe queued tasks wait, because a result in review changes the same files.");
+        println!(
+            "\nThe queued tasks wait, because a result in review changes the same files or a worker did not answer."
+        );
     }
     Ok(true)
 }
@@ -1092,6 +1094,25 @@ mod tests {
         };
         assert!(why.contains("tried 8 times in a row"), "{why}");
         assert_eq!(f.queue.task(id).unwrap().state, State::NeedsYou);
+    }
+
+    #[test]
+    fn a_silent_worker_does_not_hold_up_the_tasks_behind_it() {
+        let mut f = Fixture::new();
+        f.place.settings =
+            toml::from_str("[[workers]]\nname='mine'\ncli='opencode'\nmodel='a/b'\nlocal=true\n")
+                .unwrap();
+        let first = f.add_for("first", Some("mine"));
+        let second = f.add_for("second", Some("mine"));
+        for id in [first, second] {
+            assert!(matches!(
+                next(&f.place, &mut f.queue, &test_owner(), None, None),
+                Err(Blocked::Later(_, _))
+            ));
+            assert_eq!(f.queue.postponements(id).unwrap(), 1);
+        }
+        // Both wait for their time now, so a run without --watch ends here.
+        assert!(!next(&f.place, &mut f.queue, &test_owner(), None, None).unwrap());
     }
 
     #[test]
