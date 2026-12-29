@@ -595,6 +595,13 @@ fn end_attempt(
         if updated {
             return queue.postpone(claim, UPDATED, unix_now());
         }
+        if let (Some((why, _)), Some(pause)) = (later, pause) {
+            return queue.postpone(
+                claim,
+                why,
+                unix_now().saturating_add(pause.as_secs() as i64),
+            );
+        }
         queue.finish(
             claim,
             &Ending {
@@ -1254,6 +1261,23 @@ mod tests {
             .collect();
         assert!(kinds.contains(&"postponed".to_string()));
         assert!(!kinds.contains(&"needs_you".to_string()));
+    }
+
+    #[test]
+    fn a_lost_connection_waits_before_the_next_try() {
+        let mut f = Fixture::new();
+        let id = f.add("lost");
+        let c = f.claim(id);
+        let before = unix_now();
+        let lost = run::Done {
+            outcome: Err(Halt::Later("the connection was lost".into())),
+            progress: runner::Progress::default(),
+        };
+        assert!(!end_attempt(&mut f.queue, &c, Ok(lost), None).unwrap());
+        let task = f.queue.task(id).unwrap();
+        assert_eq!(task.state, State::Queued);
+        assert!(task.not_before.is_some_and(|at| at >= before + 60));
+        assert_eq!(f.queue.postponements(id).unwrap(), 1);
     }
 
     #[test]
