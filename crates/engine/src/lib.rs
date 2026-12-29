@@ -18,6 +18,7 @@ pub mod refusal;
 pub mod review;
 pub mod run;
 pub mod runner;
+pub mod secrets;
 pub mod services;
 pub mod settings;
 pub mod setup;

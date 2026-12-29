@@ -4,6 +4,7 @@
 /crates/engine/src/locks/ @masteroi
 /crates/engine/src/keystore.rs @masteroi
 /crates/engine/src/login.rs @masteroi
+/crates/engine/src/secrets.rs @masteroi
 /crates/engine/src/process.rs @masteroi
 /crates/engine/src/verify.rs @masteroi
 /crates/engine/src/check.rs @masteroi

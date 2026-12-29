@@ -5,6 +5,7 @@ use crate::{
     check::{self, Report, Status},
     intake::{Contract, TaskKind},
     project::{Config, TestFormat, globs},
+    secrets::Secrets,
     workspace::{Change, Workspace, link_stays_inside},
 };
 use std::{
@@ -21,6 +22,8 @@ pub struct Verifier<'a> {
     pub baseline: &'a Report,
     /// Where the patch and check output are kept.
     pub run_dir: &'a Path,
+    /// The login the agent was lent.
+    pub secrets: &'a Secrets,
 }
 
 pub enum Verdict {
@@ -61,6 +64,11 @@ impl Verifier<'_> {
         };
         if changes.is_empty() {
             return no("the agent changed nothing");
+        }
+        // Before anything else, because later steps keep and show parts of the change.
+        if self.gives_login_away(&changes)? {
+            let _ = fs::remove_file(self.patch());
+            return no("the change contains the login of the agent. Take it out everywhere");
         }
         if let Some(reason) = self.forbidden(&changes)? {
             return no(reason);
@@ -168,6 +176,30 @@ impl Verifier<'_> {
             "the checks pass even with a planted test that must fail, so their output is forged"
                 .into(),
         ))
+    }
+
+    /// Keeps the work of an attempt that did not finish, unless it holds the lent login.
+    pub fn keep_unfinished(&self) {
+        let safe = self
+            .ws
+            .collect(&self.patch())
+            .and_then(|changes| self.gives_login_away(&changes));
+        if safe != Ok(false) {
+            let _ = fs::remove_file(self.patch());
+        }
+    }
+
+    fn gives_login_away(&self, changes: &[Change]) -> Result<bool, String> {
+        for c in changes {
+            // A deleted file and a nested repository have no content of their own here.
+            let has_text = !matches!(c.new_mode.as_str(), "000000" | "160000");
+            if self.secrets.found_in(&c.path)
+                || has_text && self.secrets.found_in(&self.ws.blob(&c.new_blob)?)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn forbidden(&self, changes: &[Change]) -> Result<Option<String>, String> {

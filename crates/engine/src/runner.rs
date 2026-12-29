@@ -4,6 +4,7 @@
 use crate::{
     lock::{Lock, SANDBOX},
     process::{self, Family},
+    secrets::Secrets,
 };
 use serde_json::{Value, json};
 use std::{
@@ -112,6 +113,8 @@ pub struct OpenCode<'a> {
     pub silence: Duration,
     pub env: Vec<(&'static str, PathBuf)>,
     pub log_dir: PathBuf,
+    /// What must not leave the attempt: hidden in everything the agent says.
+    pub secrets: Secrets,
     pub told_to_stop: &'a (dyn Fn() -> bool + Sync),
 }
 
@@ -172,13 +175,20 @@ impl OpenCode<'_> {
         let mut child = process::command(SANDBOX, &args, &self.lock.work, &env)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(self.log("stderr.txt")?)
+            .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("cannot start the agent: {e}"))?;
         let mut family = Family::new(child.id());
         let family_file = self.log_dir.join(FAMILY);
         let _ = family.save(&family_file);
 
+        let stderr = child.stderr.take().expect("stderr is piped");
+        let (mut errors, secrets) = (self.log("stderr.txt")?, self.secrets.clone());
+        thread::spawn(move || {
+            for line in BufReader::new(stderr).split(b'\n').map_while(Result::ok) {
+                let _ = writeln!(errors, "{}", secrets.hide(&String::from_utf8_lossy(&line)));
+            }
+        });
         let (send, lines) = mpsc::channel();
         let stdout = child.stdout.take().expect("stdout is piped");
         thread::spawn(move || {
@@ -198,6 +208,7 @@ impl OpenCode<'_> {
             match lines.recv_timeout(Duration::from_millis(100)) {
                 Ok(line) => {
                     heard = Instant::now();
+                    let line = self.secrets.hide(&line);
                     let _ = writeln!(log, "{line}");
                     if let Some(stop) = progress.read(&line) {
                         break stop;
@@ -308,6 +319,14 @@ impl LocalProvider {
         plain.then(|| id.to_string())
     }
 
+    /// The key of the user's own server, which the attempt gets with this entry.
+    pub fn secrets(&self) -> Secrets {
+        let settings = &self.entry["settings"];
+        let headers = settings["headers"].as_object().into_iter().flatten();
+        let all = headers.map(|(_, v)| v).chain([&settings["apiKey"]]);
+        Secrets::new(all.filter_map(|v| v.as_str().map(String::from)))
+    }
+
     pub fn address(&self) -> Option<&str> {
         self.entry["settings"]["baseURL"].as_str()
     }
@@ -397,6 +416,18 @@ mod tests {
         assert_eq!(mine.ask(home.path()), Reply::Silent, "nothing listens here");
         assert!(LocalProvider::read(home.path(), "missing/m").is_err());
         assert!(LocalProvider::read(home.path(), "no-slash").is_err());
+    }
+
+    #[test]
+    fn the_key_of_an_own_server_is_a_secret_and_its_address_is_not() {
+        let provider = LocalProvider {
+            name: "mine".into(),
+            entry: json!({"settings": {"baseURL": "http://127.0.0.1:9", "apiKey": "made-up-key",
+                "headers": {"X-Login": "made-up-header"}}}),
+        };
+        let secrets = provider.secrets();
+        assert!(secrets.found_in("made-up-key") && secrets.found_in("made-up-header"));
+        assert!(!secrets.found_in("http://127.0.0.1:9"));
     }
 
     #[test]

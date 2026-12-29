@@ -94,6 +94,18 @@ fn reads_each_refusal_from_codes_and_words() {
             r#"{"type":"retry","error":{"message":"Connection refused"}}"#,
             Refusal::ProviderDown,
         ),
+        (
+            r#"{"type":"error","error":{"type":"provider.no-route","status":404}}"#,
+            Refusal::ProviderDown,
+        ),
+        (
+            r#"{"type":"error","error":{"status":400,"message":"Model unavailable: no model for this key"}}"#,
+            Refusal::ProviderDown,
+        ),
+        (
+            r#"{"type":"error","error":{"status":408,"message":"Timed out waiting for response headers"}}"#,
+            Refusal::ProviderDown,
+        ),
         // Unknown: anything else in a readable line.
         (
             r#"{"type":"error","error":{"status":418,"message":"A teapot"}}"#,
