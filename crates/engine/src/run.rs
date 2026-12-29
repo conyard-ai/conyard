@@ -410,6 +410,26 @@ fn baseline(job: &Job) -> Result<Report, String> {
     Ok(report)
 }
 
+/// A long conversation is cut, so what the agent read is lost; searching first keeps its
+/// context on the part that matters.
+const SEARCH_FIRST: &str = "\
+Search first to find the right place. For a file with more than about 300 lines, read only the \
+needed part: a long conversation is cut and what it read is lost.";
+
+fn how_to_work() -> String {
+    format!(
+        "\nHow to work here:\n\
+         - You are in the project folder. Use relative paths and edit files directly. Do not use git.\n\
+         - {SEARCH_FIRST}\n\
+         - The only shell command is `{}`, without arguments. It runs the project's checks. Run it \
+         after your edits and fix what fails.\n\
+         - If a command is denied, do not try it again.\n\
+         - Never edit, delete or skip an existing test. If one looks wrong, leave it, stop and say why.\n\
+         - End with a short answer: what you changed and anything that is not certain.\n",
+        check::NAME
+    )
+}
+
 fn first_prompt(job: &Job) -> Result<String, String> {
     let c = job.contract;
     let mut text = format!("Goal: {}\nDone when: {}\n", c.goal, c.done_when);
@@ -430,16 +450,7 @@ fn first_prompt(job: &Job) -> Result<String, String> {
     if c.kind == TaskKind::Tests {
         text += "The new tests must fail when the behaviour above is broken.\n";
     }
-    text += &format!(
-        "\nHow to work here:\n\
-         - You are in the project folder. Use relative paths and edit files directly. Do not use git.\n\
-         - The only shell command is `{}`, without arguments. It runs the project's checks. Run it \
-         after your edits and fix what fails.\n\
-         - If a command is denied, do not try it again.\n\
-         - Never edit, delete or skip an existing test. If one looks wrong, leave it, stop and say why.\n\
-         - End with a short answer: what you changed and anything that is not certain.\n",
-        check::NAME
-    );
+    text += &how_to_work();
     for name in ["AGENTS.md", "CLAUDE.md"] {
         let path = job.ws.files.join(name);
         // A link could point at a file the agent may not see.
@@ -531,5 +542,27 @@ mod tests {
         let why = choose(Some("mine"), Reply::Silent).unwrap_err();
         assert!(why.contains("does not answer"), "{why}");
         assert_eq!(choose(Some("hosted"), Reply::Refused).unwrap(), "hosted");
+    }
+
+    #[test]
+    fn first_prompt_rules_say_to_search_before_reading_big_files() {
+        let rules = how_to_work();
+        assert!(rules.contains(SEARCH_FIRST), "{rules}");
+        for phrase in [
+            "Search first",
+            "more than about 300 lines",
+            "read only the needed part",
+            "long conversation is cut",
+            "what it read is lost",
+        ] {
+            assert!(SEARCH_FIRST.contains(phrase), "missing {phrase:?}");
+        }
+        assert_eq!(
+            SEARCH_FIRST
+                .split('.')
+                .filter(|s| !s.trim().is_empty())
+                .count(),
+            2
+        );
     }
 }
