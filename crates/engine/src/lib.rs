@@ -2,6 +2,7 @@
 //! It must never depend on the web page or the command line.
 
 pub mod check;
+pub mod direct;
 pub mod doctor;
 pub mod intake;
 pub mod keycmd;
