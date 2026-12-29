@@ -15,3 +15,4 @@
 - Work in this order: P0, then P1, then P2, then P3. Inside one priority, take issues that block others first.
 - A finding is recorded first and solved in its own task, not on the side. Only something that blocks everybody may be fixed at once, and it still gets its issue.
 - Keep tasks atomic: one behaviour, one to three files with its tests, about 100 to 200 changed lines, at most five things to prove. Split larger work before an agent starts, and name every file and every existing test that may change.
+- Never fix a setting in the code. What another user could want differently, such as an address, a provider, a model, a port, a limit or a pause, belongs in the local settings file, with its default in one place. Limits that protect the user stay in the code.
