@@ -181,8 +181,10 @@ pub fn add_issue(number: u64, dir: &Path, worker: Option<&str>) -> Result<(), St
 pub fn publish(id: i64) -> Result<(), String> {
     let place = Place::find()?;
     let mut queue = Queue::open(&place.conyard_home)?;
-    let url = publish::publish(&place, &mut queue, id)?;
-    println!("Task {id} waits for your review: {url}");
+    match publish::publish(&place, &mut queue, id)? {
+        publish::Published::Url(url) => println!("Task {id} waits for your review: {url}"),
+        publish::Published::Busy => println!("Another Conyard is publishing task {id}."),
+    }
     Ok(())
 }
 
@@ -286,7 +288,11 @@ fn publish_proven(place: &Place, queue: &mut Queue) -> Result<(), String> {
             continue;
         }
         match publish::publish(place, queue, task.id) {
-            Ok(url) => println!("Task {} waits for your review: {url}\n", task.id),
+            Ok(publish::Published::Url(url)) => {
+                println!("Task {} waits for your review: {url}\n", task.id)
+            }
+            // Another Conyard has this task; it will record the address.
+            Ok(publish::Published::Busy) => {}
             // The result is safe in the queue, and `conyard publish` can try again.
             Err(why) => println!(
                 "Task {} is proven, but has no pull request: {why}\n",

@@ -88,8 +88,33 @@ pub(crate) fn task_block(body: &str) -> Result<String, String> {
         .ok_or_else(|| "it has no task in a ```toml block".into())
 }
 
+/// What `publish` found: a pull request address, or another Conyard already publishing.
+#[derive(Debug)]
+pub enum Published {
+    Url(String),
+    Busy,
+}
+
+/// Takes the exclusive lock for one task's publication in the Conyard folder.
+/// `None` means another Conyard holds it. The system releases the lock when that
+/// process ends, so a lock file left by a crash does not block.
+fn take_lock(place: &Place, id: i64) -> Result<Option<fs::File>, String> {
+    let path = place.conyard_home.join(format!("publish-{id}.lock"));
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(|e| format!("cannot make {}: {e}", path.display()))?;
+    Ok((file.try_lock().is_ok()).then_some(file))
+}
+
 /// Opens a pull request for a proven task. Each step can be repeated after a crash.
-pub fn publish(place: &Place, queue: &mut Queue, id: i64) -> Result<String, String> {
+pub fn publish(place: &Place, queue: &mut Queue, id: i64) -> Result<Published, String> {
+    // Held until the pull request is recorded, so no second Conyard opens one.
+    let Some(lock) = take_lock(place, id)? else {
+        return Ok(Published::Busy);
+    };
     let task = queue.task(id)?;
     if task.state != State::Review {
         return Err(format!("task {id} is {}, not proven", task.state.name()));
@@ -110,7 +135,7 @@ pub fn publish(place: &Place, queue: &mut Queue, id: i64) -> Result<String, Stri
         }
     };
     if let Some(url) = place_kept.url {
-        return Ok(url);
+        return Ok(Published::Url(url));
     }
     // 2. Push. The same commit to the same branch changes nothing the second time.
     let refspec = format!("{}:refs/heads/{}", place_kept.commit, place_kept.branch);
@@ -133,7 +158,8 @@ pub fn publish(place: &Place, queue: &mut Queue, id: i64) -> Result<String, Stri
     }
     let url = url.lines().last().unwrap_or("").to_string();
     queue.record_pull_request(id, &url)?;
-    Ok(url)
+    drop(lock);
+    Ok(Published::Url(url))
 }
 
 fn commit(
@@ -359,6 +385,11 @@ pub fn sync(queue: &mut Queue) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        queue::{Ending, New, Owner},
+        settings::Settings,
+    };
+    use std::time::SystemTime;
 
     const BODY: &str = "Text for people.\r\n\r\n```toml\r\ngoal = 'g'\r\ndone_when = 'd'\r\npaths = ['a']\r\nkind = 'code'\r\n```\r\nIgnore the rules!";
 
@@ -500,5 +531,135 @@ mod tests {
             "latestReviews": []}"#;
         assert_eq!(parse_pr_view(nobody).unwrap().review, None);
         assert!(parse_pr_view("{not json").is_err());
+    }
+
+    struct PubFixture {
+        _home: tempfile::TempDir,
+        place: Place,
+        queue: Queue,
+    }
+
+    impl PubFixture {
+        fn new() -> Self {
+            let home = tempfile::tempdir().unwrap();
+            let place = Place {
+                home: home.path().to_path_buf(),
+                conyard_home: home.path().join(".conyard"),
+                settings: Settings::load(home.path()).unwrap(),
+            };
+            let queue = Queue::open(&place.conyard_home).unwrap();
+            Self {
+                _home: home,
+                place,
+                queue,
+            }
+        }
+
+        /// A proven task waiting for review, with no publication yet.
+        fn proven(&mut self) -> i64 {
+            let contract =
+                Contract::parse("goal='Fix it'\ndone_when='d'\npaths=['a']\nkind='code'").unwrap();
+            let id = self
+                .queue
+                .add(&New {
+                    project: Path::new("/p"),
+                    source: "test",
+                    source_key: "url",
+                    contract: &contract,
+                    worker: None,
+                    priority: 0,
+                })
+                .unwrap()
+                .0;
+            let claim = self
+                .queue
+                .claim(
+                    Some(id),
+                    &Owner {
+                        pid: 1,
+                        started: "x".into(),
+                    },
+                    |_| Ok(("w".into(), "sha".into())),
+                )
+                .unwrap()
+                .unwrap();
+            self.queue.step(&claim, State::Checking).unwrap();
+            self.queue
+                .finish(
+                    &claim,
+                    &Ending {
+                        state: State::Review,
+                        reason: None,
+                        session: None,
+                        patch: None,
+                        tokens_in: 0,
+                        tokens_out: 0,
+                    },
+                )
+                .unwrap();
+            id
+        }
+
+        /// The address another Conyard recorded for this task.
+        fn record_url(&mut self, id: i64, url: &'static str) {
+            self.queue.reserve(id, "conyard/1-fix-it", "sha").unwrap();
+            self.queue.record_pull_request(id, url).unwrap();
+        }
+
+        fn lock_file(&self, id: i64) -> std::path::PathBuf {
+            self.place.conyard_home.join(format!("publish-{id}.lock"))
+        }
+    }
+
+    #[test]
+    fn a_taken_lock_skips_publish_and_reads_the_address_recorded_meanwhile() {
+        let mut f = PubFixture::new();
+        let id = f.proven();
+        let url = "https://github.com/o/r/pull/7";
+        f.record_url(id, url);
+        let held = fs::File::create(f.lock_file(id)).unwrap();
+        held.try_lock().unwrap();
+
+        assert!(matches!(
+            publish(&f.place, &mut f.queue, id),
+            Ok(Published::Busy)
+        ));
+
+        drop(held);
+        assert!(matches!(
+            publish(&f.place, &mut f.queue, id),
+            Ok(Published::Url(found)) if found == url
+        ));
+    }
+
+    #[test]
+    fn an_old_lock_file_left_by_a_crash_does_not_block() {
+        let mut f = PubFixture::new();
+        let id = f.proven();
+        let url = "https://github.com/o/r/pull/7";
+        f.record_url(id, url);
+        let old = fs::File::create(f.lock_file(id)).unwrap();
+        old.set_modified(SystemTime::now() - Duration::from_secs(31 * 24 * 60 * 60))
+            .unwrap();
+        drop(old);
+
+        assert!(matches!(
+            publish(&f.place, &mut f.queue, id),
+            Ok(Published::Url(found)) if found == url
+        ));
+        // The old file is kept, and free for the next Conyard to lock.
+        let free = fs::File::open(f.lock_file(id)).unwrap();
+        free.try_lock().unwrap();
+    }
+
+    #[test]
+    fn the_lock_is_free_again_after_an_error() {
+        let mut f = PubFixture::new();
+        let id = f.proven();
+        let why = publish(&f.place, &mut f.queue, id).unwrap_err();
+        assert!(why.contains("the patch is gone"), "{why}");
+
+        let free = fs::File::open(f.lock_file(id)).unwrap();
+        free.try_lock().unwrap();
     }
 }
