@@ -10,6 +10,8 @@ use std::collections::HashMap;
 
 /// Done stays short, so old merged work does not push the board down.
 pub const DONE_LIMIT: usize = 20;
+/// The newest Done cards stay visible; anything older folds into `older`.
+pub const DONE_VISIBLE: usize = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Column {
@@ -19,6 +21,9 @@ pub struct Column {
     pub locked: bool,
     pub empty: &'static str,
     pub cards: Vec<CardView>,
+    /// Done keeps its newest cards in `cards` and folds older ones here.
+    /// Empty for every column except Done.
+    pub older: Vec<CardView>,
     /// Rejected and cancelled tasks count here only; they get no cards.
     pub note: Option<String>,
 }
@@ -67,13 +72,14 @@ pub fn board(data: &overview::Overview) -> Board {
     ] {
         by_order(list);
     }
-    // Done is newest first, and folded-away states are a count only.
+    // Done is newest first: the newest DONE_VISIBLE stay in cards, the rest fold.
     merged.sort_by(|a, b| {
         b.changed_at
             .cmp(&a.changed_at)
             .then_with(|| b.id.cmp(&a.id))
     });
     merged.truncate(DONE_LIMIT);
+    let done_older = merged.split_off(DONE_VISIBLE.min(merged.len()));
     let rejected = data
         .cards
         .iter()
@@ -94,6 +100,7 @@ pub fn board(data: &overview::Overview) -> Board {
             locked: false,
             empty: "No proposed work",
             cards: proposed,
+            older: Vec::new(),
             note: None,
         },
         Column {
@@ -103,6 +110,7 @@ pub fn board(data: &overview::Overview) -> Board {
             locked: false,
             empty: "No tasks in this column",
             cards: queued,
+            older: Vec::new(),
             note: None,
         },
         Column {
@@ -112,6 +120,7 @@ pub fn board(data: &overview::Overview) -> Board {
             locked: true,
             empty: "Nothing running",
             cards: active.clone(),
+            older: Vec::new(),
             note: None,
         },
         Column {
@@ -121,6 +130,7 @@ pub fn board(data: &overview::Overview) -> Board {
             locked: false,
             empty: "Nothing needs you — all clear",
             cards: needs_you.clone(),
+            older: Vec::new(),
             note: None,
         },
         Column {
@@ -130,6 +140,7 @@ pub fn board(data: &overview::Overview) -> Board {
             locked: true,
             empty: "No pull requests to review",
             cards: review.clone(),
+            older: Vec::new(),
             note: None,
         },
         Column {
@@ -139,6 +150,7 @@ pub fn board(data: &overview::Overview) -> Board {
             locked: true,
             empty: "No approved pull requests yet",
             cards: approved,
+            older: Vec::new(),
             note: None,
         },
         Column {
@@ -148,6 +160,7 @@ pub fn board(data: &overview::Overview) -> Board {
             locked: true,
             empty: "No merged tasks yet",
             cards: merged,
+            older: done_older,
             note,
         },
     ];
@@ -301,19 +314,19 @@ mod tests {
             cards,
             workers: Vec::new(),
         });
-        let ids = |key: &str| {
-            view.columns
-                .iter()
-                .find(|c| c.key == key)
-                .unwrap()
-                .cards
-                .iter()
-                .map(|c| c.id)
-                .collect::<Vec<_>>()
+        let ids = |key: &str, older: bool| {
+            let col = view.columns.iter().find(|c| c.key == key).unwrap();
+            let list = if older { &col.older } else { &col.cards };
+            list.iter().map(|c| c.id).collect::<Vec<_>>()
         };
-        assert_eq!(ids("queued"), [2, 1, 3]);
-        assert_eq!(ids("done").len(), DONE_LIMIT);
-        assert_eq!(ids("done"), (15..35).rev().collect::<Vec<_>>());
+        assert_eq!(ids("queued", false), [2, 1, 3]);
+        assert!(ids("queued", true).is_empty());
+        assert_eq!(ids("done", false), (30..35).rev().collect::<Vec<_>>());
+        assert_eq!(ids("done", true), (15..30).rev().collect::<Vec<_>>());
+        assert_eq!(
+            ids("done", false).len() + ids("done", true).len(),
+            DONE_LIMIT
+        );
         assert!(
             view.columns[6]
                 .note
@@ -321,7 +334,9 @@ mod tests {
                 .unwrap()
                 .contains("1 rejected · 1 cancelled")
         );
-        assert!(!ids("done").contains(&4) && !ids("done").contains(&5));
+        for list in [ids("done", false), ids("done", true)] {
+            assert!(!list.contains(&4) && !list.contains(&5));
+        }
     }
 
     #[test]
