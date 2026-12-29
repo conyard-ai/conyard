@@ -91,6 +91,31 @@ impl Contract {
         c.after = cleaned;
         Ok(c)
     }
+
+    /// One short sentence suggesting splitting when the task looks too large, else None.
+    pub fn size_hint(&self) -> Option<String> {
+        if self.paths.len() > 3 {
+            return Some("The task touches more than three files; consider splitting it.".into());
+        }
+        if count_sentences(&self.done_when) > 5 {
+            return Some(
+                "The `done_when` has more than five sentences; consider splitting it.".into(),
+            );
+        }
+        None
+    }
+}
+
+/// A sentence ends with `.`, `?` or `!` before a space or the end, so `a.rs` ends none.
+fn count_sentences(text: &str) -> usize {
+    let chars: Vec<char> = text.chars().collect();
+    chars
+        .iter()
+        .enumerate()
+        .filter(|(i, c)| {
+            matches!(c, '.' | '?' | '!') && (i + 1 == chars.len() || chars[i + 1] == ' ')
+        })
+        .count()
 }
 
 /// Paths are relative to the project root, so these can never match a file of it.
@@ -192,6 +217,35 @@ mod tests {
         let text = format!("{BASE}after=[5, 2, 5, 2]\n");
         let c = Contract::parse(&text).unwrap();
         assert_eq!(c.after, vec![5, 2]);
+    }
+
+    #[test]
+    fn size_hint_suggests_splitting_when_large() {
+        // paths, done_when, is a hint expected
+        let cases: &[(&[&str], &str, bool)] = &[
+            // both limits exactly: three paths, five sentences
+            (&["a", "b", "c"], "One. Two. Three. Four. Five.", false),
+            // one path above the limit
+            (&["a", "b", "c", "d"], "One sentence.", true),
+            // one sentence above the limit
+            (&["a", "b", "c"], "One. Two. Three. Four. Five. Six.", true),
+            // a file name inside a sentence: the dot in `a.rs` ends no sentence
+            (&["a.rs"], "Fix src/a.rs. One. Two. Three. Four.", false),
+        ];
+        for (paths, done_when, hint) in cases {
+            let list = paths
+                .iter()
+                .map(|p| format!("{p:?}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let text = format!("kind='code'\ngoal='x'\ndone_when={done_when:?}\npaths=[{list}]\n");
+            let c = Contract::parse(&text).unwrap_or_else(|e| panic!("{text:?} refused: {e}"));
+            assert_eq!(
+                c.size_hint().is_some(),
+                *hint,
+                "paths {paths:?} with done_when {done_when:?}"
+            );
+        }
     }
 
     #[test]
