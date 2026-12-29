@@ -26,7 +26,7 @@ const MAX_INTERRUPTED: i64 = 3;
 const MAX_WAITING: i64 = 5;
 
 /// One step per version. Never change a step that was released; add a new one.
-const MIGRATIONS: [&str; 7] = [
+const MIGRATIONS: [&str; 8] = [
     "
 CREATE TABLE projects (
     id INTEGER PRIMARY KEY,
@@ -113,6 +113,15 @@ CREATE TABLE publications (
         tokens_limit INTEGER,
         resets_at INTEGER,
         seen_at INTEGER NOT NULL
+    );
+    ",
+    "
+    CREATE TABLE worker_limits (
+        name TEXT NOT NULL PRIMARY KEY,
+        off_why TEXT,
+        ends_at INTEGER,
+        budget_requests INTEGER,
+        budget_tokens INTEGER
     );
     ",
 ];
@@ -348,7 +357,7 @@ pub struct Active {
 pub type Happening = (i64, Option<i64>, String, String);
 
 pub struct Queue {
-    db: Connection,
+    pub(crate) db: Connection,
 }
 
 fn text(e: rusqlite::Error) -> String {
