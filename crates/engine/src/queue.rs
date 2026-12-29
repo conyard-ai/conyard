@@ -4,6 +4,7 @@
 use crate::{
     intake::Contract,
     keys::{self, Known},
+    usage,
 };
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
@@ -25,7 +26,7 @@ const MAX_INTERRUPTED: i64 = 3;
 const MAX_WAITING: i64 = 5;
 
 /// One step per version. Never change a step that was released; add a new one.
-const MIGRATIONS: [&str; 6] = [
+const MIGRATIONS: [&str; 7] = [
     "
 CREATE TABLE projects (
     id INTEGER PRIMARY KEY,
@@ -102,6 +103,17 @@ CREATE TABLE publications (
     ",
     "
     ALTER TABLE tasks ADD COLUMN labels TEXT NOT NULL DEFAULT '[]';
+    ",
+    "
+    CREATE TABLE provider_left (
+        provider TEXT NOT NULL PRIMARY KEY,
+        requests INTEGER,
+        requests_limit INTEGER,
+        tokens INTEGER,
+        tokens_limit INTEGER,
+        resets_at INTEGER,
+        seen_at INTEGER NOT NULL
+    );
     ",
 ];
 
@@ -515,6 +527,76 @@ impl Queue {
     /// The key that Conyard keeps for this provider, without the key itself.
     pub fn provider_key(&self, provider: &str) -> Result<Option<Known>, String> {
         keys::of_provider(&self.db, provider)
+    }
+
+    /// Remembers the last limits a provider reported; an all-empty report changes nothing.
+    pub fn remember_left(
+        &self,
+        provider: &str,
+        left: &usage::Left,
+        now: i64,
+    ) -> Result<(), String> {
+        if left.requests.is_none()
+            && left.requests_limit.is_none()
+            && left.tokens.is_none()
+            && left.tokens_limit.is_none()
+            && left.resets_at.is_none()
+        {
+            return Ok(());
+        }
+        let num = |v: Option<u64>| v.map(|n| i64::try_from(n).unwrap_or(i64::MAX));
+        self.db
+            .execute(
+                "INSERT INTO provider_left
+                 (provider, requests, requests_limit, tokens, tokens_limit, resets_at, seen_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(provider) DO UPDATE SET
+                     requests = excluded.requests,
+                     requests_limit = excluded.requests_limit,
+                     tokens = excluded.tokens,
+                     tokens_limit = excluded.tokens_limit,
+                     resets_at = excluded.resets_at,
+                     seen_at = excluded.seen_at",
+                params![
+                    provider,
+                    num(left.requests),
+                    num(left.requests_limit),
+                    num(left.tokens),
+                    num(left.tokens_limit),
+                    left.resets_at,
+                    now
+                ],
+            )
+            .map_err(text)?;
+        Ok(())
+    }
+
+    /// The last report of each provider, sorted by provider.
+    pub fn known_left(&self) -> Result<Vec<(String, usage::Left, i64)>, String> {
+        let mut q = self
+            .db
+            .prepare(
+                "SELECT provider, requests, requests_limit, tokens, tokens_limit, resets_at, seen_at
+                 FROM provider_left ORDER BY provider",
+            )
+            .map_err(text)?;
+        let rows = q
+            .query_map([], |r| {
+                let num = |i: usize| r.get::<_, Option<i64>>(i).map(|v| v.map(|n| n as u64));
+                Ok((
+                    r.get(0)?,
+                    usage::Left {
+                        requests: num(1)?,
+                        requests_limit: num(2)?,
+                        tokens: num(3)?,
+                        tokens_limit: num(4)?,
+                        resets_at: r.get(5)?,
+                    },
+                    r.get(6)?,
+                ))
+            })
+            .map_err(text)?;
+        rows.collect::<Result<_, _>>().map_err(text)
     }
 
     /// What happened to a task: time, kind and details.
@@ -2045,6 +2127,50 @@ mod tests {
             q.attempts_touching(now - 7200, now - 3600)
                 .unwrap()
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn provider_left_is_saved_replaced_and_left_alone_on_an_empty_report() {
+        let (_home, q) = open();
+        let first = usage::Left {
+            requests: Some(9),
+            requests_limit: Some(10),
+            tokens: Some(500),
+            tokens_limit: Some(1000),
+            resets_at: Some(1700),
+        };
+        assert!(q.known_left().unwrap().is_empty());
+        q.remember_left("a", &usage::Left::default(), 10).unwrap();
+        assert!(q.known_left().unwrap().is_empty());
+        q.remember_left("a", &first, 100).unwrap();
+        assert_eq!(q.known_left().unwrap(), [("a".into(), first.clone(), 100)]);
+        q.remember_left("a", &usage::Left::default(), 200).unwrap();
+        assert_eq!(q.known_left().unwrap(), [("a".into(), first, 100)]);
+        let next = usage::Left {
+            requests: Some(3),
+            ..Default::default()
+        };
+        q.remember_left("a", &next, 300).unwrap();
+        assert_eq!(q.known_left().unwrap(), [("a".into(), next, 300)]);
+    }
+
+    #[test]
+    fn known_left_sorts_providers() {
+        let (_home, q) = open();
+        let b = usage::Left {
+            requests: Some(2),
+            ..Default::default()
+        };
+        let a = usage::Left {
+            tokens: Some(40),
+            ..Default::default()
+        };
+        q.remember_left("b", &b, 20).unwrap();
+        q.remember_left("a", &a, 10).unwrap();
+        assert_eq!(
+            q.known_left().unwrap(),
+            [("a".into(), a, 10), ("b".into(), b, 20)]
         );
     }
 }
