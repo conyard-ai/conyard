@@ -16,7 +16,7 @@ and accepts the result only when its own checks prove it.
 ![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-0F172A)
 ![Status](https://img.shields.io/badge/status-early%20development-F59E0B)
 
-[Quick start](#quick-start) · [How it works](#how-it-works) · [Roadmap](#roadmap) · [Contributing](CONTRIBUTING.md) · [Plan](docs/PLAN.md)
+[Features](#what-it-does-today) · [Quick start](#quick-start) · [How it works](#how-it-works) · [Roadmap](#roadmap) · [Contributing](CONTRIBUTING.md) · [Plan](docs/PLAN.md)
 
 </div>
 
@@ -33,7 +33,7 @@ Coding agents are quick to say "done, all tests pass". Sometimes that is not tru
 | 🔒 **Locked in** | The agent works in a copy, inside a sandbox (`sandbox-exec` on macOS, `bubblewrap` on Linux). Your other projects, SSH keys, git settings and old AI sessions stay out of reach, and it gets only the one login its model needs. |
 | 🧪 **Proven, not promised** | Checks run again on a clean copy, offline. A bug fix must bring a test that fails on the old code. |
 | 🕵️ **Hard to cheat** | Deleted, skipped, emptied or silenced tests are found and rejected, with the reason. |
-| 💸 **Small models first** | The goal is to use the cheapest model that fits, and to run a model only if you approved it. |
+| ✋ **You decide** | Only models you approved can run, and nothing reaches your project until you take it. |
 
 ## How it works
 
@@ -43,6 +43,35 @@ Coding agents are quick to say "done, all tests pass". Sometimes that is not tru
 </picture>
 
 Nothing is applied to your project by itself. You get a patch, the check results and the reasons.
+
+## What it does today
+
+Conyard is in its foundation phase. There is no release yet, and things can still change. This works now:
+
+**Tasks**
+- Takes a task from a small file or from a GitHub issue of your own
+- Works through a queue, most urgent first, and picks up again after a crash or Ctrl-C
+- Never runs two tasks at once that change the same files
+
+**Proof**
+- Checks the untouched project first, so an old failure is never blamed on the agent
+- Runs your checks again on a clean copy, without a network
+- Rejects lost or skipped tests, files outside the task, protected files and changes that are too large
+- Gives rejected work one repair turn, then asks you
+
+**Workers**
+- Uses any model that [OpenCode](https://opencode.ai) can reach: hosted, or on your own machine
+- `--worker` chooses who does a task, and `conyard work --only NAME` lets just one of them work
+
+**GitHub**
+- Opens a pull request with the evidence for every proven task, and notices when you merge or close it
+- Lets a model read pull requests and comment. It never approves: a person does
+
+**Board**
+- A live page on your own computer with every task, its steps, checks, changes and full log
+- It only shows. Approving, retrying and adding tasks happen in the terminal or on GitHub for now
+
+**Not there yet:** choosing the cheapest fitting model by itself, Claude as a worker, starting tasks from the board, a board in the terminal, and installing without Rust. See the [roadmap](#roadmap).
 
 ## Quick start
 
@@ -73,7 +102,7 @@ conyard add task.toml -p 1     # 0 is the most urgent, 3 can wait
 conyard work                   # until nothing is left; --watch keeps waiting
 conyard list
 conyard show 1
-conyard apply 1                # puts the proven patch into your files, without a commit
+conyard apply 1                # puts the proven patch into your files, without a commit, and closes the task
 ```
 
 With GitHub's `gh` signed in, it goes from issue to pull request. Put the task in a ` ```toml ` block in an issue of your own:
@@ -84,7 +113,7 @@ conyard work --publish         # opens a pull request for every proven task
 conyard sync                   # learns what you merged or closed
 ```
 
-To watch it all in the browser, start the board. It is reachable only from your own computer, and asks once for the token in `~/.conyard/web-token`:
+To watch it all in the browser, start the board. It is reachable only from your own computer, and asks for the token in `~/.conyard/web-token`, again after 12 hours or a restart:
 
 ```sh
 conyard web                    # http://127.0.0.1:7700
@@ -114,19 +143,17 @@ Common messages and what to do about them are in [docs/TROUBLESHOOTING.md](docs/
 
 ## Roadmap
 
-Conyard is young. What works today is a queue of tasks from the command line, one at a time, with OpenCode.
-
 | | Milestone | Status |
 |---|---|---|
 | M0 | Foundation, CI, self-test | ✅ Done |
 | M1 | One task from start to finish | ✅ Done |
-| M2 | Queue, recovery, more workers, project map | 🔨 In progress |
-| M3 | Router and a 20-task benchmark: go or stop | Planned |
-| M4 | Claude through MCP, pull requests, GitHub issues | Planned |
-| M5 | Dashboard, task board, live view | Planned |
+| M2 | Queue, recovery, more workers, small tasks that build on each other | 🔨 In progress |
+| M3 | Router, usage limits, provider keys, and a 20-task benchmark: go or stop | 🔨 Started |
+| M4 | Pull requests, GitHub issues, reviews, Claude through MCP | 🔨 Started, without Claude |
+| M5 | Web board with a live view, actions on the board, board in the terminal | 🔨 In progress |
 | M6 | Conyard improves itself, releases | Planned |
 
-Follow it in the [milestones](https://github.com/conyard-ai/conyard/milestones). The design and the reasons behind it are in [docs/PLAN.md](docs/PLAN.md).
+Follow it in the [milestones](https://github.com/conyard-ai/conyard/milestones). The design and the reasons behind it are in [docs/PLAN.md](docs/PLAN.md), and what changed so far is in the [changelog](CHANGELOG.md).
 
 ## Join in
 
