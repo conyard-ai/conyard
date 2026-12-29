@@ -9,7 +9,7 @@ use ratatui::{
     layout::Rect,
     style::{Color, Style},
     text::Line,
-    widgets::{Block, Borders, Paragraph},
+    widgets::{Block, Borders, Clear, Paragraph},
 };
 
 const TITLES: [&str; 6] = [
@@ -138,8 +138,64 @@ fn workers(list: &[WorkerInfo]) -> String {
     s
 }
 
+/// Draws the details of the selected card over the board.
+pub fn draw_details(frame: &mut Frame, data: &Overview, selected: Option<i64>) {
+    let area = frame.area();
+    let Some(c) = selected.and_then(|id| data.cards.iter().find(|c| c.id == id)) else {
+        return;
+    };
+    let w = area.width.saturating_mul(3) / 4;
+    let h = area.height.saturating_mul(3) / 4;
+    let rect = Rect::new(
+        area.x + area.width.saturating_sub(w) / 2,
+        area.y + area.height.saturating_sub(h) / 2,
+        w,
+        h,
+    );
+    frame.render_widget(Clear, rect);
+    frame.render_widget(
+        Paragraph::new(detail_lines(c, rect.width.saturating_sub(2) as usize)).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(format!(" Task #{} ", c.id))
+                .border_style(AMBER),
+        ),
+        rect,
+    );
+}
+
+fn detail_lines(c: &Card, width: usize) -> Vec<Line<'static>> {
+    if width == 0 {
+        return Vec::new();
+    }
+    let field = |label: &str, text: &str| {
+        let text = clean(text);
+        let value = if text.is_empty() { "-" } else { text.as_str() };
+        fit(&format!("{label}: {value}"), width, 3)
+    };
+    let mut out: Vec<Line<'static>> = field("Goal", &c.goal)
+        .into_iter()
+        .chain(field("Done when", &c.done_when))
+        .chain(field("Reason", c.reason.as_deref().unwrap_or("-")))
+        .map(Line::raw)
+        .collect();
+    out.push(Line::raw(""));
+    out.push(Line::raw("Recent steps:"));
+    if c.recent_steps.is_empty() {
+        out.push(Line::raw("  -"));
+    }
+    for (i, step) in c.recent_steps.iter().enumerate() {
+        out.extend(
+            fit(&format!("  {}. {}", i + 1, clean(step)), width, 2)
+                .into_iter()
+                .map(Line::raw),
+        );
+    }
+    out
+}
+
 /// Columns in docs/UI.md order: priority then id, Done newest first.
-fn group(data: &Overview) -> [Vec<&Card>; 6] {
+pub(crate) fn group(data: &Overview) -> [Vec<&Card>; 6] {
     let mut groups: [Vec<&Card>; 6] = Default::default();
     for c in &data.cards {
         let i = match c.state {
