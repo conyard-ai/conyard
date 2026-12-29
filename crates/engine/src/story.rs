@@ -129,7 +129,7 @@ const REASONS: &[(&str, &str, &str, &str)] = &[
         "the agent reached its time limit",
         "The agent ran out of time.",
         "The task took longer than the worker's time limit.",
-        "Split the task into smaller steps, then run `conyard retry ID`.",
+        "Split it: run `conyard cancel ID`, then add smaller tasks.",
     ),
     (
         "the agent stopped answering",
@@ -141,19 +141,19 @@ const REASONS: &[(&str, &str, &str, &str)] = &[
         "lines, the limit is",
         "The change was too large.",
         "It changed more lines than the project's diff limit allows.",
-        "Split the work into smaller tasks, then run `conyard retry ID`.",
+        "Split it: run `conyard cancel ID`, then add smaller tasks.",
     ),
     (
         "is outside the task's paths",
         "The agent changed a file outside the task's paths.",
         "The task only permits changes to the paths in its contract.",
-        "Keep the change inside the task's paths, then run `conyard retry ID`.",
+        "If the file is needed, run `conyard cancel ID` and add the task with this path.",
     ),
     (
         "is an existing test the task does not name",
         "The agent changed an existing test the task does not name.",
         "Existing tests may only be changed when the contract names them.",
-        "Name the test in the contract, or leave it alone, then run `conyard retry ID`.",
+        "If the test must change, run `conyard cancel ID` and add the task with this path.",
     ),
     (
         "is protected",
@@ -195,6 +195,8 @@ const REASONS: &[(&str, &str, &str, &str)] = &[
 
 /// Explains a recorded stop reason in plain words, with the next command where there is one.
 pub fn explain(reason: &str) -> Explanation {
+    // Only the first line is ours. Below it may stand logs or words of the agent.
+    let reason = reason.trim_start().lines().next().unwrap_or("");
     let (what, cause, next) = REASONS
         .iter()
         .find(|(needle, ..)| reason.contains(needle))
@@ -844,7 +846,7 @@ mod tests {
             (
                 "the agent reached its time limit",
                 "The agent ran out of time.",
-                Some("conyard retry ID"),
+                Some("conyard cancel ID"),
             ),
             (
                 "the agent stopped answering",
@@ -859,17 +861,17 @@ mod tests {
             (
                 "the change has 500 lines, the limit is 400",
                 "The change was too large.",
-                Some("conyard retry ID"),
+                Some("conyard cancel ID"),
             ),
             (
                 "src/other.rs is outside the task's paths",
                 "The agent changed a file outside the task's paths.",
-                Some("conyard retry ID"),
+                Some("conyard cancel ID"),
             ),
             (
                 "tests/old.rs is an existing test the task does not name",
                 "The agent changed an existing test the task does not name.",
-                Some("conyard retry ID"),
+                Some("conyard cancel ID"),
             ),
             (
                 ".conyard/project.toml is protected",
@@ -922,6 +924,10 @@ mod tests {
                 assert!(e.next.contains(command), "{reason}: {}", e.next);
             }
         }
+
+        // An agent cannot choose its explanation.
+        let fooled = explain("the checks fail\nThe agent's last words: x is protected");
+        assert_eq!(fooled.what, "The checks failed on the result.");
 
         let other = explain("a reason no one wrote down yet");
         assert_eq!(other, explain("something else entirely"));
