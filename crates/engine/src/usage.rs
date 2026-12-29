@@ -9,8 +9,106 @@
 //! tokens, a `retry` line is a refused request, and `total` counts the
 //! requests of a span of time. A missing token number stays unknown rather
 //! than becoming zero.
+//!
+//! The headers of an answer can also tell us what a provider still allows.
+//! Resets are read as a duration from `now`, and a missing or broken header
+//! stays unknown rather than becoming zero (PLAN section 6).
 
 use serde_json::{Map, Value};
+
+/// What the headers of a provider answer say is still left.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Left {
+    pub requests: Option<u64>,
+    pub requests_limit: Option<u64>,
+    pub tokens: Option<u64>,
+    pub tokens_limit: Option<u64>,
+    /// Unix seconds when the allowance resets, rounded up.
+    pub resets_at: Option<i64>,
+}
+
+/// Reads remaining allowance from the headers of a provider answer.
+///
+/// Names are matched without regard to case. A reset may be a number of
+/// seconds or a duration such as `2m59.56s`, `7.66s`, `120ms` or `1h2m`.
+/// `resets_at` is the later of the reset headers, in Unix seconds rounded up.
+/// Unknown or broken values stay `None`, never zero.
+pub fn left(headers: &[(String, String)], now: i64) -> Left {
+    let header = |name: &str| {
+        headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    };
+    let mut resets: Vec<i64> = Vec::new();
+    for name in [
+        "x-ratelimit-reset-requests",
+        "x-ratelimit-reset-tokens",
+        "retry-after",
+    ] {
+        if let Some(at) = header(name).and_then(|value| reset_from(value, now)) {
+            resets.push(at);
+        }
+    }
+    Left {
+        requests: header("x-ratelimit-remaining-requests").and_then(count),
+        requests_limit: header("x-ratelimit-limit-requests").and_then(count),
+        tokens: header("x-ratelimit-remaining-tokens").and_then(count),
+        tokens_limit: header("x-ratelimit-limit-tokens").and_then(count),
+        resets_at: resets.into_iter().max(),
+    }
+}
+
+fn count(raw: &str) -> Option<u64> {
+    let raw = raw.trim();
+    if raw.is_empty() || raw.starts_with('+') {
+        return None;
+    }
+    raw.parse().ok()
+}
+
+/// Seconds until a reset, as a plain number or a duration of h, m, s and ms.
+fn seconds(raw: &str) -> Option<f64> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if raw.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        let value: f64 = raw.parse().ok()?;
+        return (value.is_finite() && value >= 0.0).then_some(value);
+    }
+    let mut total = 0.0;
+    let bytes = raw.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let start = i;
+        while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
+            i += 1;
+        }
+        if i == start {
+            return None;
+        }
+        let amount: f64 = raw[start..i].parse().ok()?;
+        let (unit, scale) = match &bytes[i..] {
+            [b'm', b's', ..] => ("ms", 0.001),
+            [b'h', ..] => ("h", 3_600.0),
+            [b'm', ..] => ("m", 60.0),
+            [b's', ..] => ("s", 1.0),
+            _ => return None,
+        };
+        total += amount * scale;
+        i += unit.len();
+    }
+    (total.is_finite() && total >= 0.0).then_some(total)
+}
+
+fn reset_from(raw: &str, now: i64) -> Option<i64> {
+    let rounded = seconds(raw)?.ceil();
+    if !rounded.is_finite() || rounded >= i64::MAX as f64 {
+        return None;
+    }
+    now.checked_add(rounded as i64)
+}
 
 /// One usage window of a plan, such as the 5-hour or weekly window.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -739,5 +837,136 @@ mod tests {
                 tokens_out: Some(0),
             }
         );
+    }
+
+    fn hdr(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn left_reads_remaining_and_limit_headers() {
+        let now = 1_800_000_000;
+        let headers = hdr(&[
+            ("x-ratelimit-remaining-requests", "14"),
+            ("x-ratelimit-limit-requests", "100"),
+            ("x-ratelimit-remaining-tokens", "90000"),
+            ("x-ratelimit-limit-tokens", "100000"),
+            ("x-ratelimit-reset-requests", "20ms"),
+            ("x-ratelimit-reset-tokens", "1h2m"),
+            ("retry-after", "7.66s"),
+            ("content-type", "application/json"),
+        ]);
+        assert_eq!(
+            left(&headers, now),
+            Left {
+                requests: Some(14),
+                requests_limit: Some(100),
+                tokens: Some(90_000),
+                tokens_limit: Some(100_000),
+                resets_at: Some(now + 3_720),
+            }
+        );
+    }
+
+    #[test]
+    fn left_matches_header_names_in_small_letters_or_mixed_case() {
+        let headers = hdr(&[
+            ("X-RateLimit-Remaining-Requests", "7"),
+            ("X-RateLimit-Limit-Requests", "10"),
+        ]);
+        assert_eq!(
+            left(&headers, 1_000),
+            Left {
+                requests: Some(7),
+                requests_limit: Some(10),
+                ..Left::default()
+            }
+        );
+    }
+
+    #[test]
+    fn left_reads_each_form_of_reset_time_and_rounds_up() {
+        let now = 1_800_000_000;
+        let cases = [
+            ("120", 120),
+            ("7.66s", 8),
+            ("2m59.56s", 180),
+            ("120ms", 1),
+            ("1h2m", 3_720),
+            ("0ms", 0),
+        ];
+        for (raw, seconds) in cases {
+            let got = left(&hdr(&[("retry-after", raw)]), now);
+            assert_eq!(got.resets_at, Some(now + seconds), "should read {raw}");
+            assert_eq!(got.requests, None, "{raw} is not a count");
+        }
+    }
+
+    #[test]
+    fn left_takes_the_later_of_the_reset_headers() {
+        let now = 500;
+        let headers = hdr(&[
+            ("x-ratelimit-reset-requests", "2m59.56s"),
+            ("x-ratelimit-reset-tokens", "7.66s"),
+            ("retry-after", "120ms"),
+        ]);
+        assert_eq!(left(&headers, now).resets_at, Some(now + 180));
+
+        let headers = hdr(&[
+            ("x-ratelimit-reset-requests", "10"),
+            ("x-ratelimit-reset-tokens", "1h2m"),
+        ]);
+        assert_eq!(left(&headers, now).resets_at, Some(now + 3_720));
+    }
+
+    #[test]
+    fn left_keeps_missing_headers_unknown_not_zero() {
+        assert_eq!(left(&[], 1_000), Left::default());
+        let partial = hdr(&[("x-ratelimit-remaining-tokens", "0")]);
+        assert_eq!(
+            left(&partial, 1_000),
+            Left {
+                tokens: Some(0),
+                ..Left::default()
+            }
+        );
+    }
+
+    #[test]
+    fn left_treats_broken_and_negative_values_as_unknown() {
+        let now = 1_000;
+        let bad_counts = [
+            "",
+            "unknown",
+            "many",
+            "1.5",
+            "+5",
+            "-5",
+            "NaN",
+            "inf",
+            "99999999999999999999999",
+        ];
+        for raw in bad_counts {
+            let headers = hdr(&[
+                ("x-ratelimit-remaining-requests", raw),
+                ("x-ratelimit-limit-requests", raw),
+                ("x-ratelimit-remaining-tokens", raw),
+                ("x-ratelimit-limit-tokens", raw),
+            ]);
+            assert_eq!(left(&headers, now), Left::default(), "should reject {raw}");
+        }
+        let bad_times = [
+            "", "soon", "-10", "-7.66s", "1h2q", "2m59.56", "5m-2s", "1d", "NaN", "inf",
+        ];
+        for raw in bad_times {
+            assert_eq!(
+                left(&hdr(&[("retry-after", raw)]), now),
+                Left::default(),
+                "should reject {raw}"
+            );
+        }
     }
 }
