@@ -40,6 +40,12 @@ conyard review 12 --dry-run
 
 You need no access to anyone else's machine or model for any of this.
 
+## Findings
+
+Record a finding as an issue first, before you start work.
+Solve each issue in its own task, with its own check, in order of priority.
+Only something that blocks everybody may be fixed at once, and it still gets its issue.
+
 ## Priorities
 
 | Label | Meaning | When |
