@@ -1,6 +1,7 @@
 //! The local web server: one loopback listener, shared state and request guards.
 
 pub mod auth;
+mod sessions;
 mod stream;
 
 use crate::view;
@@ -63,7 +64,7 @@ impl AppState {
         Self {
             port,
             home: home.into(),
-            auth: Auth::new(token, sources),
+            auth: Auth::new(token, sources, home),
         }
     }
 }

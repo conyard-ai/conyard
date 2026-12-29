@@ -43,23 +43,33 @@ fn sources() -> (Sources, Arc<AtomicU64>, Arc<AtomicU8>) {
             Ok(())
         })
     };
-    (Sources { now, random }, seconds, next_id)
+    let clock = {
+        let seconds = seconds.clone();
+        Arc::new(move || 1_800_000_000 + seconds.load(Ordering::SeqCst))
+    };
+    (Sources { now, clock, random }, seconds, next_id)
 }
 
 struct Harness {
     state: AppState,
+    /// Keeps the folder of a test without a home of its own.
+    _own: Option<tempfile::TempDir>,
     seconds: Arc<AtomicU64>,
 }
 
 impl Harness {
     fn new() -> Self {
-        Self::with_home(PathBuf::from("/nonexistent-conyard"))
+        let own = tempfile::tempdir().unwrap();
+        let mut new = Self::with_home(own.path().to_path_buf());
+        new._own = Some(own);
+        new
     }
 
     fn with_home(home: PathBuf) -> Self {
         let (src, seconds, _) = sources();
         Self {
             state: AppState::new(&home, PORT, TOKEN.to_string(), src),
+            _own: None,
             seconds,
         }
     }
@@ -349,6 +359,7 @@ async fn good_login_sets_a_random_session_cookie() {
         assert!(set.contains("HttpOnly"), "{set}");
         assert!(set.contains("SameSite=Strict"), "{set}");
         assert!(set.contains("Path=/"), "{set}");
+        assert!(set.contains("Max-Age=43200"), "{set}");
     }
     assert_eq!(h.get("/", Some(&cookie1)).await.status(), StatusCode::OK);
     assert_eq!(h.get("/", Some(&cookie2)).await.status(), StatusCode::OK);
@@ -378,6 +389,35 @@ async fn sessions_end_after_12_hours() {
         .await;
     assert_eq!(out.status(), StatusCode::UNAUTHORIZED);
     assert_headers(&out);
+}
+
+#[tokio::test]
+async fn a_restart_keeps_the_session_but_not_one_that_signed_out() {
+    let home = tempfile::tempdir().unwrap();
+    let restarted = || Harness::with_home(home.path().to_path_buf());
+    let before = restarted();
+    let stays = before.signed_in().await;
+    let left = before.signed_in().await;
+    let out = before
+        .call(
+            before
+                .request(Method::POST, "/logout")
+                .header(header::ORIGIN, format!("http://{ALLOWED}"))
+                .header(header::COOKIE, &left)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(out.headers().get(header::LOCATION).unwrap(), "/login");
+    drop(before);
+
+    let after = restarted();
+    assert_eq!(after.get("/", Some(&stays)).await.status(), StatusCode::OK);
+    let gone = after.get("/", Some(&left)).await;
+    assert_eq!(gone.status(), StatusCode::SEE_OTHER);
+    after.advance(12 * 3600);
+    let ended = after.get("/", Some(&stays)).await;
+    assert_eq!(ended.status(), StatusCode::SEE_OTHER);
 }
 
 #[tokio::test]

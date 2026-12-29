@@ -1,6 +1,9 @@
-//! Login: the token file, constant-time check, lockout and in-memory sessions.
+//! Login: the token file, constant-time check, lockout and the session cookie.
 
-use super::AppState;
+use super::{
+    AppState,
+    sessions::{self, Sessions},
+};
 use askama::Template;
 use axum::{
     Form,
@@ -10,19 +13,17 @@ use axum::{
 };
 use serde::Deserialize;
 use std::{
-    collections::HashMap,
     fmt,
     fs::{self, OpenOptions},
     io::{self, Read, Write},
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::Path,
     sync::{Arc, Mutex, MutexGuard},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 pub const COOKIE: &str = "conyard_session";
 pub const TOKEN_FILE: &str = "web-token";
-const SESSION_LIFETIME: Duration = Duration::from_secs(12 * 3600);
 const MAX_FAILURES: u32 = 5;
 const LOCKOUT: Duration = Duration::from_secs(30);
 
@@ -33,6 +34,8 @@ pub type Random = Arc<dyn Fn(&mut [u8]) -> io::Result<()> + Send + Sync>;
 #[derive(Clone)]
 pub struct Sources {
     pub now: Arc<dyn Fn() -> Instant + Send + Sync>,
+    /// Unix seconds, for what must still count after a restart.
+    pub clock: Arc<dyn Fn() -> u64 + Send + Sync>,
     pub random: Random,
 }
 
@@ -40,6 +43,11 @@ impl Sources {
     pub fn real() -> Self {
         Self {
             now: Arc::new(Instant::now),
+            clock: Arc::new(|| {
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |passed| passed.as_secs())
+            }),
             random: Arc::new(|bytes| {
                 fs::File::open("/dev/urandom")
                     .and_then(|mut file| file.read_exact(bytes))
@@ -60,7 +68,7 @@ pub enum LoginOutcome {
 pub struct Auth {
     token: Arc<String>,
     sources: Sources,
-    sessions: Arc<Mutex<HashMap<String, Instant>>>,
+    sessions: Arc<Sessions>,
     attempts: Arc<Mutex<Attempts>>,
 }
 
@@ -72,11 +80,11 @@ impl fmt::Debug for Auth {
 }
 
 impl Auth {
-    pub fn new(token: String, sources: Sources) -> Self {
+    pub fn new(token: String, sources: Sources, home: &Path) -> Self {
         Self {
             token: Arc::new(token),
             sources,
-            sessions: Arc::new(Mutex::new(HashMap::new())),
+            sessions: Arc::new(Sessions::new(home)),
             attempts: Arc::new(Mutex::new(Attempts::default())),
         }
     }
@@ -98,9 +106,9 @@ impl Auth {
         let mut id = [0u8; 32];
         (self.sources.random)(&mut id).map_err(|_| "cannot create a session".to_string())?;
         let id = hex(&id);
-        let mut sessions = lock(&self.sessions);
-        sessions.retain(|_, until| *until > now);
-        sessions.insert(id.clone(), now + SESSION_LIFETIME);
+        self.sessions
+            .add(&self.token, &id, (self.sources.clock)())
+            .map_err(|e| format!("cannot keep the session: {e}"))?;
         Ok(LoginOutcome::Ok(id))
     }
 
@@ -111,32 +119,25 @@ impl Auth {
             .split(';')
             .find_map(|part| part.trim().strip_prefix(COOKIE))?;
         let id = value.strip_prefix('=')?;
-        let mut sessions = lock(&self.sessions);
-        let now = (self.sources.now)();
-        match sessions.get(id) {
-            Some(&until) if until > now => Some(id.to_string()),
-            Some(_) => {
-                sessions.remove(id);
-                None
-            }
-            None => None,
-        }
+        self.is_valid(id).then(|| id.to_string())
     }
 
     /// Whether a session that was accepted before still counts.
     pub fn is_valid(&self, id: &str) -> bool {
-        let now = (self.sources.now)();
-        lock(&self.sessions)
-            .get(id)
-            .is_some_and(|until| *until > now)
+        self.sessions.has(&self.token, id, (self.sources.clock)())
     }
 
-    pub fn logout(&self, id: &str) {
-        lock(&self.sessions).remove(id);
+    pub fn logout(&self, id: &str) -> Result<(), String> {
+        self.sessions
+            .remove(&self.token, id, (self.sources.clock)())
+            .map_err(|e| format!("cannot end the session: {e}"))
     }
 
     pub fn cookie(id: &str) -> String {
-        format!("{COOKIE}={id}; HttpOnly; SameSite=Strict; Path=/")
+        format!(
+            "{COOKIE}={id}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}",
+            sessions::LIFETIME
+        )
     }
 
     pub fn clear_cookie() -> &'static str {
@@ -224,17 +225,29 @@ pub async fn login(State(state): State<AppState>, Form(form): Form<LoginForm>) -
             let html = login_html("Too many failed attempts. Try again in 30 seconds.");
             (StatusCode::TOO_MANY_REQUESTS, html).into_response()
         }
-        Err(_) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Cannot sign in right now.",
-        )
-            .into_response(),
+        Err(why) => {
+            // Never holds the token or the session id.
+            eprintln!("{why}");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Cannot sign in right now.",
+            )
+                .into_response()
+        }
     }
 }
 
 pub async fn logout(State(state): State<AppState>, request: Request) -> Response {
-    if let Some(id) = request.extensions().get::<String>() {
-        state.auth.logout(id);
+    // Never say "signed out" while the session still counts.
+    if let Some(id) = request.extensions().get::<String>()
+        && let Err(why) = state.auth.logout(id)
+    {
+        eprintln!("{why}");
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Cannot sign out right now. Try again.",
+        )
+            .into_response();
     }
     (
         StatusCode::SEE_OTHER,
@@ -259,7 +272,7 @@ fn same_token(given: &str, token: &str) -> bool {
     diff == 0
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(super) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 

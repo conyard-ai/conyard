@@ -113,7 +113,7 @@ conyard work --publish         # opens a pull request for every proven task
 conyard sync                   # learns what you merged or closed
 ```
 
-To watch it all in the browser, start the board. It is reachable only from your own computer, and asks for the token in `~/.conyard/web-token`, again after 12 hours or a restart:
+To watch it all in the browser, start the board. It is reachable only from your own computer, and asks for the token in `~/.conyard/web-token`, again after 12 hours:
 
 ```sh
 conyard web                    # http://127.0.0.1:7700
