@@ -17,6 +17,13 @@
     <span>{{ card.project }}</span>
     {% match card.issue %}{% when Some with (n) %}<span>issue #{{ n }}</span>{% when None %}{% endmatch %}
   </div>
+  {% if card.area.is_some() || !card.kinds.is_empty() || card.more_kinds > 0 %}
+  <div class="labels">
+    {% match card.area %}{% when Some with (a) %}<span class="tag area">{{ a }}</span>{% when None %}{% endmatch %}
+    {% for kind in card.kinds %}<span class="tag">{{ kind }}</span>{% endfor %}
+    {% if card.more_kinds > 0 %}<span class="tag more">+{{ card.more_kinds }}</span>{% endif %}
+  </div>
+  {% endif %}
   {% match card.worker %}
   {% when Some with (w) %}
   <div class="chip">

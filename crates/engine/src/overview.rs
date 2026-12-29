@@ -48,6 +48,8 @@ pub struct Card {
     /// What GitHub reports about the pull request, and who said it.
     pub review: Option<queue::Review>,
     pub reviewers: Vec<queue::Reviewer>,
+    /// Labels of the issue this task came from, in the order GitHub gave them.
+    pub labels: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -177,6 +179,7 @@ fn card(
         changed_at: s.changed_at,
         review: s.review,
         reviewers: s.reviewers,
+        labels: s.labels,
     }
 }
 
@@ -471,6 +474,7 @@ mod tests {
             changed_at: 0,
             review: None,
             reviewers: Vec::new(),
+            labels: Vec::new(),
         };
         let cards = vec![
             card(10, queue::State::Running, Some("w")),
@@ -536,6 +540,21 @@ mod tests {
         for id in [missing, broken, no_seconds] {
             assert_eq!(view.cards.iter().find(|c| c.id == id).unwrap().took, None);
         }
+    }
+
+    #[test]
+    fn a_card_carries_the_labels_of_its_task() {
+        let home = tempfile::tempdir().unwrap();
+        let mut q = Queue::open(home.path()).unwrap();
+        let id = add(&mut q, "issue", "Fix the rounding", 0);
+        q.set_labels(id, &["area: web".into(), "bug".into(), "P0".into()])
+            .unwrap();
+        drop(q);
+
+        let view = read(home.path()).unwrap();
+        let card = view.cards.iter().find(|c| c.id == id).unwrap();
+        assert_eq!(card.labels, ["area: web", "bug", "P0"]);
+        assert!(card.flags.is_empty());
     }
 
     #[test]
