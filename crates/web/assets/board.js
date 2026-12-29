@@ -12,6 +12,7 @@ function before() {
   const live = document.getElementById('live');
   const cards = new Map();
   const scrolls = new Map();
+  const open = new Map();
   live.querySelectorAll('.card').forEach(c => {
     const col = c.closest('[data-column]');
     cards.set(c.dataset.id, {
@@ -24,13 +25,17 @@ function before() {
     const col = el.closest('[data-column]');
     if (col) scrolls.set(col.dataset.column, el.scrollTop);
   });
+  live.querySelectorAll('details').forEach(d => {
+    const col = d.closest('[data-column]');
+    if (col) open.set(col.dataset.column, d.open);
+  });
   const active = document.activeElement;
   let focus = null;
   if (active && live.contains(active)) {
     const card = active.closest('.card');
     focus = { id: card && card.dataset.id, cls: String(active.className || '') };
   }
-  return { cards, scrolls, focus };
+  return { cards, scrolls, open, focus };
 }
 
 function restore(old, live) {
@@ -38,6 +43,10 @@ function restore(old, live) {
     const col = el.closest('[data-column]');
     const top = col && old.scrolls.get(col.dataset.column);
     if (top !== undefined) el.scrollTop = top;
+  });
+  live.querySelectorAll('details').forEach(d => {
+    const col = d.closest('[data-column]');
+    if (col && old.open.get(col.dataset.column)) d.open = true;
   });
   if (!old.focus) return;
   const host = old.focus.id && live.querySelector(`.card[data-id="${old.focus.id}"]`);

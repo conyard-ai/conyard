@@ -140,6 +140,59 @@ fn seven_columns_in_docs_order_with_counts_and_folded_done() {
 }
 
 #[test]
+fn done_with_five_tasks_keeps_them_all_visible() {
+    let data = overview::Overview {
+        cards: (10..15).map(|id| card(id, queue::State::Merged)).collect(),
+        workers: Vec::new(),
+    };
+    let html = board::page(&data).unwrap();
+    let done = column_html(&html, "done");
+    assert!(done.contains("<span class=\"count\">5</span>"), "{done}");
+    assert!(!done.contains("<details"), "{done}");
+    for id in 10..15 {
+        assert!(done.contains(&format!("data-id=\"{id}\"")), "{done}");
+    }
+}
+
+#[test]
+fn done_with_six_tasks_folds_the_oldest_away() {
+    let data = overview::Overview {
+        cards: (10..16).map(|id| card(id, queue::State::Merged)).collect(),
+        workers: Vec::new(),
+    };
+    let html = board::page(&data).unwrap();
+    let done = column_html(&html, "done");
+    assert!(done.contains("<span class=\"count\">6</span>"), "{done}");
+    let (open, folded) = done.split_once("<details").unwrap();
+    // The five newest stay visible, newest first.
+    for id in 11..16 {
+        assert!(open.contains(&format!("data-id=\"{id}\"")), "{open}");
+    }
+    assert!(!open.contains("data-id=\"10\""), "{open}");
+    // The sixth folds into a closed list whose summary counts it.
+    assert!(folded.contains("<summary>1 older</summary>"), "{folded}");
+    assert!(folded.contains("data-id=\"10\""), "{folded}");
+}
+
+#[test]
+fn other_columns_keep_every_card_and_no_fold() {
+    let data = overview::Overview {
+        cards: (20..26).map(|id| card(id, queue::State::Queued)).collect(),
+        workers: Vec::new(),
+    };
+    let html = board::page(&data).unwrap();
+    let queued = column_html(&html, "queued");
+    assert!(
+        queued.contains("<span class=\"count\">6</span>"),
+        "{queued}"
+    );
+    assert!(!queued.contains("<details"), "{queued}");
+    for id in 20..26 {
+        assert!(queued.contains(&format!("data-id=\"{id}\"")), "{queued}");
+    }
+}
+
+#[test]
 fn cards_carry_id_and_state_and_escape_goals() {
     let html = board::page(&fixture()).unwrap();
     assert!(html.contains("data-id=\"320\" data-state=\"proposed\""));

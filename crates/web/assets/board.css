@@ -24,6 +24,11 @@
   display: flex; flex-direction: column; gap: 8px; scrollbar-width: thin; }
 .folded { flex: none; margin: 0; padding: 5px 9px; font-size: 10px; color: var(--muted);
   border-top: 1px solid var(--line); }
+/* Done folds older merged tasks away; the summary opens them with Enter or Space. */
+.older { flex: none; border-top: 1px solid var(--line); padding: 6px 9px; }
+.older summary { font-size: 10px; font-weight: 600; color: var(--muted); cursor: pointer; }
+.older-list { display: flex; flex-direction: column; gap: 8px; margin-top: 8px;
+  max-height: 320px; overflow-y: auto; scrollbar-width: thin; }
 .empty { font-size: 11px; color: var(--muted); border: 1px dashed var(--line);
   border-radius: 6px; padding: 12px 8px; text-align: center; margin: 0; }
 .card { background: var(--surface); border: 1px solid var(--line); border-left: 3px solid var(--line);
