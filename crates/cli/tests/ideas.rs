@@ -111,3 +111,14 @@ fn empty_text_and_unknown_number_are_refused() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("#99"), "{err}");
 }
+
+#[test]
+fn control_characters_never_reach_the_terminal() {
+    let home = Home::new();
+    home.conyard(&["idea", "\x1b[2Jclear\x07 a\rb"]);
+    for args in [&["ideas"][..], &["ideas", "--all"]] {
+        let out = home.conyard(args);
+        assert!(out.contains("[2Jclear ab"), "{out:?}");
+        assert!(!out.contains(['\x1b', '\x07', '\r']), "{out:?}");
+    }
+}

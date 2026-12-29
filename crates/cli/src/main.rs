@@ -428,8 +428,10 @@ fn ideas(all: bool) -> Result<bool, String> {
     Ok(true)
 }
 
-fn first_line(text: &str) -> &str {
-    text.lines().next().unwrap_or("").trim()
+/// Without control characters, which could move the cursor or clear the screen.
+fn first_line(text: &str) -> String {
+    let line = text.lines().next().unwrap_or("").trim();
+    line.chars().filter(|c| !c.is_control()).collect()
 }
 
 fn status() -> Result<bool, String> {
