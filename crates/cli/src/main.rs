@@ -1,5 +1,7 @@
 //! The `conyard` command: reads the arguments and calls the engine.
 
+mod up;
+
 use clap::{Parser, Subcommand};
 use conyard_engine::{check, doctor, project, queue::State, review, run, settings, setup, work};
 use conyard_web::server;
@@ -116,6 +118,8 @@ enum Command {
     },
     /// Learn from GitHub which pull requests were merged or closed
     Sync,
+    /// Show whether the board and the worker run in the background
+    Status,
     /// List all tasks
     List {
         /// Show only tasks that are not merged, rejected or cancelled
@@ -185,6 +189,7 @@ fn main() -> ExitCode {
             worker,
         } => review::run(number, watch, dry_run, &project, worker.as_deref()),
         Command::Sync => work::sync().map(|()| true),
+        Command::Status => status(),
         Command::List { open } => if open {
             work::list_open()
         } else {
@@ -223,6 +228,15 @@ async fn web(port: u16, show_token: bool) -> Result<bool, String> {
         println!("Login token: {token}");
     }
     server::start(&home, port).await?;
+    Ok(true)
+}
+
+fn status() -> Result<bool, String> {
+    let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
+    let conyard_home = settings::conyard_home(Path::new(&home));
+    for line in up::status(&conyard_home) {
+        println!("{line}");
+    }
     Ok(true)
 }
 
