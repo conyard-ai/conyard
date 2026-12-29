@@ -3,6 +3,16 @@
 use crate::view::parts;
 use conyard_engine::{overview, queue};
 
+/// Why a queued task waits and when it goes on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Retry {
+    pub why: String,
+    /// Unix second for `data-unix`, so the clock can be localised.
+    pub unix: i64,
+    /// Clock time of day, UTC, as HH:MM.
+    pub clock: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CardView {
     pub id: i64,
@@ -22,6 +32,7 @@ pub struct CardView {
     pub elapsed: Option<String>,
     pub attempt: Option<i64>,
     pub reason: Option<String>,
+    pub retry: Option<Retry>,
     pub show_progress: bool,
     pub show_question: bool,
     pub show_review: bool,
@@ -85,6 +96,36 @@ pub fn format_time(seconds: u64) -> String {
     format!("{}m {:02}s", seconds / 60, seconds % 60)
 }
 
+/// Clock time of a postponement as "14:32" UTC.
+fn retry_clock(unix: i64) -> String {
+    let secs = unix.rem_euclid(86_400);
+    format!("{:02}:{:02}", secs / 3600, (secs / 60) % 60)
+}
+
+/// Splits the plain reason from the encoded retry time of a queued card.
+fn wait_line(card: &overview::Card) -> (Option<String>, Option<Retry>) {
+    let Some(raw) = card.reason.as_deref() else {
+        return (None, None);
+    };
+    let Some((why, until)) = raw.split_once(overview::RETRY_AT) else {
+        return (Some(raw.to_string()), None);
+    };
+    let why = short(why);
+    let retry = (card.state == queue::State::Queued)
+        .then(|| until.trim().parse::<i64>().ok())
+        .flatten()
+        .map(|unix| Retry {
+            why: if why.is_empty() {
+                "waiting".to_string()
+            } else {
+                why.clone()
+            },
+            unix,
+            clock: retry_clock(unix),
+        });
+    (Some(why), retry)
+}
+
 pub fn from_card(card: &overview::Card) -> CardView {
     use queue::State::*;
     let (chip_word, working) = match card.state {
@@ -131,6 +172,7 @@ pub fn from_card(card: &overview::Card) -> CardView {
     let (area, all_kinds) = sort_labels(&card.labels);
     let kinds = all_kinds.iter().take(2).cloned().collect();
     let more_kinds = all_kinds.len().saturating_sub(2);
+    let (reason, retry) = wait_line(card);
     CardView {
         id: card.id,
         priority: card.priority,
@@ -148,7 +190,8 @@ pub fn from_card(card: &overview::Card) -> CardView {
         seconds: card.seconds,
         elapsed: card.seconds.map(format_time),
         attempt: card.attempt,
-        reason: card.reason.as_deref().map(short),
+        reason,
+        retry,
         show_progress: working,
         show_question: card.state == NeedsYou,
         show_review: card.state == Review,

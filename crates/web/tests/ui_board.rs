@@ -479,6 +479,58 @@ fn a_card_carries_the_labels_of_its_task() {
 }
 
 #[test]
+fn a_postponed_queued_card_shows_why_it_waits_and_when_it_goes_on() {
+    let home = tempfile::tempdir().unwrap();
+    let mut q = queue::Queue::open(home.path()).unwrap();
+    let contract = conyard_engine::intake::Contract::parse(
+        "goal='Fix tax rounding'\ndone_when='totals match'\nkind='code'\npaths=['src/x.rs']",
+    )
+    .unwrap();
+    let id = q
+        .add(&queue::New {
+            project: std::path::Path::new("/projects/demo-shop"),
+            source: "file",
+            source_key: "wait",
+            contract: &contract,
+            worker: None,
+            priority: 0,
+        })
+        .unwrap()
+        .0;
+    let owner = queue::Owner {
+        pid: 1,
+        started: "x".into(),
+    };
+    let claim = q
+        .claim(Some(id), &owner, |_| Ok(("local-w".into(), "sha".into())))
+        .unwrap()
+        .unwrap();
+    let until = 14 * 3600 + 32 * 60;
+    q.postpone(&claim, "Connection lost", until).unwrap();
+    drop(q);
+
+    let view = overview::read(home.path()).unwrap();
+    assert_eq!(view.cards[0].state, queue::State::Queued);
+    let html = board::page(&view).unwrap();
+    let queued = column_html(&html, "queued");
+    assert!(
+        queued.contains(&format!("data-id=\"{id}\" data-state=\"queued\"")),
+        "{queued}"
+    );
+    let one = card_html(&html, id);
+    assert!(
+        one.contains(&format!(
+            "Connection lost, tries again at <time data-unix=\"{until}\">14:32</time>"
+        )),
+        "{one}"
+    );
+    assert!(
+        !one.contains("class=\"question\"") && !one.contains("Needs you"),
+        "{one}"
+    );
+}
+
+#[test]
 fn a_card_without_labels_shows_no_tags_and_no_gap() {
     let html = board::page(&fixture()).unwrap();
     assert!(!html.contains("class=\"labels\""), "{html}");
