@@ -1,0 +1,42 @@
+# Conyard settings for this computer.
+# Only the models listed here can run. Conyard never approves a model by itself:
+# add one with `conyard setup`, or copy an example and remove the # signs.
+# The first worker in the list is tried first.
+#
+# [[workers]]
+# name = "fast"                        # any short name
+# cli = "opencode"
+# model = "provider/model"             # as shown by `opencode models`
+#
+# [[workers]]
+# name = "mine"
+# cli = "opencode"
+# model = "my-server/my-model"         # a provider in ~/opencode.json
+# local = true                         # your own machine; skipped while it does not answer
+# time_limit_s = 2400                  # these two are the usual limits for it
+# silence_s = 900
+#
+# Conyard can ask a model itself, without another agent program. Then it must know where.
+# The address ends before /chat/completions. The key comes from `conyard key add`.
+#
+# [[providers]]
+# name = "provider"                    # the first part of the model's name
+# address = "https://api.example.com/v1"
+# key_starts = "abc-"                  # optional: how its keys begin
+#
+# [[workers]]
+# name = "direct"
+# cli = "opencode"
+# model = "provider/model"
+# direct = true                        # so far only reviews can work this way
+# thinking = "low"                     # optional: how much it thinks, if the model knows this
+#
+# How models read pull requests. These are the usual values.
+#
+# [reviews]
+# part = 60000                         # letters of a change in one reading
+# small_part = 14000                   # for local and direct models
+# parts = 8                            # more are left unread
+# findings = 10
+# answer_tokens = 4000                 # longest answer of a direct model
+# wait_s = 90                          # longest pause when a provider asks to slow down

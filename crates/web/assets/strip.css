@@ -1,0 +1,20 @@
+/* Worker chip and strip (docs/UI.md). Colours only from tokens.css. */
+.worker-strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px; margin: 0 0 10px; }
+.worker-tile { display: flex; flex-direction: column; gap: 4px; min-width: 0;
+  padding: 8px 10px; background: var(--surface); border: 1px solid var(--line);
+  border-radius: 7px; }
+.worker-chip { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  min-width: 0; }
+.worker-chip__name { font: 650 12px/1.35 var(--mono); color: var(--text); }
+.worker-chip__tier { padding: 1px 4px; border: 1px solid var(--line);
+  border-radius: 3px; font: 500 10px/1.35 var(--sans); color: var(--muted); }
+.worker-state { display: inline-flex; align-items: center; gap: 5px;
+  font: 600 11px/1.35 var(--sans); }
+.worker-state .dot { width: 6px; height: 6px; flex: none; border-radius: 50%;
+  background: currentColor; }
+.worker-state--amber { color: var(--amber-text); }
+.worker-state--work { color: var(--work); }
+.worker-state--muted { color: var(--muted); }
+.worker-tile__now { margin: 0; font: 500 11px/1.35 var(--sans); color: var(--muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

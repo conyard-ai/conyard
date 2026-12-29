@@ -1,0 +1,14 @@
+{% extends "layout.html" %}
+{% block title %}Conyard — task not found{% endblock %}
+{% block styles %}{% endblock %}
+{% block scripts %}{% endblock %}
+{% block skip %}#not-found{% endblock %}
+{% block tag %}not found{% endblock %}
+{% block nav %}<a href="/">Board</a><a href="/usage">Usage</a><a href="/archive">Archive</a>{% endblock %}
+{% block content %}
+<section id="not-found" aria-labelledby="not-found-h">
+  <h1 id="not-found-h">Task not found</h1>
+  <p class="hint">That task does not exist, or its number could not be read.</p>
+  <p><a class="btn btn--secondary" href="/">Back to board</a></p>
+</section>
+{% endblock %}

@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Conyard — board{% endblock %}</title>
+  <link rel="stylesheet" href="/assets/tokens.css">
+  <link rel="stylesheet" href="/assets/parts.css">
+  <link rel="stylesheet" href="/assets/layout.css">
+  {% block styles %}<link rel="stylesheet" href="/assets/strip.css">
+  <link rel="stylesheet" href="/assets/board.css">{% endblock %}
+  {% block scripts %}<script src="/assets/board.js" defer></script>{% endblock %}
+</head>
+<body>
+  <a class="skip" href="{% block skip %}#board{% endblock %}">Skip to content</a>
+  <div class="app">
+    <header class="top">
+      <div class="brand">
+        <svg class="mark" viewBox="0 0 64 64" role="img" aria-label="Conyard"><title>Conyard</title><path d="M45 13.500L32 6 9.500 19v26L32 58 54.500 45" fill="none" stroke="var(--mark-ink)" stroke-width="8" stroke-linejoin="round" stroke-linecap="round"/><path d="M22 32l9 9 26-23" fill="none" stroke="var(--amber)" stroke-width="8" stroke-linejoin="round" stroke-linecap="round" transform="translate(0 1)"/></svg>
+        <span>Conyard</span>
+      </div>
+      <span class="project-tag">{% block tag %}board{% endblock %}</span>
+      <nav aria-label="Primary">{% block nav %}<a href="/" aria-current="page">Board</a><a href="/usage">Usage</a><a href="/archive">Archive</a>{% endblock %}</nav>
+      <span class="spacer"></span>
+      {% block status %}<span id="status" class="status" role="status" aria-live="polite">Live</span>{% endblock %}
+      <form method="post" action="/logout"><button type="submit" class="theme-btn">Sign out</button></form>
+      <button type="button" id="theme" class="theme-btn" aria-label="Switch to dark theme">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 1a7 7 0 1 0 7 7 5.5 5.5 0 0 1-7-7z"/></svg>
+        <span id="theme-text">Dark</span>
+      </button>
+    </header>
+    <main class="view">
+      {% block content %}{% endblock %}
+    </main>
+  </div>
+</body>
+</html>

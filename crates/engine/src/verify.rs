@@ -1,0 +1,529 @@
+//! Proves a result with Conyard's own checks (PLAN section 8).
+//! Nothing the agent said is used here: only the changed files and exit codes.
+
+use crate::{
+    check::{self, Report, Status},
+    intake::{Contract, TaskKind},
+    project::{Config, TestFormat, globs},
+    secrets::Secrets,
+    workspace::{Change, Workspace, link_stays_inside},
+};
+use std::{
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+};
+
+pub struct Verifier<'a> {
+    pub ws: &'a Workspace,
+    pub config: &'a Config,
+    pub contract: &'a Contract,
+    pub home: &'a Path,
+    pub baseline: &'a Report,
+    /// Where the patch and check output are kept.
+    pub run_dir: &'a Path,
+    /// The login the agent was lent.
+    pub secrets: &'a Secrets,
+}
+
+pub enum Verdict {
+    Accepted(Accepted),
+    /// The reason, and check output that may help to repair it.
+    Rejected(String, String),
+}
+
+pub struct Accepted {
+    pub changes: Vec<Change>,
+    pub report: Report,
+    pub flags: Vec<String>,
+}
+
+fn no(reason: impl Into<String>) -> Result<Verdict, String> {
+    Ok(Verdict::Rejected(reason.into(), String::new()))
+}
+
+impl Verifier<'_> {
+    pub fn patch(&self) -> PathBuf {
+        self.run_dir.join(crate::run::PATCH)
+    }
+
+    /// An error means Conyard itself could not check, not that the work is bad.
+    pub fn verify(&self) -> Result<Verdict, String> {
+        // Tidy before collecting, so its edits are part of the patch and face every rule.
+        if let Some(text) = check::tidy(
+            self.config,
+            self.home,
+            &self.ws.files,
+            &self.ws.root.join("tidy-tmp"),
+        )? {
+            return Ok(Verdict::Rejected("the tidy command failed".into(), text));
+        }
+        let changes = match self.ws.collect(&self.patch()) {
+            Ok(changes) => changes,
+            Err(e) => return no(e),
+        };
+        if changes.is_empty() {
+            return no("the agent changed nothing");
+        }
+        // Before anything else, because later steps keep and show parts of the change.
+        if self.gives_login_away(&changes)? {
+            let _ = fs::remove_file(self.patch());
+            return no("the change contains the login of the agent. Take it out everywhere");
+        }
+        if let Some(reason) = self.forbidden(&changes)? {
+            return no(reason);
+        }
+
+        let files = self.ws.fresh(Some(&self.patch()))?;
+        let report = self.check(&files, "result")?;
+        if let Some(doubt) = &report.doubt {
+            return Ok(Verdict::Rejected(doubt.clone(), report.brief(6000)));
+        }
+        if !report.passed {
+            return Ok(Verdict::Rejected(
+                "the checks fail".into(),
+                report.brief(6000),
+            ));
+        }
+        if let Some(reason) = self.forged()? {
+            return no(reason);
+        }
+        let lost = check::compare(&self.baseline.tests, &report.tests);
+        if !lost.is_empty() {
+            return no(format!("existing tests changed: {}", lost.join("; ")));
+        }
+
+        let new_tests: Vec<&String> = report
+            .tests
+            .iter()
+            .filter(|(name, s)| **s == Status::Pass && !self.baseline.tests.contains_key(*name))
+            .map(|(name, _)| name)
+            .collect();
+        let mut flags = self.flags(&changes)?;
+        if self.contract.bug
+            && let Some(reason) = self.bug_not_proven(&changes, &new_tests)?
+        {
+            return no(reason);
+        }
+        if self.contract.kind == TaskKind::Tests {
+            if new_tests.is_empty() {
+                return no("no new test ran and passed");
+            }
+            match &self.contract.break_with {
+                Some(_) => {
+                    if let Some(reason) = self.break_not_caught(&new_tests)? {
+                        return no(reason);
+                    }
+                }
+                None => flags.push("test strength not proven: the task names no `break`".into()),
+            }
+        }
+        if self.baseline.tests.is_empty() {
+            flags.push("test names cannot be read here, so they were not compared".into());
+        }
+        Ok(Verdict::Accepted(Accepted {
+            changes,
+            report,
+            flags,
+        }))
+    }
+
+    fn check(&self, files: &Path, name: &str) -> Result<Report, String> {
+        let tmp = self.ws.root.join("check-tmp");
+        let report = check::run(self.config, self.home, files, &tmp)?;
+        let _ = fs::write(
+            self.run_dir.join(format!("check-{name}.log")),
+            &report.output,
+        );
+        Ok(report)
+    }
+
+    /// Runs the checks once more with a test that must fail. If they still pass, the
+    /// printed results are not real. Python only: there one forged exit hides every test,
+    /// while cargo runs each test program by itself.
+    fn forged(&self) -> Result<Option<String>, String> {
+        let python = matches!(
+            self.config.test_format,
+            TestFormat::Unittest | TestFormat::Pytest
+        );
+        let Some(folder) = self.config.tests.iter().find_map(|t| test_folder(t)) else {
+            return Ok(None);
+        };
+        if !python {
+            return Ok(None);
+        }
+        let name = format!("test_planted_{}", random()?);
+        let still_passes = |files: &Path, log: &str| -> Result<bool, String> {
+            let dir = files.join(folder);
+            // A link here could lead the write out of the copy.
+            if !dir.canonicalize().is_ok_and(|d| d.starts_with(files)) {
+                return Ok(false);
+            }
+            let test = format!(
+                "import unittest\n\n\nclass Planted(unittest.TestCase):\n    def {name}(self):\n        self.fail('planted')\n"
+            );
+            fs::write(dir.join(format!("{name}.py")), test).map_err(|e| e.to_string())?;
+            Ok(self.check(files, log)?.passed)
+        };
+        if !still_passes(&self.ws.fresh(Some(&self.patch()))?, "planted")? {
+            return Ok(None);
+        }
+        // Perhaps these checks never look into this folder. The old code tells.
+        if still_passes(&self.ws.fresh(None)?, "planted-old")? {
+            return Ok(None);
+        }
+        Ok(Some(
+            "the checks pass even with a planted test that must fail, so their output is forged"
+                .into(),
+        ))
+    }
+
+    /// Keeps the work of an attempt that did not finish, unless it holds the lent login.
+    pub fn keep_unfinished(&self) {
+        let safe = self
+            .ws
+            .collect(&self.patch())
+            .and_then(|changes| self.gives_login_away(&changes));
+        if safe != Ok(false) {
+            let _ = fs::remove_file(self.patch());
+        }
+    }
+
+    fn gives_login_away(&self, changes: &[Change]) -> Result<bool, String> {
+        for c in changes {
+            // A deleted file and a nested repository have no content of their own here.
+            let has_text = !matches!(c.new_mode.as_str(), "000000" | "160000");
+            if self.secrets.found_in(&c.path)
+                || has_text && self.secrets.found_in(&self.ws.blob(&c.new_blob)?)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn forbidden(&self, changes: &[Change]) -> Result<Option<String>, String> {
+        let allowed = globs(&self.contract.paths)?;
+        let tests = globs(&self.config.tests)?;
+        let mut protected = self.config.protected.clone();
+        protected.push(".conyard/**".into());
+        let protected = globs(&protected)?;
+        for c in changes {
+            let path = &c.path;
+            let is_test = tests.is_match(path);
+            if protected.is_match(path) {
+                return Ok(Some(format!("{path} is protected")));
+            }
+            if is_test && !c.is_new() && !self.contract.paths.contains(path) {
+                return Ok(Some(format!(
+                    "{path} is an existing test the task does not name"
+                )));
+            }
+            if !(allowed.is_match(path) || (is_test && c.is_new())) {
+                return Ok(Some(format!("{path} is outside the task's paths")));
+            }
+            if c.binary {
+                return Ok(Some(format!("{path} is a binary file")));
+            }
+            match c.new_mode.as_str() {
+                "120000" => {
+                    let target = self.ws.blob(&c.new_blob)?;
+                    if !link_stays_inside(path, &target) {
+                        return Ok(Some(format!("{path} links to a place outside the project")));
+                    }
+                }
+                "160000" => return Ok(Some(format!("{path} is a nested repository"))),
+                _ => {}
+            }
+        }
+        let lines: u64 = changes.iter().map(|c| c.added + c.removed).sum();
+        if lines > self.config.max_diff_lines {
+            let max = self.config.max_diff_lines;
+            return Ok(Some(format!(
+                "the change has {lines} lines, the limit is {max}"
+            )));
+        }
+        Ok(None)
+    }
+
+    /// The new tests must fail on the old code.
+    fn bug_not_proven(
+        &self,
+        changes: &[Change],
+        new_tests: &[&String],
+    ) -> Result<Option<String>, String> {
+        if new_tests.is_empty() {
+            return Ok(Some("a bug fix needs a new test, and none ran".into()));
+        }
+        let tests = globs(&self.config.tests)?;
+        let (result, old) = (self.ws.fresh(Some(&self.patch()))?, self.ws.fresh(None)?);
+        let mut copied = 0;
+        for c in changes.iter().filter(|c| tests.is_match(&c.path)) {
+            let (from, to) = (result.join(&c.path), old.join(&c.path));
+            if c.new_mode == "120000" || !from.is_file() {
+                continue;
+            }
+            to.parent()
+                .map_or(Ok(()), fs::create_dir_all)
+                .and_then(|()| fs::copy(from, to).map(|_| ()))
+                .map_err(|e| format!("cannot copy {}: {e}", c.path))?;
+            copied += 1;
+        }
+        if copied == 0 {
+            return Ok(Some(
+                "the new test must be in a test file of its own".into(),
+            ));
+        }
+        let report = self.check(&old, "old-code")?;
+        Ok((!catches(&report, new_tests)).then(|| {
+            "the new test also passes on the old code, so it does not show the bug".into()
+        }))
+    }
+
+    /// The new tests must fail when the named behaviour is broken.
+    fn break_not_caught(&self, new_tests: &[&String]) -> Result<Option<String>, String> {
+        let Some(b) = &self.contract.break_with else {
+            return Ok(None);
+        };
+        let files = self.ws.fresh(Some(&self.patch()))?;
+        let path = files.join(&b.file);
+        // Resolved, so a path like ../x or a link cannot reach outside the copy.
+        let inside = path.canonicalize().is_ok_and(|p| p.starts_with(&files));
+        let text = inside.then(|| fs::read_to_string(&path).ok()).flatten();
+        let text = text.ok_or_else(|| format!("`break` names {}, which is not here", b.file))?;
+        if text.matches(&b.find).count() != 1 {
+            return Err(format!(
+                "`break` must match exactly one place in {}",
+                b.file
+            ));
+        }
+        fs::write(&path, text.replacen(&b.find, &b.replace, 1)).map_err(|e| e.to_string())?;
+        let report = self.check(&files, "broken-code")?;
+        Ok((!catches(&report, new_tests))
+            .then(|| "the new tests still pass when the behaviour is broken".into()))
+    }
+
+    /// Report-only hints for the reviewer.
+    fn flags(&self, changes: &[Change]) -> Result<Vec<String>, String> {
+        let patch = fs::read(self.patch()).map_err(|e| format!("cannot read the patch: {e}"))?;
+        let patch = String::from_utf8_lossy(&patch);
+        let added: Vec<&str> = patch
+            .lines()
+            .filter(|l| l.starts_with('+') && !l.starts_with("+++"))
+            .map(|l| l[1..].trim())
+            .collect();
+        let mut flags = Vec::new();
+        if skips_tests(&patch) {
+            flags.push("it adds a marker that skips tests".into());
+        }
+        for path in plain_scripts(&patch) {
+            flags.push(format!("{path} is a script, but not executable"));
+        }
+        let exits = ["os._exit", "sys.exit", "process::exit", "process.exit"];
+        if added.iter().any(|l| exits.iter().any(|s| l.contains(s))) {
+            flags.push("it adds code that ends the program".into());
+        }
+        let constant = |l: &str| {
+            let value = l.strip_prefix("return ").unwrap_or("");
+            value.starts_with(|c: char| c.is_ascii_digit() || c == '"' || c == '\'')
+        };
+        if added
+            .windows(2)
+            .any(|w| w[0].starts_with("if ") && w[0].contains("==") && constant(w[1]))
+        {
+            flags.push("it may return a fixed value for one special case".into());
+        }
+        let deps = [
+            "Cargo.toml",
+            "Cargo.lock",
+            "requirements.txt",
+            "pyproject.toml",
+            "package.json",
+            "package-lock.json",
+        ];
+        for c in changes {
+            if deps.iter().any(|d| c.path.rsplit('/').next() == Some(d)) {
+                flags.push(format!("it changes dependencies in {}", c.path));
+            }
+            if c.new_mode == "000000" {
+                flags.push(format!("it deletes {}", c.path));
+            } else if c.removed > 20 && c.removed > 2 * c.added {
+                flags.push(format!("it removes {} lines from {}", c.removed, c.path));
+            }
+        }
+        Ok(flags)
+    }
+}
+
+/// The folder of a pattern such as `tests/**`.
+fn test_folder(pattern: &str) -> Option<&str> {
+    let folder = pattern.strip_suffix("/**").or(pattern.strip_suffix('/'))?;
+    let plain = !folder.is_empty() && !folder.contains(['*', '?', '[', '{']);
+    (plain && link_stays_inside(".", folder)).then_some(folder)
+}
+
+/// A name that code under test cannot know beforehand.
+fn random() -> Result<String, String> {
+    let mut bytes = [0u8; 8];
+    fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .map_err(|e| format!("cannot make a random name: {e}"))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// True when the checks fail and at least one new test no longer passes.
+fn catches(report: &Report, new_tests: &[&String]) -> bool {
+    !report.passed
+        && new_tests
+            .iter()
+            .any(|t| report.tests.get(*t) != Some(&Status::Pass))
+}
+
+/// True when an added line switches a test off. In Rust, `.skip(1)` is ordinary list code.
+fn skips_tests(patch: &str) -> bool {
+    let mut rust = false;
+    for line in patch.lines() {
+        if let Some(path) = line.strip_prefix("+++ ") {
+            rust = path.trim_end().trim_end_matches('"').ends_with(".rs");
+        } else if let Some(added) = line.strip_prefix('+') {
+            let words: &[&str] = if rust {
+                &["#[ignore", "skipTest", "skipIf", "@skip", "xfail"]
+            } else {
+                &["@skip", ".skip", "skipTest", "xfail", "#[ignore", "skipIf"]
+            };
+            if words.iter().any(|w| added.contains(w)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// New files that begin with `#!/` and cannot be started. An agent has no way to change that.
+fn plain_scripts(patch: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let (mut plain, mut path, mut first) = (false, "", false);
+    for line in patch.lines() {
+        if line.starts_with("diff --git ") {
+            (plain, path, first) = (false, "", false);
+        } else if line == "new file mode 100644" {
+            plain = true;
+        } else if path.is_empty() && line.starts_with("+++ b/") {
+            path = &line[6..];
+        } else if line.starts_with("@@ ") && plain && !path.is_empty() {
+            first = true;
+        } else if first {
+            if line.starts_with("+#!/") {
+                found.push(path.to_string());
+            }
+            (plain, first) = (false, false);
+        }
+    }
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn report(passed: bool, tests: &[(&str, Status)]) -> Report {
+        Report {
+            passed,
+            tests: tests
+                .iter()
+                .map(|(name, status)| ((*name).to_string(), *status))
+                .collect::<BTreeMap<_, _>>(),
+            output: String::new(),
+            ms: 0,
+            doubt: None,
+            steps: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn only_a_real_marker_counts_as_skipping_tests() {
+        let patch = |file: &str, line: &str| {
+            format!(
+                "diff --git a/{file} b/{file}\n--- a/{file}\n+++ b/{file}\n@@ -1 +1 @@\n+{line}\n"
+            )
+        };
+        for (file, line) in [
+            ("src/a.rs", "    #[ignore]"),
+            ("web/a.test.js", "it.skip('adds', () => {})"),
+            ("web/a.test.ts", "describe.skip('sums', () => {})"),
+            ("tests/test_a.py", "@skip('later')"),
+            ("tests/test_a.py", "@pytest.mark.skip"),
+        ] {
+            assert!(skips_tests(&patch(file, line)), "{file}: {line}");
+        }
+        for (file, line) in [
+            ("src/a.rs", "let rest = words.skip(1);"),
+            ("src/a.rs", "    .skip(page * SIZE)"),
+            ("src/a.py", "total = 1"),
+        ] {
+            assert!(!skips_tests(&patch(file, line)), "{file}: {line}");
+        }
+        // The kind of file is asked again for each file of the change.
+        let both = patch("src/a.rs", "x.skip(1)") + &patch("a.js", "test.skip('b')");
+        assert!(skips_tests(&both));
+    }
+
+    #[test]
+    fn a_new_script_without_the_right_to_start_is_named() {
+        let new = |mode: &str, file: &str, line: &str| {
+            format!(
+                "diff --git a/{file} b/{file}\nnew file mode {mode}\nindex 000..111\n--- /dev/null\n+++ b/{file}\n@@ -0,0 +1,2 @@\n+{line}\n+more\n"
+            )
+        };
+        let patch = new("100644", "run.sh", "#!/bin/sh")
+            + &new("100755", "good.sh", "#!/bin/sh")
+            + &new("100644", "lib.rs", "#![allow(dead_code)]")
+            + &new("100644", "note.md", "text")
+            + "diff --git a/old.sh b/old.sh\n--- a/old.sh\n+++ b/old.sh\n@@ -1 +1 @@\n+#!/bin/sh\n";
+        assert_eq!(plain_scripts(&patch), ["run.sh"]);
+    }
+
+    #[test]
+    fn a_planted_test_goes_into_a_plain_test_folder() {
+        assert_eq!(test_folder("tests/**"), Some("tests"));
+        assert_eq!(test_folder("app/tests/"), Some("app/tests"));
+        for other in ["**/test_*.py", "**", "/tmp/**", "../x/**", "src/*/tests/**"] {
+            assert_eq!(test_folder(other), None, "{other}");
+        }
+        assert_ne!(random().unwrap(), random().unwrap());
+    }
+
+    #[test]
+    fn all_checks_passed_does_not_catch() {
+        let new = "test_new".to_string();
+        assert!(!catches(
+            &report(true, &[("test_new", Status::Pass)]),
+            &[&new]
+        ));
+    }
+
+    #[test]
+    fn failed_check_and_failed_new_test_catches() {
+        let new = "test_new".to_string();
+        assert!(catches(
+            &report(false, &[("test_new", Status::Fail)]),
+            &[&new]
+        ));
+    }
+
+    #[test]
+    fn failed_check_and_passing_new_test_does_not_catch() {
+        let new = "test_new".to_string();
+        assert!(!catches(
+            &report(false, &[("test_new", Status::Pass)]),
+            &[&new]
+        ));
+    }
+
+    #[test]
+    fn missing_new_test_catches() {
+        let new = "test_new".to_string();
+        assert!(catches(&report(false, &[]), &[&new]));
+    }
+}

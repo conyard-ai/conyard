@@ -1,0 +1,42 @@
+# How Conyard checks itself. Tests that start a lock cannot run inside one, so they are
+# skipped here and run in CI. The files they guard are protected below.
+private = false
+fix = ["cargo fmt"]
+checks = [
+    "cargo fmt --check",
+    "cargo clippy --offline --locked --all-targets -- -D warnings",
+    "cargo test --offline --locked -- --skip needs_lock",
+]
+tests = ["crates/*/tests/**"]
+test_format = "cargo"
+protected = [
+    ".github/**",
+    ".conyard/**",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "GOVERNANCE.md",
+    "SECURITY.md",
+    "Cargo.toml",
+    "crates/*/Cargo.toml",
+    "Cargo.lock",
+    "crates/engine/src/check.rs",
+    "crates/engine/src/direct.rs",
+    "crates/engine/src/keycmd.rs",
+    "crates/engine/src/keystore.rs",
+    "crates/engine/src/lock.rs",
+    "crates/engine/src/locks/**",
+    "crates/engine/src/login.rs",
+    "crates/engine/src/process.rs",
+    "crates/engine/src/project.rs",
+    "crates/engine/src/review.rs",
+    "crates/engine/src/secrets.rs",
+    "crates/engine/src/settings.default.toml",
+    "crates/engine/src/settings.rs",
+    "crates/engine/src/setup.rs",
+    "crates/engine/src/verify.rs",
+    "crates/engine/src/workspace.rs",
+    "crates/web/src/server.rs",
+    "crates/web/src/server/**",
+]
+timeout_s = 300
+max_diff_lines = 400

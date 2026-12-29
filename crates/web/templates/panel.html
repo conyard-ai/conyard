@@ -1,0 +1,28 @@
+{% extends "layout.html" %}
+{% block title %}Conyard — task #{{ panel.id }}{% endblock %}
+{% block styles %}<link rel="stylesheet" href="/assets/panel.css">{% endblock %}
+{% block scripts %}<script src="/assets/panel.js" defer></script>{% endblock %}
+{% block skip %}#task-panel{% endblock %}
+{% block tag %}task #{{ panel.id }}{% endblock %}
+{% block nav %}<a href="/">Board</a><a href="/usage">Usage</a><a href="/archive">Archive</a>{% endblock %}
+{% block content %}
+<section class="panel" id="task-panel" aria-labelledby="task-title">
+  <div class="panel-top">
+    <div class="panel-title-box">
+      <h1 id="task-title">Task #{{ panel.id }}</h1>
+      <p class="panel-goal">{{ panel.goal }}</p>
+    </div>
+    <a class="btn btn--secondary" href="/">Back to board</a>
+  </div>
+  <div class="panel-tools" role="group" aria-label="Log controls">
+    <label for="log-filter">Filter log</label>
+    <select id="log-filter" aria-label="Filter log">
+      {% for f in panel.filters %}<option value="{{ f.key }}">{{ f.name }}</option>{% endfor %}
+    </select>
+    <button type="button" id="log-order" class="btn btn--secondary" aria-label="Show newest entries first">Newest first</button>
+  </div>
+  <div id="live-story" data-events="/tasks/{{ panel.id }}/events">
+    {% include "parts/panel_live.html" %}
+  </div>
+</section>
+{% endblock %}

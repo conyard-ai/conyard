@@ -1,0 +1,17 @@
+[package]
+name = "conyard"
+description = "Gives coding tasks to approved AI agents and proves the result"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+conyard-engine.workspace = true
+conyard-web.workspace = true
+clap.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

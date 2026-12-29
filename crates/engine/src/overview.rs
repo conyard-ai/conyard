@@ -1,0 +1,582 @@
+//! Read-only view of tasks and workers for the board (docs/UI.md).
+//! Never writes: broken or missing files leave the board partial, not in error.
+
+use crate::{
+    check,
+    queue::{self, Queue},
+    settings::Settings,
+    work,
+};
+use serde_json::Value;
+use std::{
+    fs,
+    path::Path,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+#[derive(Default, Debug, Clone)]
+pub struct Card {
+    pub id: i64,
+    pub goal: String,
+    pub done_when: String,
+    pub priority: i64,
+    /// Last folder name only, never a full path.
+    pub project: String,
+    pub issue: Option<u64>,
+    pub state: queue::State,
+    pub reason: Option<String>,
+    /// Unix second until which a queued task waits before its next try.
+    pub not_before: Option<i64>,
+    pub worker: Option<String>,
+    pub local: Option<bool>,
+    /// Seconds since the running attempt started.
+    pub seconds: Option<u64>,
+    /// Seconds since the task last changed, for a card that is not running.
+    pub waiting: Option<u64>,
+    pub attempt: Option<i64>,
+    /// Newest step from `events.jsonl` of the running attempt, such as "edit src/work.rs".
+    pub step: Option<String>,
+    /// Last three plain steps of the newest attempt, for the hover preview.
+    pub recent_steps: Vec<String>,
+    /// Tests passed by the checks of the newest attempt.
+    pub checks: Option<usize>,
+    /// Seconds the newest run took, from its `result.json`.
+    pub took: Option<u64>,
+    pub tokens_in: u64,
+    pub tokens_out: u64,
+    pub flags: Vec<String>,
+    pub pull_request: Option<String>,
+    pub changed_at: i64,
+    /// What GitHub reports about the pull request, and who said it.
+    pub review: Option<queue::Review>,
+    pub reviewers: Vec<queue::Reviewer>,
+    /// Labels of the issue this task came from, in the order GitHub gave them.
+    pub labels: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct WorkerInfo {
+    pub name: String,
+    pub local: bool,
+    /// "working" or "idle".
+    pub state: &'static str,
+    /// Every task this worker is running or checking now.
+    pub tasks: Vec<i64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Overview {
+    pub cards: Vec<Card>,
+    pub workers: Vec<WorkerInfo>,
+}
+
+/// Reads what the board shows, without changing any file or task state.
+pub fn read(conyard_home: &Path) -> Result<Overview, String> {
+    let settings = read_settings(conyard_home);
+    let queue = Queue::open_read_only(conyard_home).ok();
+    let summaries = queue
+        .as_ref()
+        .and_then(|q| q.summaries().ok())
+        .unwrap_or_default();
+    let now = now();
+    let cards: Vec<Card> = summaries
+        .into_iter()
+        .map(|s| card(conyard_home, queue.as_ref(), &settings, s, now))
+        .collect();
+    let workers = workers(&settings, &cards);
+    Ok(Overview { cards, workers })
+}
+
+/// Settings are read directly so that a missing file is never created here.
+fn read_settings(conyard_home: &Path) -> Settings {
+    fs::read_to_string(conyard_home.join("settings.toml"))
+        .ok()
+        .and_then(|text| toml::from_str::<Settings>(&text).ok())
+        .unwrap_or_default()
+}
+
+fn card(
+    conyard_home: &Path,
+    queue: Option<&Queue>,
+    settings: &Settings,
+    s: queue::Summary,
+    now: i64,
+) -> Card {
+    let active = queue
+        .and_then(|q| q.active(s.id).ok().flatten())
+        .filter(|_| matches!(s.state, queue::State::Running | queue::State::Checking));
+    let n = active.as_ref().map(|a| a.n);
+    let seconds = active
+        .as_ref()
+        .and_then(|a| u64::try_from(now.saturating_sub(a.started_at)).ok());
+    // Also for a finished task, whose proof is in its newest run.
+    let run_dir = work::newest_run(conyard_home, s.id);
+    // The number of the newest attempt, also for a finished task.
+    let newest = n.or_else(|| run_dir.as_ref()?.file_name()?.to_str()?.parse().ok());
+    let result = run_dir.as_deref().and_then(read_result);
+    let took = result.as_ref().and_then(|r| r["seconds"].as_u64());
+    let worker = s.worker.or_else(|| active.map(|a| a.worker));
+    let local = result
+        .as_ref()
+        .and_then(|r| r["local"].as_bool())
+        .or_else(|| settings_local(settings, worker.as_deref()));
+    let flags = result
+        .as_ref()
+        .and_then(|r| r["flags"].as_array())
+        .map(|list| {
+            list.iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default();
+    let checks = run_dir.as_deref().and_then(passed_checks);
+    let issue = queue
+        .and_then(|q| q.source(s.id).ok())
+        .and_then(|(source, key)| {
+            if source == "github" {
+                key.parse::<u64>().ok()
+            } else {
+                None
+            }
+        });
+    let pull_request = queue
+        .and_then(|q| q.publication(s.id).ok().flatten())
+        .and_then(|p| p.url);
+    let step = run_dir.as_deref().and_then(newest_step);
+    let recent_steps = run_dir
+        .as_deref()
+        .map(recent_step_texts)
+        .unwrap_or_default();
+    let waiting = (!matches!(s.state, queue::State::Running | queue::State::Checking))
+        .then(|| u64::try_from(now.saturating_sub(s.changed_at)).unwrap_or(0));
+    Card {
+        id: s.id,
+        goal: s.goal,
+        done_when: s.done_when,
+        priority: s.priority,
+        project: folder(&s.project),
+        issue,
+        state: s.state,
+        reason: s.reason,
+        not_before: s.not_before,
+        worker,
+        local,
+        seconds,
+        waiting,
+        attempt: newest,
+        step,
+        recent_steps,
+        checks,
+        took,
+        tokens_in: result
+            .as_ref()
+            .and_then(|r| r["tokens_in"].as_u64())
+            .unwrap_or(0),
+        tokens_out: result
+            .as_ref()
+            .and_then(|r| r["tokens_out"].as_u64())
+            .unwrap_or(0),
+        flags,
+        pull_request,
+        changed_at: s.changed_at,
+        review: s.review,
+        reviewers: s.reviewers,
+        labels: s.labels,
+    }
+}
+
+fn workers(settings: &Settings, cards: &[Card]) -> Vec<WorkerInfo> {
+    settings
+        .workers
+        .iter()
+        .map(|w| {
+            let mut tasks: Vec<i64> = cards
+                .iter()
+                .filter(|c| {
+                    matches!(c.state, queue::State::Running | queue::State::Checking)
+                        && c.worker
+                            .as_deref()
+                            .is_some_and(|name| name == w.name || name == w.model)
+                })
+                .map(|c| c.id)
+                .collect();
+            tasks.sort_unstable();
+            WorkerInfo {
+                name: w.name.clone(),
+                local: w.local,
+                state: if tasks.is_empty() { "idle" } else { "working" },
+                tasks,
+            }
+        })
+        .collect()
+}
+
+fn settings_local(settings: &Settings, name: Option<&str>) -> Option<bool> {
+    settings
+        .workers
+        .iter()
+        .find(|w| Some(w.name.as_str()) == name || Some(w.model.as_str()) == name)
+        .map(|w| w.local)
+}
+
+fn folder(path: &str) -> String {
+    Path::new(path)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| path.to_string())
+}
+
+fn read_result(dir: &Path) -> Option<Value> {
+    serde_json::from_str(&fs::read_to_string(dir.join("result.json")).ok()?).ok()
+}
+
+/// Counts the tests reported as passed by the check log of one attempt.
+fn passed_checks(dir: &Path) -> Option<usize> {
+    let log = fs::read_to_string(dir.join("check-result.log")).ok()?;
+    let tests = check::parse_tests(&log);
+    let passed = tests.values().filter(|s| **s == check::Status::Pass);
+    Some(passed.count()).filter(|n| *n > 0)
+}
+
+/// Reuses `work::step_lines` for parsing and takes the newest step as plain text.
+fn newest_step(dir: &Path) -> Option<String> {
+    let text = fs::read_to_string(dir.join("events.jsonl")).ok()?;
+    let lines = work::step_lines(&text);
+    let last = lines.last()?;
+    Some(
+        last.split_whitespace()
+            .skip(2)
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
+}
+
+/// Last three steps of one attempt as plain text ("edit src/work.rs", "says ...").
+fn recent_step_texts(dir: &Path) -> Vec<String> {
+    let Ok(text) = fs::read_to_string(dir.join("events.jsonl")) else {
+        return Vec::new();
+    };
+    let lines = work::step_lines(&text);
+    lines
+        .iter()
+        .rev()
+        .take(3)
+        .rev()
+        .map(|line| {
+            let words: Vec<_> = line.split_whitespace().skip(2).collect();
+            words.join(" ")
+        })
+        .filter(|text| !text.is_empty())
+        .collect()
+}
+
+fn now() -> i64 {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    i64::try_from(secs).unwrap_or(i64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{intake::Contract, queue::New};
+
+    fn contract(goal: &str, path: &str) -> Contract {
+        Contract::parse(&format!(
+            "goal='{goal}'\ndone_when='d'\nkind='code'\npaths=['{path}']"
+        ))
+        .unwrap()
+    }
+
+    fn add(q: &mut Queue, key: &str, goal: &str, priority: i64) -> i64 {
+        let project = if key == "issue" {
+            Path::new("/projects/demo-shop")
+        } else {
+            Path::new("/projects/other")
+        };
+        q.add(&New {
+            project,
+            source: if key == "issue" { "github" } else { "file" },
+            source_key: if key == "issue" { "126" } else { key },
+            contract: &contract(goal, key),
+            worker: None,
+            priority,
+        })
+        .unwrap()
+        .0
+    }
+
+    #[test]
+    fn missing_or_broken_files_are_not_errors() {
+        let home = tempfile::tempdir().unwrap();
+        let empty = read(home.path()).unwrap();
+        assert!(empty.cards.is_empty() && empty.workers.is_empty());
+        assert!(!home.path().join("settings.toml").exists());
+
+        fs::write(home.path().join("settings.toml"), "workers = 3").unwrap();
+        fs::write(home.path().join("conyard.db"), "not a database").unwrap();
+        let broken = read(home.path()).unwrap();
+        assert!(broken.cards.is_empty() && broken.workers.is_empty());
+    }
+
+    #[test]
+    fn reads_cards_workers_steps_and_proof() {
+        let home = tempfile::tempdir().unwrap();
+        let settings = "[[workers]]\nname='local-w'\ncli='opencode'\nmodel='a/b'\nlocal=true\n\
+                        [[workers]]\nname='host-w'\ncli='claude'\nmodel='c/d'\n";
+        fs::write(home.path().join("settings.toml"), settings).unwrap();
+        let mut q = Queue::open(home.path()).unwrap();
+        let by_issue = add(&mut q, "issue", "Fix the rounding", 0);
+        let running = add(&mut q, "run", "Replace N+1 queries", 1);
+        let review = add(&mut q, "rev", "Cache category counts", 1);
+
+        let owner = queue::Owner {
+            pid: 1,
+            started: "x".into(),
+        };
+        let claim = q
+            .claim(Some(running), &owner, |_| {
+                Ok(("local-w".into(), "sha".into()))
+            })
+            .unwrap()
+            .unwrap();
+        let dir = home
+            .path()
+            .join("runs")
+            .join(running.to_string())
+            .join(claim.n.to_string());
+        fs::create_dir_all(&dir).unwrap();
+        let step = serde_json::json!({
+            "type": "tool_use",
+            "timestamp": 1_798_458_375_103_u64,
+            "part": {"tool": "edit", "state": {"input": {"path": "src/work.rs"}}}
+        })
+        .to_string();
+        fs::write(dir.join("events.jsonl"), format!("{step}\n")).unwrap();
+
+        let c = q
+            .claim(Some(review), &owner, |_| {
+                Ok(("host-w".into(), "sha".into()))
+            })
+            .unwrap()
+            .unwrap();
+        q.step(&c, queue::State::Checking).unwrap();
+        q.finish(
+            &c,
+            &queue::Ending {
+                state: queue::State::Review,
+                reason: None,
+                session: None,
+                patch: None,
+                tokens_in: 1,
+                tokens_out: 1,
+            },
+        )
+        .unwrap();
+        let review_dir = home
+            .path()
+            .join("runs")
+            .join(review.to_string())
+            .join(c.n.to_string());
+        fs::create_dir_all(&review_dir).unwrap();
+        fs::write(
+            review_dir.join("result.json"),
+            r#"{"local": false, "flags": ["deleted lines"], "tokens_in": 12, "tokens_out": 34}"#,
+        )
+        .unwrap();
+        fs::write(review_dir.join("events.jsonl"), format!("{step}\n{step}\n")).unwrap();
+        fs::write(
+            review_dir.join("check-result.log"),
+            "test a ... ok\ntest b ... ok\ntest result: ok. 2 passed; 0 failed\n",
+        )
+        .unwrap();
+        q.reserve(review, "branch", "commit").unwrap();
+        q.record_pull_request(review, "https://github.com/o/r/pull/404")
+            .unwrap();
+        q.record_review(
+            review,
+            Some(queue::Review::Approved),
+            &[queue::Reviewer {
+                login: "alice".into(),
+                said: "approved".into(),
+            }],
+        )
+        .unwrap();
+        drop(q);
+
+        let view = read(home.path()).unwrap();
+        assert_eq!(view.cards.len(), 3);
+        let found = |id| view.cards.iter().find(|c| c.id == id).unwrap();
+        assert_eq!(found(by_issue).project, "demo-shop");
+        assert_eq!(found(by_issue).issue, Some(126));
+        assert_eq!(found(by_issue).goal, "Fix the rounding");
+        assert_eq!(found(by_issue).done_when, "d");
+        assert!(found(by_issue).waiting.is_some());
+        let run = found(running);
+        assert_eq!(run.state, queue::State::Running);
+        assert_eq!(
+            (run.attempt, run.step.as_deref()),
+            (Some(1), Some("edit src/work.rs"))
+        );
+        assert!(run.seconds.is_some());
+        assert_eq!(run.local, Some(true));
+        let rev = found(review);
+        assert_eq!(rev.checks, Some(2));
+        assert_eq!((rev.tokens_in, rev.tokens_out), (12, 34));
+        assert_eq!(
+            rev.recent_steps,
+            vec!["edit src/work.rs", "edit src/work.rs"]
+        );
+        assert_eq!(rev.flags, vec!["deleted lines"]);
+        assert_eq!(rev.local, Some(false));
+        assert_eq!(
+            rev.pull_request.as_deref(),
+            Some("https://github.com/o/r/pull/404")
+        );
+        assert_eq!(rev.review, Some(queue::Review::Approved));
+        assert_eq!(rev.reviewers.len(), 1);
+        assert_eq!(rev.reviewers[0].login, "alice");
+
+        assert_eq!(view.workers.len(), 2);
+        assert_eq!(view.workers[0].state, "working");
+        assert_eq!(view.workers[0].tasks, vec![running]);
+        assert_eq!(view.workers[1].state, "idle");
+        assert!(view.workers[1].tasks.is_empty());
+    }
+
+    #[test]
+    fn a_worker_lists_every_active_task_in_order() {
+        let settings: Settings =
+            toml::from_str("[[workers]]\nname='w'\ncli='opencode'\nmodel='m'\n").unwrap();
+        let card = |id, state, worker: Option<&str>| Card {
+            id,
+            goal: format!("Goal {id}"),
+            done_when: String::new(),
+            priority: 0,
+            project: "demo-shop".into(),
+            issue: None,
+            state,
+            reason: None,
+            not_before: None,
+            worker: worker.map(String::from),
+            local: Some(true),
+            seconds: None,
+            waiting: None,
+            attempt: None,
+            step: None,
+            recent_steps: Vec::new(),
+            tokens_in: 0,
+            tokens_out: 0,
+            checks: None,
+            took: None,
+            flags: Vec::new(),
+            pull_request: None,
+            changed_at: 0,
+            review: None,
+            reviewers: Vec::new(),
+            labels: Vec::new(),
+        };
+        let cards = vec![
+            card(10, queue::State::Running, Some("w")),
+            card(8, queue::State::Checking, Some("m")),
+            card(9, queue::State::Running, Some("w")),
+            card(7, queue::State::Review, Some("w")),
+            card(11, queue::State::Running, Some("other")),
+        ];
+        let list = workers(&settings, &cards);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].state, "working");
+        assert_eq!(list[0].tasks, vec![8, 9, 10]);
+    }
+
+    #[test]
+    fn reads_the_seconds_of_the_newest_result_json() {
+        let home = tempfile::tempdir().unwrap();
+        let mut q = Queue::open(home.path()).unwrap();
+        let id = add(&mut q, "rev", "Cache category counts", 1);
+        drop(q);
+
+        for (n, json) in [
+            (1, r#"{"seconds": 90}"#),
+            (2, r#"{"seconds": 250, "flags": []}"#),
+        ] {
+            let dir = home
+                .path()
+                .join("runs")
+                .join(id.to_string())
+                .join(n.to_string());
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("result.json"), json).unwrap();
+        }
+
+        let view = read(home.path()).unwrap();
+        assert_eq!(
+            view.cards.iter().find(|c| c.id == id).unwrap().took,
+            Some(250)
+        );
+    }
+
+    #[test]
+    fn missing_or_broken_result_json_has_no_duration() {
+        let home = tempfile::tempdir().unwrap();
+        let mut q = Queue::open(home.path()).unwrap();
+        let missing = add(&mut q, "one", "No run folder", 1);
+        let broken = add(&mut q, "two", "Broken result", 1);
+        let no_seconds = add(&mut q, "three", "No seconds field", 1);
+        drop(q);
+
+        let bad = home.path().join("runs").join(broken.to_string()).join("1");
+        fs::create_dir_all(&bad).unwrap();
+        fs::write(bad.join("result.json"), "{not json").unwrap();
+        let plain = home
+            .path()
+            .join("runs")
+            .join(no_seconds.to_string())
+            .join("1");
+        fs::create_dir_all(&plain).unwrap();
+        fs::write(plain.join("result.json"), r#"{"flags": []}"#).unwrap();
+
+        let view = read(home.path()).unwrap();
+        for id in [missing, broken, no_seconds] {
+            assert_eq!(view.cards.iter().find(|c| c.id == id).unwrap().took, None);
+        }
+    }
+
+    #[test]
+    fn a_card_carries_the_labels_of_its_task() {
+        let home = tempfile::tempdir().unwrap();
+        let mut q = Queue::open(home.path()).unwrap();
+        let id = add(&mut q, "issue", "Fix the rounding", 0);
+        q.set_labels(id, &["area: web".into(), "bug".into(), "P0".into()])
+            .unwrap();
+        drop(q);
+
+        let view = read(home.path()).unwrap();
+        let card = view.cards.iter().find(|c| c.id == id).unwrap();
+        assert_eq!(card.labels, ["area: web", "bug", "P0"]);
+        assert!(card.flags.is_empty());
+    }
+
+    #[test]
+    fn a_running_task_without_a_run_folder_has_no_step() {
+        let home = tempfile::tempdir().unwrap();
+        let mut q = Queue::open(home.path()).unwrap();
+        let id = add(&mut q, "run", "Replace N+1 queries", 1);
+        let owner = queue::Owner {
+            pid: 1,
+            started: "x".into(),
+        };
+        q.claim(Some(id), &owner, |_| Ok(("w".into(), "sha".into())))
+            .unwrap();
+        drop(q);
+        let view = read(home.path()).unwrap();
+        let card = view.cards.iter().find(|c| c.id == id).unwrap();
+        assert_eq!(card.step, None);
+        assert_eq!(card.checks, None);
+        assert!(card.flags.is_empty());
+    }
+}

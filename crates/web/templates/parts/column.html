@@ -1,0 +1,21 @@
+<section class="col{% if col.locked %} locked{% endif %}" data-column="{{ col.key }}" aria-label="{{ col.title }} column">
+  <div class="col-head">
+    <h2>{{ col.title }}</h2>
+    <span class="count">{{ col.total }}</span>
+    <span class="col-sub">{{ col.subtitle }}</span>
+  </div>
+  <div class="cards">
+  {% for card in col.cards %}{% include "parts/card.html" %}{% else %}
+    <p class="empty">{{ col.empty }}</p>
+  {% endfor %}
+  </div>
+  {% if col.older.len() > 0 %}
+  <details class="older">
+    <summary>{{ col.older.len() }} older</summary>
+    <div class="older-list">
+    {% for card in col.older %}{% include "parts/card.html" %}{% endfor %}
+    </div>
+  </details>
+  {% endif %}
+  {% match col.note %}{% when Some with (note) %}<p class="folded">{{ note }}</p>{% when None %}{% endmatch %}
+</section>

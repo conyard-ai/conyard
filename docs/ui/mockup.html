@@ -1,0 +1,586 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Conyard — demo-shop board (mockup)</title>
+<style>
+:root{
+  --ink:#0F172A; --paper:#F8FAFC; --amber:#F59E0B; --night:#0B1220;
+  --bg:var(--paper); --surface:#FFFFFF; --surface-2:#F1F5F9; --surface-3:#E8EDF4;
+  --text:var(--ink); --muted:#526175; --line:#D7DFE9; --line-2:#E8EDF3;
+  --amber-soft:#FEF3C7; --amber-text:#8A5300;
+  --ok:#0F766E; --ok-soft:#E4F3F0; --bad:#B42318; --bad-soft:#FEE4E2;
+  --mark-ink:#0F172A; --shadow:0 1px 2px rgba(15,23,42,.06);
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+}
+[data-theme="dark"]{
+  --bg:var(--night); --surface:#111C30; --surface-2:#17243A; --surface-3:#1E2D45;
+  --text:var(--paper); --muted:#9AA9BE; --line:#2A3C58; --line-2:#20304A;
+  --amber-soft:#3A2A0E; --amber-text:#FCD34D;
+  --ok:#34D399; --ok-soft:#0E302B; --bad:#FCA5A5; --bad-soft:#3A1D20;
+  --mark-ink:#F8FAFC; --shadow:0 1px 2px rgba(0,0,0,.35);
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--text);font:13px/1.45 var(--sans);display:flex;flex-direction:column}
+:focus-visible{outline:2px solid var(--amber);outline-offset:2px;border-radius:3px}
+button,select{font:inherit;color:inherit}
+button{cursor:pointer}
+button:disabled{opacity:.4;cursor:not-allowed}
+.mono{font-family:var(--mono)}
+.muted{color:var(--muted)}
+.app{max-width:1600px;width:100%;margin:0 auto;display:flex;flex-direction:column;flex:1;min-height:0;padding:0 16px}
+header.top{height:56px;flex:none;display:flex;align-items:center;gap:16px;border-bottom:1px solid var(--line)}
+.brand{display:flex;align-items:center;gap:8px;font-weight:650;letter-spacing:.01em;white-space:nowrap}
+.brand svg{display:block;width:32px;height:32px;flex:none}
+.project-tag{font:600 11px/1 var(--mono);padding:4px 7px;border:1px solid var(--line);border-radius:4px;background:var(--surface-2);color:var(--muted)}
+nav{display:flex;gap:2px;margin-left:6px}
+nav button{border:1px solid transparent;background:none;padding:7px 11px;border-radius:6px;font-weight:550}
+nav button:hover{background:var(--surface-2)}
+nav button[aria-current="page"]{background:var(--surface);border-color:var(--line);box-shadow:var(--shadow)}
+.spacer{flex:1}
+.theme-btn{display:inline-flex;align-items:center;gap:7px;padding:6px 10px;border:1px solid var(--line);border-radius:6px;background:var(--surface);font-size:12px;font-weight:550}
+.theme-btn svg{width:14px;height:14px}
+.view{flex:1;min-height:0;display:flex;flex-direction:column;padding-top:12px}
+.view-head{display:flex;align-items:center;gap:12px;flex:none;margin-bottom:10px;flex-wrap:wrap}
+.view-head h1{font-size:17px;margin:0;letter-spacing:-.01em}
+.hint{font-size:11px;color:var(--muted)}
+.filters{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.filters label{font-size:11px;color:var(--muted);font-weight:600;display:inline-flex;align-items:center;gap:5px}
+select{padding:5px 8px;border:1px solid var(--line);border-radius:5px;background:var(--surface);font-size:12px}
+.cancel-zone{margin-left:auto;padding:6px 12px;border:1px dashed var(--bad);border-radius:6px;color:var(--bad);background:var(--bad-soft);font-size:12px;font-weight:600}
+.cancel-zone.over{background:var(--bad);color:#fff}
+.worker-strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;flex:none;margin-bottom:10px}
+.worker-tile{background:var(--surface);border:1px solid var(--line);border-radius:7px;padding:8px 10px;display:flex;flex-direction:column;gap:3px;min-width:0}
+.worker-tile .row{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.worker-tile .name{font-weight:650;font-size:12px;font-family:var(--mono)}
+.tier{font-size:10px;color:var(--muted);border:1px solid var(--line);border-radius:3px;padding:1px 4px}
+.state{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:600}
+.dot{width:6px;height:6px;border-radius:50%;background:currentColor;flex:none}
+.s-working{color:var(--ok)} .s-cooling{color:var(--amber-text)} .s-off,.s-idle{color:var(--muted)}
+.worker-tile .now{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.board{flex:1;min-height:430px;display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px;padding-bottom:12px}
+.col{display:flex;flex-direction:column;min-height:0;min-width:0;background:var(--surface-2);border:1px solid var(--line);border-radius:8px;transition:opacity .12s,border-color .12s}
+.col.locked{border-style:dashed}
+.col.forbidden{opacity:.38;border-style:dashed}
+.col.drop-ok{border:2px dashed var(--amber);background:var(--amber-soft)}
+.col-head{display:flex;align-items:center;gap:5px;padding:9px 9px;border-bottom:1px solid var(--line);flex:none}
+.col-head h2{font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;margin:0;white-space:nowrap}
+.count{font:700 10px/1 var(--mono);background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:3px 5px}
+.col-sub{margin-left:auto;font-size:10px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.no-drop{font-size:10px;font-weight:600;color:var(--muted);margin-left:auto;white-space:nowrap}
+.cards{flex:1;min-height:0;overflow-y:auto;padding:8px;display:flex;flex-direction:column;gap:8px;scrollbar-width:thin}
+.col.forbidden .cards{pointer-events:none}
+.empty{font-size:11px;color:var(--muted);border:1px dashed var(--line);border-radius:6px;padding:12px 8px;text-align:center;margin:0}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:7px;padding:8px;box-shadow:var(--shadow);cursor:grab;min-width:0}
+.card.dragging{opacity:.5;border-style:dashed}
+.card-top{display:flex;align-items:center;gap:5px;margin-bottom:5px}
+.id{font:700 11px/1 var(--mono);color:var(--muted)}
+.pri{font:700 10px/1 var(--mono);padding:3px 5px;border:1px solid var(--line);border-radius:4px;background:var(--surface-2)}
+.pri.p0{border-color:var(--text);font-weight:800}
+.card-actions{margin-left:auto;display:flex;gap:2px}
+.icon-btn{width:22px;height:22px;display:grid;place-items:center;border:1px solid transparent;border-radius:4px;background:none;padding:0}
+.icon-btn:hover{background:var(--surface-2);border-color:var(--line)}
+.icon-btn svg{width:12px;height:12px;fill:currentColor}
+.card-open{display:block;width:100%;text-align:left;background:none;border:0;padding:0;color:inherit;font:inherit;cursor:pointer}
+.goal{font-size:12px;font-weight:600;line-height:1.35;margin:0 0 6px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.meta{display:flex;gap:6px;flex-wrap:wrap;font-size:10px;color:var(--muted);margin-bottom:7px}
+.chip{display:flex;align-items:center;justify-content:space-between;gap:4px;padding:5px 6px;background:var(--surface-2);border:1px solid var(--line-2);border-radius:5px;font-size:10px}
+.chip .wname{font-family:var(--mono);font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chip .state{font-size:10px;white-space:nowrap}
+.extra{margin-top:7px;padding-top:7px;border-top:1px solid var(--line-2);font-size:10px}
+.step-line{font-family:var(--mono);color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.run-row{display:flex;justify-content:space-between;gap:6px;margin-top:4px;color:var(--muted);font-size:10px}
+.progress{height:3px;border-radius:2px;background:var(--surface-3);margin-top:5px;overflow:hidden}
+.progress i{display:block;height:100%;background:var(--amber);transition:width .25s}
+.question{background:var(--amber-soft);border:1px solid var(--amber);color:var(--amber-text);border-radius:5px;padding:6px;font-weight:600;line-height:1.35}
+.question b{display:block;font-size:9px;text-transform:uppercase;letter-spacing:.06em;margin-bottom:2px}
+.facts{display:flex;flex-direction:column;gap:4px}
+.fact-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.tag{font-size:10px;padding:2px 5px;border-radius:4px;border:1px solid var(--line);background:var(--surface-2)}
+.tag.ok{color:var(--ok);background:var(--ok-soft);border-color:transparent;font-weight:600}
+.tag.flag{color:var(--amber-text);background:var(--amber-soft);border-color:var(--amber);font-weight:600}
+.link-btn{border:0;background:none;padding:0;font:600 10px var(--mono);color:var(--text);text-decoration:underline;text-underline-offset:2px}
+.menu{position:fixed;z-index:70;min-width:190px;background:var(--surface);border:1px solid var(--line);border-radius:7px;box-shadow:0 10px 28px rgba(15,23,42,.2);padding:4px}
+.menu button{display:block;width:100%;text-align:left;border:0;background:none;padding:7px 9px;border-radius:4px;font-size:12px}
+.menu button:hover:not(:disabled){background:var(--surface-2)}
+.toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:80;display:flex;align-items:center;gap:12px;background:var(--ink);color:var(--paper);border:1px solid var(--line);border-radius:8px;padding:8px 12px;box-shadow:0 8px 24px rgba(15,23,42,.25);font-size:12px;max-width:calc(100vw - 24px)}
+[data-theme="dark"] .toast{background:var(--surface-3);color:var(--text)}
+.toast button{border:1px solid rgba(248,250,252,.4);background:none;color:inherit;border-radius:4px;padding:3px 8px;font-weight:600;font-size:11px}
+.scrim{position:fixed;inset:0;background:rgba(11,18,32,.45);z-index:85}
+.panel{position:fixed;top:0;right:0;bottom:0;width:min(470px,100vw);z-index:90;background:var(--surface);border-left:1px solid var(--line);box-shadow:-10px 0 32px rgba(15,23,42,.18);display:flex;flex-direction:column}
+.panel-head{padding:14px 16px;border-bottom:1px solid var(--line);display:flex;align-items:flex-start;gap:10px}
+.panel-head h2{margin:4px 0 0;font-size:15px;line-height:1.35}
+.panel-body{overflow-y:auto;padding:14px 16px 24px;display:flex;flex-direction:column;gap:16px}
+.sect h3{font-size:10px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:0 0 7px}
+.contract{background:var(--surface-2);border:1px solid var(--line-2);border-radius:6px;padding:9px 10px;font-size:12px}
+.contract dl{margin:0;display:grid;grid-template-columns:64px 1fr;gap:5px 8px}
+.contract dt{font-weight:700;color:var(--muted);font-size:11px}
+.contract dd{margin:0;word-break:break-word}
+.steps{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:5px}
+.steps li{display:flex;gap:8px;padding:5px 8px;border-left:2px solid var(--line);background:var(--surface-2);border-radius:0 4px 4px 0;font-size:11px}
+.steps li.active{border-left-color:var(--amber);background:var(--amber-soft);color:var(--amber-text);font-weight:600}
+.steps li .t{font-family:var(--mono);color:var(--muted);flex:none}
+.check{border:1px solid var(--line-2);border-radius:6px;padding:7px 9px;margin-bottom:6px}
+.check .ch-head{display:flex;justify-content:space-between;gap:8px;font-size:11px;font-weight:650}
+.check pre{margin:5px 0 0;font:10px/1.45 var(--mono);white-space:pre-wrap;color:var(--muted)}
+.diff{font:10px/1.55 var(--mono);border:1px solid var(--line-2);border-radius:6px;overflow:hidden}
+.diff div{padding:0 8px;white-space:pre-wrap;word-break:break-word}
+.add{background:var(--ok-soft);color:var(--ok)}
+.del{background:var(--bad-soft);color:var(--bad)}
+.ctx{background:var(--surface-2);color:var(--muted)}
+.history{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:6px;font-size:11px}
+.history li{display:flex;gap:8px}
+.history .t{font-family:var(--mono);color:var(--muted);flex:none}
+.btn-row{display:flex;gap:6px;flex-wrap:wrap}
+.btn{padding:6px 10px;border:1px solid var(--line);border-radius:5px;background:var(--surface-2);font-size:12px;font-weight:600}
+.btn:hover:not(:disabled){border-color:var(--amber)}
+.btn.primary{background:var(--amber-soft);border-color:var(--amber);color:var(--amber-text)}
+.btn.danger{color:var(--bad)}
+.grid{display:grid;gap:12px;flex:1;min-height:0;overflow-y:auto;padding-bottom:14px}
+.insights{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+table{width:100%;border-collapse:collapse;font-size:12px}
+th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line-2)}
+th{font-size:10px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}
+td:last-child,th:last-child{text-align:right}
+.panel-box{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:12px 14px}
+.panel-box h2{margin:0 0 3px;font-size:13px}
+.panel-box .sub{font-size:11px;color:var(--muted);margin:0 0 10px}
+.too-few{font-size:10px;color:var(--amber-text);background:var(--amber-soft);border:1px solid var(--amber);border-radius:4px;padding:2px 6px;font-weight:600;display:inline-block;margin-top:6px}
+.charts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.chart .bar-row{display:grid;grid-template-columns:92px 1fr 20px;align-items:center;gap:6px;margin-top:6px;font-size:10px}
+.chart .track{height:8px;background:var(--surface-2);border:1px solid var(--line-2);border-radius:4px;overflow:hidden}
+.chart .fill{height:100%;background:var(--ink);border-radius:3px}
+[data-theme="dark"] .chart .fill{background:var(--paper)}
+.chart .wname{font-family:var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.comps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;align-content:start}
+.comp{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:10px 12px;min-width:0}
+.comp h3{margin:0 0 8px;font:700 11px var(--mono);border-bottom:1px solid var(--line-2);padding-bottom:6px}
+.comp-ex{display:flex;flex-direction:column;gap:6px;align-items:flex-start;font-size:11px}
+.note{font-size:11px;color:var(--muted);padding:0 0 8px;flex:none}
+@media (max-width:1000px){
+  .worker-strip{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .board{grid-template-columns:repeat(3,minmax(0,1fr));grid-auto-rows:minmax(300px,auto);flex:none}
+  .insights{grid-template-columns:1fr}
+  .charts{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .comps{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media (max-width:640px){
+  .app{padding:0 10px}
+  header.top{gap:8px}
+  .project-tag,.hint{display:none}
+  nav button{padding:7px 8px}
+  .worker-strip{grid-template-columns:1fr}
+  .board{grid-template-columns:1fr;grid-auto-rows:auto}
+  .col{max-height:320px}
+  .charts,.comps{grid-template-columns:1fr}
+}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="top">
+    <div class="brand">
+      <svg viewBox="0 0 64 64" role="img" aria-label="Conyard"><title>Conyard</title><path d="M45 13.500L32 6 9.500 19v26L32 58 54.500 45" fill="none" stroke="var(--mark-ink)" stroke-width="8" stroke-linejoin="round" stroke-linecap="round"/><path d="M22 32l9 9 26-23" fill="none" stroke="#F59E0B" stroke-width="8" stroke-linejoin="round" stroke-linecap="round" transform="translate(0 1)"/></svg>
+      <span>Conyard</span>
+    </div>
+    <span class="project-tag">demo-shop</span>
+    <nav aria-label="Primary">
+      <button type="button" data-view="board" aria-current="page">Board</button>
+      <button type="button" data-view="insights">Insights</button>
+      <button type="button" data-view="components">Components</button>
+    </nav>
+    <span class="spacer"></span>
+    <button type="button" id="theme" class="theme-btn" aria-label="Switch to dark theme">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 1a7 7 0 1 0 7 7 5.5 5.5 0 0 1-7-7z"/></svg>
+      <span id="theme-text">Dark</span>
+    </button>
+  </header>
+  <main class="view" id="view-board">
+    <div class="view-head">
+      <div class="filters">
+        <label for="fw">Worker <select id="fw" aria-label="Filter by worker"><option value="all">All workers</option><option>local-coder</option><option>fast-hosted</option><option>strong-hosted</option><option>spare-local</option></select></label>
+        <label for="fp">Priority <select id="fp" aria-label="Filter by priority"><option value="all">All priorities</option><option>P0</option><option>P1</option><option>P2</option><option>P3</option></select></label>
+      </div>
+      <span class="hint" id="board-hint">Drag a card or use its Actions button (keyboard accessible). Amber marks what needs you or is active.</span>
+      <div class="cancel-zone" id="cancel-zone" hidden>Drop here to cancel</div>
+    </div>
+    <div class="worker-strip" id="worker-strip" aria-label="Workers"></div>
+    <div class="board" id="board" aria-label="Task board"></div>
+  </main>
+  <main class="view" id="view-insights" hidden>
+    <div class="view-head"><h1>Insights</h1><span class="hint">Proven means checks passed and the pull request was merged. Counts are per worker, never per model claim.</span></div>
+    <div class="grid">
+      <div class="insights" id="insight-tables"></div>
+      <div class="charts" id="insight-charts"></div>
+    </div>
+  </main>
+  <main class="view" id="view-components" hidden>
+    <div class="view-head"><h1>Components</h1><span class="hint">One owner, one example per component.</span></div>
+    <div class="grid"><div class="comps" id="comp-list"></div></div>
+  </main>
+  <p class="note">Mockup with invented data.</p>
+</div>
+<div class="menu" id="menu" role="menu" aria-label="Card actions" hidden></div>
+<div class="toast" id="toast" role="status" aria-live="polite" hidden><span id="toast-msg"></span><button type="button" id="undo-btn">Undo</button><button type="button" id="toast-x" aria-label="Dismiss message">Close</button></div>
+<div class="scrim" id="scrim" hidden></div>
+<aside class="panel" id="panel" role="dialog" aria-modal="true" aria-labelledby="panel-title" hidden>
+  <div class="panel-head"><div style="flex:1;min-width:0"><span class="mono muted" id="panel-id"></span><h2 id="panel-title"></h2></div><button type="button" class="icon-btn" id="panel-x" aria-label="Close task panel"><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M3 3l10 10M13 3L3 13" stroke="currentColor" stroke-width="2"/></svg></button></div>
+  <div class="panel-body" id="panel-body"></div>
+</aside>
+<script>
+'use strict';
+const PROJECT='demo-shop';
+const COLS=[
+  {k:'proposed',n:'Proposed',sub:'suggested'},
+  {k:'queued',n:'Queued',sub:'priority'},
+  {k:'progress',n:'In progress',sub:'live',locked:true},
+  {k:'needs',n:'Needs you',sub:'question'},
+  {k:'review',n:'Ready for review',sub:'proof',locked:true},
+  {k:'done',n:'Done',sub:'merged',locked:true}
+];
+const WORKERS={
+  'local-coder':{tier:'local',state:'working',now:'#311, #315 running'},
+  'fast-hosted':{tier:'hosted',state:'working',now:'#313 checking · #309 waiting'},
+  'strong-hosted':{tier:'hosted',state:'cooling down',now:'52% window · ready 14:22'},
+  'spare-local':{tier:'local',state:'off',now:'off · no slot'}
+};
+const CHK={
+  base:[{n:'baseline checks (clean copy)',ok:true,o:'24 passed; 0 failed'}],
+  run:[{n:'cargo test --lib',ok:true,o:'24 passed; 0 failed in 4.2s'},{n:'conyard-check diff guard',ok:true,o:'2 files in paths · 0 protected'}],
+  need:[{n:'baseline checks (clean copy)',ok:true,o:'24 passed; 0 failed'},{n:'router gate',ok:false,o:'dependency change needs your approval'}],
+  proof:[{n:'cargo test --lib',ok:true,o:'24 passed; 0 failed in 4.1s'},{n:'test strength',ok:true,o:'new test fails on base, passes on patch'},{n:'diff guard',ok:true,o:'4 files in paths · 0 protected'}]
+};
+const DIFF=[
+  '@@ -18,6 +18,8 @@ pub fn totals(cart: &Cart) -> Result<Total> {',
+  '-  let subtotal = cart.total_cents;',
+  '+  let subtotal = cart.items.iter().map(|i| i.price_cents).sum::<i64>();',
+  '+  let tax = round_half_up(subtotal * 8);',
+  '   Ok(Total { subtotal, tax })',
+  ' }'
+];
+const TASKS=[
+  {id:320,p:2,issue:126,worker:'local-coder',col:'proposed',goal:'Add low-stock alerts when a SKU falls below 5 units',steps:['suggested from open issue #126','waiting for your approval','no baseline run yet'],checks:CHK.base},
+  {id:323,p:3,issue:129,worker:'spare-local',col:'proposed',goal:'Split checkout totals helper into its own module',steps:['suggested by Conyard','waiting for your approval'],checks:CHK.base},
+  {id:314,p:0,issue:120,worker:'fast-hosted',col:'queued',goal:'Fix cart tax rounding on three-item orders',steps:['contract checked: bug = add failing test','waiting for a slot','baseline checks on clean copy'],checks:CHK.base},
+  {id:316,p:1,issue:122,worker:'local-coder',col:'queued',goal:'Write unit tests for coupon expiry window',steps:['contract checked: break = off-by-one boundary','waiting for a slot'],checks:CHK.base},
+  {id:318,p:2,issue:124,worker:'fast-hosted',col:'queued',goal:'Rebuild search index after bulk price import',steps:['contract checked: paths = src/search/*','waiting for a slot'],checks:CHK.base},
+  {id:311,p:1,issue:113,worker:'local-coder',col:'progress',goal:'Replace N+1 product queries in catalog view',stepIdx:0,elapsed:134,turn:1,phase:'running',steps:['reading src/catalog/queries.py','checking tests/test_catalog.py','editing src/catalog/queries.py','running cargo test --lib catalog','collecting diff'],checks:CHK.run,diff:DIFF},
+  {id:313,p:0,issue:115,worker:'fast-hosted',col:'progress',goal:'Add idempotency key to order submit endpoint',stepIdx:3,elapsed:242,turn:2,phase:'checking',steps:['reading src/orders/submit.rs','editing src/orders/submit.rs','repair turn after failed check','running cargo test --lib orders','checking diff guard'],checks:CHK.run,diff:DIFF},
+  {id:315,p:3,issue:117,worker:'local-coder',col:'progress',goal:'Document webhook retry policy in docs',stepIdx:1,elapsed:48,turn:1,phase:'running',steps:['reading docs/webhooks.md','editing docs/webhooks.md','running docs link check','collecting diff'],checks:CHK.run,diff:DIFF},
+  {id:308,p:1,issue:108,worker:'strong-hosted',col:'needs',goal:'Upgrade stripe-rust to 0.18 for tax rates',question:'Approve adding stripe-rust 0.18 (dependency change)?',steps:['baseline checks on clean copy','attempt 1 rejected: dependency change','waiting for your answer'],checks:CHK.need},
+  {id:309,p:0,issue:109,worker:'fast-hosted',col:'needs',goal:'Handle refund webhook with no order row',question:'Create a stub order or ignore unknown refunds?',steps:['baseline checks on clean copy','attempt 1 stopped: contract ambiguous','waiting for your answer'],checks:CHK.need},
+  {id:304,p:1,issue:104,worker:'local-coder',col:'review',goal:'Cache category counts for storefront nav',pr:404,flags:'1 flag: deleted lines',files:4,steps:['baseline checks on clean copy','reading src/catalog/nav.py','editing src/catalog/nav.py','running checks on fresh copy','pull request opened'],checks:CHK.proof,diff:DIFF},
+  {id:306,p:0,issue:106,worker:'fast-hosted',col:'review',goal:'Validate promo codes before checkout total',pr:406,flags:'no flags',files:3,steps:['baseline checks on clean copy','editing src/checkout/promo.rs','adding failing test for base','running checks on fresh copy','pull request opened'],checks:CHK.proof,diff:DIFF},
+  {id:298,p:1,issue:98,worker:'local-coder',col:'done',goal:'Fix empty cart redirect after logout',pr:398,files:2,steps:['baseline checks on clean copy','patch applied in isolated copy','checks passed','pull request opened','merged by you'],checks:CHK.proof,diff:DIFF},
+  {id:301,p:2,issue:101,worker:'fast-hosted',col:'done',goal:'Add currency formatter for JPY totals',pr:401,files:3,steps:['baseline checks on clean copy','patch applied in isolated copy','checks passed','pull request opened','merged by you'],checks:CHK.proof,diff:DIFF}
+];
+const INSIGHTS={
+  'local-coder':{tried:11,proven:9,median:'3m 40s',tokens:'41.2k',reason:'protected file touched'},
+  'fast-hosted':{tried:14,proven:11,median:'1m 12s',tokens:'28.6k',reason:'check failed: unit test'},
+  'strong-hosted':{tried:4,proven:3,median:'6m 05s',tokens:'63.0k',reason:'empty diff'},
+  'spare-local':{tried:2,proven:1,median:'8m 50s',tokens:'52.4k',reason:'timeout'}
+};
+const OUTCOMES=[{n:'Merged',v:{'local-coder':9,'fast-hosted':11,'strong-hosted':3,'spare-local':1}},{n:'Rejected',v:{'local-coder':1,'fast-hosted':2,'strong-hosted':1,'spare-local':0}},{n:'Needs you',v:{'local-coder':1,'fast-hosted':1,'strong-hosted':0,'spare-local':0}},{n:'Cancelled',v:{'local-coder':0,'fast-hosted':0,'strong-hosted':0,'spare-local':1}}];
+const $=(s,r=document)=>r.querySelector(s);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const clock=()=>new Date().toTimeString().slice(0,5);
+const byId=id=>TASKS.find(t=>t.id===id);
+const stateWord=s=>s==='cooling down'?'cooling down':s;
+function history(t){
+  const h=[{t:'09:12',k:'added',x:`Task #${t.id} added to ${PROJECT} (issue #${t.issue})`}];
+  if(t.col!=='proposed') h.push({t:'09:14',k:'user',x:'Approved → Queued'});
+  if(['progress','needs','review','done'].includes(t.col)) h.push({t:'09:16',k:'run',x:`Claimed by ${t.worker} (attempt ${t.turn||1})`});
+  if(['review','done'].includes(t.col)) h.push({t:'09:21',k:'proof',x:'Checks passed · patch saved'});
+  if(t.col==='review') h.push({t:'09:22',k:'publish',x:`Pull request #${t.pr} opened`});
+  if(t.col==='done') h.push({t:'09:34',k:'merged',x:`Pull request #${t.pr} merged by you`});
+  return h.concat(t.hist||[]);
+}
+function chip(t){
+  // Only a task in progress has a live worker. Elsewhere the chip says whose turn it was or is.
+  const w=WORKERS[t.worker]||{};
+  const word={proposed:'suggested',queued:'planned',needs:'asked',review:'did this',done:'did this'}[t.col];
+  const live=!word&&w.state;
+  return `<div class="chip"><span class="wname">${esc(t.worker)}</span>`+(live
+    ?`<span class="state s-${w.state==='cooling down'?'cooling':w.state}"><i class="dot"></i>${stateWord(w.state)}</span>`
+    :`<span class="state">${word||''}</span>`)+`</div>`;
+}
+function extra(t){
+  if(t.col==='progress'){
+    const i=t.stepIdx||0,pct=Math.round((i+1)/t.steps.length*100);
+    return `<div class="extra"><div class="step-line" data-step="${t.id}">${esc(t.steps[i])}</div><div class="run-row"><span data-phase="${t.id}">${t.phase} · turn ${t.turn}</span><span data-elapsed="${t.id}">${fmt(t.elapsed)}</span></div><div class="progress"><i data-bar="${t.id}" style="width:${pct}%"></i></div></div>`;
+  }
+  if(t.col==='needs') return `<div class="extra"><div class="question"><b>Needs you</b>${esc(t.question)}</div></div>`;
+  if(t.col==='review') return `<div class="extra facts"><div class="fact-row"><span class="tag ok">tests passed</span><span class="tag">${t.files} files</span></div><div class="fact-row"><span class="tag ${t.flags==='no flags'?'':'flag'}">${esc(t.flags)}</span><button type="button" class="link-btn" data-pr="${t.pr}" aria-label="Pull request ${t.pr}">PR #${t.pr}</button></div></div>`;
+  if(t.col==='done') return `<div class="extra"><div class="fact-row"><span class="tag ok">merged</span><button type="button" class="link-btn" data-pr="${t.pr}" aria-label="Pull request ${t.pr}">PR #${t.pr}</button></div></div>`;
+  return '';
+}
+function fmt(s){return `${Math.floor(s/60)}m ${String(s%60).padStart(2,'0')}s`}
+function card(t){
+  return `<article class="card" id="c-${t.id}" draggable="true" aria-label="Task ${t.id}, P${t.p}, ${esc(t.goal)}, ${PROJECT}, ${esc(t.worker)}">
+    <div class="card-top"><span class="id">#${t.id}</span><span class="pri p${t.p}">P${t.p}</span><span class="card-actions">
+      <button type="button" class="icon-btn menu-btn" data-menu="${t.id}" aria-haspopup="menu" aria-expanded="false" aria-label="Actions for task ${t.id}"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3" cy="8" r="1.6"/><circle cx="8" cy="8" r="1.6"/><circle cx="13" cy="8" r="1.6"/></svg></button>
+    </span></div>
+    <button type="button" class="card-open" draggable="true" data-open="${t.id}" aria-label="Open task ${t.id} details"><span class="goal">${esc(t.goal)}</span></button>
+    <div class="meta"><span>${PROJECT}</span><span>issue #${t.issue}</span></div>
+    ${chip(t)}${extra(t)}
+  </article>`;
+}
+function visible(t){return ($('#fw').value==='all'||t.worker===$('#fw').value)&&($('#fp').value==='all'||'P'+t.p===$('#fp').value)}
+function renderStrip(){
+  $('#worker-strip').innerHTML=Object.entries(WORKERS).map(([n,w])=>
+    `<div class="worker-tile"><div class="row"><span class="name">${esc(n)}</span><span class="tier">${w.tier}</span><span class="state s-${w.state.split(' ')[0]}"><i class="dot"></i>${stateWord(w.state)}</span></div><div class="now">${esc(w.now)}</div></div>`).join('');
+}
+function renderBoard(){
+  $('#board').innerHTML=COLS.map(c=>{
+    const list=TASKS.filter(t=>t.col===c.k&&visible(t));
+    return `<section class="col ${c.locked?'locked':''}" data-col="${c.k}" aria-label="${c.n} column">
+      <div class="col-head"><h2>${c.n}</h2><span class="count">${list.length}</span><span class="col-sub">${c.sub}</span><span class="no-drop" hidden>not allowed</span></div>
+      <div class="cards" data-drop="${c.k}">${list.length?list.map(card).join(''):`<p class="empty">${c.k==='needs'?'Nothing needs you — all clear':'No tasks in this column'}</p>`}</div>
+    </section>`;
+  }).join('');
+}
+function allowed(t){
+  const a=[];
+  if(t.col==='proposed') a.push({k:'move',to:'queued',label:'Approve → Queued'});
+  if(t.col==='needs') a.push({k:'move',to:'queued',label:'Retry → Queued'});
+  if(t.col==='queued') a.push({k:'up',label:'Move up priority'},{k:'down',label:'Move down priority'});
+  if(t.col!=='done') a.push({k:'cancel',label:'Cancel task'});
+  return a;
+}
+function canDrop(t,col){return (t.col==='proposed'||t.col==='needs'||t.col==='queued')&&col==='queued'}
+let dragged=null,snap=null,toastTimer=null,panelId=null,panelStep=0,panelTimer=null,focusBack=null;
+function dimming(t){
+  document.querySelectorAll('.col').forEach(c=>{
+    const ok=t&&canDrop(t,c.dataset.col);
+    c.classList.toggle('forbidden',!!t&&!ok);
+    c.classList.toggle('drop-ok',!!ok);
+    c.querySelector('.no-drop').hidden=!(t&&!ok);
+    c.querySelector('.col-sub').hidden=!!t;
+    if(t&&ok) c.querySelector('.no-drop').textContent='drop here';
+    else c.querySelector('.no-drop').textContent='not allowed';
+  });
+  $('#cancel-zone').hidden=!(t&&t.col!=='done');
+}
+function showToast(msg,undoable){
+  clearTimeout(toastTimer);
+  $('#toast-msg').textContent=msg;
+  $('#undo-btn').hidden=!undoable;
+  $('#toast').hidden=false;
+  toastTimer=setTimeout(()=>{$('#toast').hidden=true},7000);
+}
+function takeSnap(){return TASKS.map(t=>({...t,hist:(t.hist||[]).slice()}))}
+function apply(act,t,target){
+  const before=takeSnap();
+  let msg='';
+  if(act.k==='move'){
+    const verb=t.col==='proposed'?'Approved':'Retried';
+    t.hist=(t.hist||[]).concat([{t:clock(),k:'user',x:verb+' → Queued'}]);
+    t.col='queued';
+    if(target){const q=TASKS.filter(x=>x.col==='queued'),ref=byId(target);if(q.includes(ref)){TASKS.splice(TASKS.indexOf(t),1);TASKS.splice(TASKS.indexOf(ref),0,t)}}
+    msg=`${verb} #${t.id} → Queued`;
+  }else if(act.k==='up'||act.k==='down'){
+    const q=TASKS.filter(x=>x.col==='queued'),i=q.indexOf(t),j=i+(act.k==='up'?-1:1);
+    if(j<0||j>=q.length)return;
+    TASKS.splice(TASKS.indexOf(t),1);
+    TASKS.splice(TASKS.indexOf(q[j])+(act.k==='down'?1:0),0,t);
+    t.hist=(t.hist||[]).concat([{t:clock(),k:'user',x:'Reordered in Queued'}]);
+    msg=`Reordered #${t.id} in Queued`;
+  }else if(act.k==='cancel'){
+    t.hist=(t.hist||[]).concat([{t:clock(),k:'user',x:'Cancelled by you'}]);
+    t.col='cancelled';
+    msg=`Cancelled #${t.id}`;
+  }
+  snap=before;closeMenu();renderBoard();if(panelId)renderPanel(panelId);
+  showToast(msg,true);
+}
+function closeMenu(){$('#menu').hidden=true;document.querySelectorAll('.menu-btn').forEach(b=>b.setAttribute('aria-expanded','false'));if(!dragged)dimming(null)}
+function openMenu(id,btn){
+  const t=byId(id),m=$('#menu'),acts=allowed(t);
+  m.innerHTML=acts.length?acts.map((a,i)=>`<button type="button" role="menuitem" data-act="${a.k}" ${((a.k==='up'&&TASKS.filter(x=>x.col==='queued')[0]===t)||(a.k==='down'&&TASKS.filter(x=>x.col==='queued').slice(-1)[0]===t))?'disabled':''}>${a.label}</button>`).join(''):`<button type="button" role="menuitem" disabled>Merged — no moves</button>`;
+  const r=btn.getBoundingClientRect();
+  m.style.left=Math.max(8,Math.min(r.right-190,innerWidth-200))+'px';
+  m.style.top=Math.max(8,Math.min(r.bottom+4,innerHeight-40-acts.length*32))+'px';
+  m.hidden=false;btn.setAttribute('aria-expanded','true');dimming(t);
+  m.querySelector('button:not(:disabled)')?.focus();
+}
+function renderPanel(id){
+  const t=byId(id);if(!t){return}
+  panelId=id;panelStep=t.stepIdx||0;
+  $('#panel-id').textContent=`#${t.id} · P${t.p} · ${PROJECT} · issue #${t.issue}`;
+  $('#panel-title').textContent=t.goal;
+  const live=t.col==='progress';
+  const stepsHtml=t.steps.map((s,i)=>`<li class="${i===panelStep?'active':''}"><span class="t">${String(i+1).padStart(2,'0')}</span><span>${esc(s)}</span></li>`).join('');
+  $('#panel-body').innerHTML=`
+    <div class="sect"><h3>State and worker</h3><div class="fact-row">${chip(t)}<span class="tag">${COLS.find(c=>c.k===t.col)?.n||'Cancelled'}</span>${t.turn?`<span class="tag mono">turn ${t.turn}</span>`:''}${t.elapsed?`<span class="tag mono" id="p-elapsed">${fmt(t.elapsed)}</span>`:''}</div></div>
+    <div class="sect"><h3>Contract</h3><div class="contract"><dl><dt>Goal</dt><dd>${esc(t.goal)}</dd><dt>Done when</dt><dd>${esc(t.goal)} passes ${PROJECT} checks and adds a test that fails on the base.</dd><dt>Paths</dt><dd class="mono">src/**, tests/**</dd><dt>Not</dt><dd>.conyard/**, .github/**</dd></dl></div></div>
+    <div class="sect"><h3>${live?'Live steps':'Recorded steps'}</h3><ol class="steps" id="p-steps">${stepsHtml}</ol><p class="hint" id="p-step-note" style="margin:6px 0 0">${live?'Steps advance every few seconds · running → checking':'Replaying recorded steps every few seconds'}</p></div>
+    <div class="sect"><h3>Checks with output</h3>${t.checks.map(c=>`<div class="check"><div class="ch-head"><span>${esc(c.n)}</span><span class="${c.ok?'tag ok':'tag flag'}">${c.ok?'passed':'needs approval'}</span></div><pre>${esc(c.o)}</pre></div>`).join('')}</div>
+    <div class="sect"><h3>Diff</h3>${t.diff?`<div class="diff">${t.diff.map(l=>`<div class="${l[0]==='+'?'add':l[0]==='-'?'del':'ctx'}">${esc(l)}</div>`).join('')}</div>`:'<p class="hint">No patch yet — nothing has run.</p>'}</div>
+    <div class="sect"><h3>History</h3><ul class="history">${history(t).map(e=>`<li><span class="t">${e.t}</span><span><b>${esc(e.k)}</b> · ${esc(e.x)}</span></li>`).join('')}</ul></div>
+    <div class="sect"><h3>Allowed now</h3><div class="btn-row">${allowed(t).map(a=>`<button type="button" class="btn ${a.k==='cancel'?'danger':a.k==='move'?'primary':''}" data-act="${a.k}">${a.label}</button>`).join('')||'<span class="hint">Merged — no moves left.</span>'}</div></div>`;
+}
+function openPanel(id){
+  if(panelId===id&&!$('#panel').hidden)return;
+  closeMenu();focusBack=document.activeElement;
+  if(!location.hash.startsWith('#task/'+id))location.hash='#task/'+id;
+  renderPanel(id);
+  $('#scrim').hidden=false;$('#panel').hidden=false;$('#panel-x').focus();
+  clearInterval(panelTimer);panelTimer=setInterval(()=>{
+    if(!panelId)return;
+    const t=byId(panelId);if(!t)return;
+    panelStep=(panelStep+1)%t.steps.length;
+    $('#p-steps')?.querySelectorAll('li').forEach((li,i)=>li.classList.toggle('active',i===panelStep));
+  },3500);
+}
+function closePanel(){
+  panelId=null;clearInterval(panelTimer);$('#panel').hidden=true;$('#scrim').hidden=true;
+  if(location.hash.startsWith('#task/'))history.replaceState(null,'',location.pathname+location.search);
+  focusBack?.focus();
+}
+function switchView(v){
+  ['board','insights','components'].forEach(x=>{$('#view-'+x).hidden=x!==v});
+  document.querySelectorAll('nav button').forEach(b=>b.setAttribute('aria-current',b.dataset.view===v?'page':'false'));
+  if(v!=='board')closeMenu();
+  if(v==='insights')renderInsights();
+  if(v==='components')renderComponents();
+  location.hash.startsWith('#task/')||history.replaceState(null,'',location.pathname+location.search+(v==='board'?'':'#'+v));
+}
+function renderInsights(){
+  $('#insight-tables').innerHTML=Object.entries(INSIGHTS).map(([n,d])=>{
+    const w=WORKERS[n];
+    return `<div class="panel-box"><h2>${esc(n)} <span class="tier">${w.tier}</span> <span class="state s-${w.state.split(' ')[0]}"><i class="dot"></i>${stateWord(w.state)}</span></h2>
+      <p class="sub">${d.tried} tasks tried · ${d.proven} proven</p>
+      <table aria-label="Insights for ${esc(n)}"><thead><tr><th>Measure</th><th>Value</th></tr></thead><tbody>
+      <tr><td>Proven of tried</td><td class="mono">${d.proven} / ${d.tried}</td></tr>
+      <tr><td>Median time</td><td class="mono">${d.median}</td></tr>
+      <tr><td>Tokens (total)</td><td class="mono">${d.tokens}</td></tr>
+      <tr><td>Usual reason for rejection</td><td>${esc(d.reason)}</td></tr></tbody></table>
+      ${d.tried<5?'<span class="too-few">too few to judge</span>':`<span class="hint">${d.tried} tasks behind this</span>`}</div>`;
+  }).join('');
+  $('#insight-charts').innerHTML=OUTCOMES.map(o=>{
+    const tot=Object.values(o.v).reduce((a,b)=>a+b,0),max=Math.max(1,...Object.values(o.v));
+    return `<div class="panel-box chart"><h2>${o.n}</h2><p class="sub">${tot} tasks · share by worker</p>${Object.entries(o.v).map(([n,v])=>
+      `<div class="bar-row"><span class="wname">${esc(n)}</span><div class="track"><div class="fill" style="width:${Math.round(v/max*100)}%"></div></div><span class="mono">${v}</span></div>`).join('')}</div>`;
+  }).join('');
+}
+const COMPONENTS=[
+  ['Header','<div class="brand"><span>Conyard</span><span class="project-tag">demo-shop</span></div>'],
+  ['Navigation','<nav aria-label="Example"><button type="button">Board</button><button type="button" aria-current="page">Insights</button><button type="button">Components</button></nav>'],
+  ['Theme switch','<button type="button" class="theme-btn">Dark / Light</button>'],
+  ['Worker strip','<div class="worker-tile"><div class="row"><span class="name">local-coder</span><span class="tier">local</span></div><div class="now">running #311</div></div>'],
+  ['Worker chip','<div class="chip" style="width:170px"><span class="wname">local-coder</span><span class="state s-working"><i class="dot"></i>working</span></div>'],
+  ['Filter bar','<div class="filters"><label>Worker <select aria-label="Example worker"><option>All workers</option></select></label><label>Priority <select aria-label="Example priority"><option>P0</option></select></label></div>'],
+  ['Board column','<div class="col" style="min-height:84px;flex:none"><div class="col-head"><h2>Queued</h2><span class="count">1</span></div></div>'],
+  ['Task card','<div class="card" style="width:190px"><div class="card-top"><span class="id">#314</span><span class="pri p0">P0</span></div><p class="goal">Fix cart tax rounding on three-item orders</p></div>'],
+  ['Priority badge','<div class="fact-row"><span class="pri p0">P0</span><span class="pri p1">P1</span><span class="pri p2">P2</span><span class="pri p3">P3</span></div>'],
+  ['Progress line','<div style="width:180px"><div class="run-row"><span>running → checking</span><span>2m 14s</span></div><div class="progress"><i style="width:60%"></i></div></div>'],
+  ['Question line','<div class="question" style="width:190px"><b>Needs you</b>Approve adding stripe-rust 0.18?</div>'],
+  ['Review facts','<div class="fact-row"><span class="tag ok">tests passed</span><span class="tag">4 files</span><span class="tag flag">1 flag</span></div>'],
+  ['Menu button','<button type="button" class="icon-btn" aria-label="Example actions"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3" cy="8" r="1.6"/><circle cx="8" cy="8" r="1.6"/><circle cx="13" cy="8" r="1.6"/></svg></button>'],
+  ['Action menu','<div class="menu" style="position:static;display:block"><button type="button">Approve → Queued</button><button type="button">Cancel task</button></div>'],
+  ['Undo toast','<div style="display:flex;gap:8px;align-items:center"><span>Approved #320 → Queued</span><button type="button" class="btn">Undo</button></div>'],
+  ['Task panel','<div class="panel-box" style="width:190px"><h2>#314 · P0</h2><p class="sub">Opens at the side, own URL</p></div>'],
+  ['Contract block','<div class="contract" style="width:190px"><dl><dt>Goal</dt><dd>One result</dd><dt>Paths</dt><dd class="mono">src/**</dd></dl></div>'],
+  ['Live steps','<ol class="steps" style="width:190px"><li class="active"><span class="t">01</span><span>reading src/work.rs</span></li></ol>'],
+  ['Checks block','<div class="check" style="width:190px"><div class="ch-head"><span>cargo test</span><span class="tag ok">passed</span></div><pre>24 passed; 0 failed</pre></div>'],
+  ['Diff block','<div class="diff" style="width:190px"><div class="add">+ let tax = round(subtotal);</div><div class="del">- let tax = 0;</div></div>'],
+  ['History list','<ul class="history"><li><span class="t">09:16</span><span><b>run</b> · claimed</span></li></ul>'],
+  ['Outcome bar chart','<div class="chart" style="width:190px"><div class="bar-row"><span class="wname">fast-hosted</span><div class="track"><div class="fill" style="width:92%"></div></div><span class="mono">11</span></div></div>'],
+  ['Worker insight table','<table style="width:190px"><thead><tr><th>Measure</th><th>Value</th></tr></thead><tbody><tr><td>Median time</td><td class="mono">1m 12s</td></tr></tbody></table>'],
+  ['Focus ring','<button type="button" style="outline:2px solid var(--amber);outline-offset:2px">Focused button</button>'],
+  ['Empty column note','<p class="empty" style="width:190px">Nothing needs you — all clear</p>']
+];
+function renderComponents(){
+  $('#comp-list').innerHTML=COMPONENTS.map(([n,h])=>`<section class="comp"><h3>${esc(n)}</h3><div class="comp-ex">${h}</div></section>`).join('');
+}
+document.addEventListener('click',e=>{
+  const nav=e.target.closest('nav button');if(nav){switchView(nav.dataset.view);return}
+  const menuBtn=e.target.closest('.menu-btn');if(menuBtn){e.stopPropagation();const m=$('#menu');if(!m.hidden&&m.dataset.owner===menuBtn.dataset.menu)closeMenu();else{m.dataset.owner=menuBtn.dataset.menu;openMenu(menuBtn.dataset.menu,menuBtn)}return}
+  const act=e.target.closest('[data-act]');if(act){const t=byId(($('#menu').hidden?0:Number($('#menu').dataset.owner))||panelId);if(t&&!act.disabled)apply({k:act.dataset.act},t);return}
+  const open=e.target.closest('[data-open]');if(open){openPanel(Number(open.dataset.open));return}
+  const pr=e.target.closest('[data-pr]');if(pr){showToast(`PR #${pr.dataset.pr} · local mockup, no external link`,false);return}
+  if(!e.target.closest('#menu'))closeMenu();
+});
+function endDrag(){
+  dragged=null;
+  document.querySelectorAll('.card.dragging,.col.drop-ok').forEach(x=>x.classList.remove('dragging','drop-ok'));
+  dimming(null);
+}
+$('#board').addEventListener('dragstart',e=>{
+  const c=e.target.closest('.card');if(!c)return;
+  dragged=byId(Number(c.id.slice(2)));e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',String(dragged.id));
+  c.classList.add('dragging');closeMenu();dimming(dragged);
+});
+$('#board').addEventListener('dragend',endDrag);
+function dropOn(col,targetId){
+  if(!dragged)return;
+  if(!canDrop(dragged,col)){showToast(`#${dragged.id} cannot move there — only the queue and proof decide`,false);endDrag();return}
+  if(dragged.col==='queued'){
+    const q=TASKS.filter(x=>x.col==='queued'),from=q.indexOf(dragged),ref=byId(targetId),to=ref?q.indexOf(ref):q.length-1;
+    if(from>=0&&to>=0&&from!==to){
+      const before=takeSnap();
+      TASKS.splice(TASKS.indexOf(dragged),1);
+      TASKS.splice(ref?TASKS.indexOf(ref)+(to<from?0:1):TASKS.length,0,dragged);
+      dragged.hist=(dragged.hist||[]).concat([{t:clock(),k:'user',x:'Reordered in Queued'}]);
+      snap=before;closeMenu();renderBoard();if(panelId)renderPanel(panelId);
+      showToast(`Reordered #${dragged.id} in Queued`,true);
+    }
+  }else{
+    const a=allowed(dragged).filter(x=>x.k==='move');
+    if(a.length)apply(a[0],dragged,targetId);
+  }
+  endDrag();
+}
+document.querySelectorAll('[data-drop]').forEach(z=>{
+  z.addEventListener('dragover',e=>{if(dragged&&canDrop(dragged,z.dataset.drop)){e.preventDefault();e.dataTransfer.dropEffect='move';z.closest('.col').classList.add('drop-ok')}});
+  z.addEventListener('dragleave',e=>{if(!z.contains(e.relatedTarget))z.closest('.col').classList.remove('drop-ok')});
+  z.addEventListener('drop',e=>{e.preventDefault();z.closest('.col').classList.remove('drop-ok');const c=e.target.closest('.card');dropOn(z.dataset.drop,c?Number(c.id.slice(2)):null)});
+});
+$('#cancel-zone').addEventListener('dragover',e=>{if(dragged&&dragged.col!=='done'){e.preventDefault();$('#cancel-zone').classList.add('over')}});
+$('#cancel-zone').addEventListener('dragleave',()=>$('#cancel-zone').classList.remove('over'));
+$('#cancel-zone').addEventListener('drop',e=>{e.preventDefault();$('#cancel-zone').classList.remove('over');if(dragged&&dragged.col!=='done')apply({k:'cancel'},dragged);endDrag()});
+$('#undo-btn').addEventListener('click',()=>{
+  if(!snap)return;
+  TASKS.length=0;snap.forEach(s=>TASKS.push(s));snap=null;
+  renderBoard();if(panelId)renderPanel(panelId);showToast('Undone',false);
+});
+$('#toast-x').addEventListener('click',()=>{$('#toast').hidden=true});
+$('#panel-x').addEventListener('click',closePanel);
+$('#scrim').addEventListener('click',closePanel);
+$('#fw').addEventListener('change',()=>{closeMenu();renderBoard()});
+$('#fp').addEventListener('change',()=>{closeMenu();renderBoard()});
+$('#theme').addEventListener('click',()=>{
+  const dark=document.documentElement.dataset.theme==='dark';
+  document.documentElement.dataset.theme=dark?'light':'dark';
+  $('#theme').setAttribute('aria-label',dark?'Switch to dark theme':'Switch to light theme');
+  $('#theme-text').textContent=dark?'Dark':'Light';
+});
+document.addEventListener('keydown',e=>{
+  if(e.key==='Escape'){closeMenu();if(panelId)closePanel()}
+  if((e.key==='Enter'||e.key===' ')&&e.target.matches('.card-open')){e.preventDefault();openPanel(Number(e.target.dataset.open))}
+  if(e.key==='ArrowDown'&&e.target.closest('#menu')){const b=[...$('#menu').querySelectorAll('button:not(:disabled)')],i=b.indexOf(e.target);if(i>=0)b[(i+1)%b.length].focus();e.preventDefault()}
+  if(e.key==='ArrowUp'&&e.target.closest('#menu')){const b=[...$('#menu').querySelectorAll('button:not(:disabled)')],i=b.indexOf(e.target);if(i>=0)b[(i-1+b.length)%b.length].focus();e.preventDefault()}
+});
+setInterval(()=>{
+  TASKS.filter(t=>t.col==='progress').forEach(t=>{
+    t.elapsed=(t.elapsed||0)+4;t.stepIdx=((t.stepIdx||0)+1)%t.steps.length;
+    const c=$('#c-'+t.id);if(c){$('[data-step="'+t.id+'"]',c).textContent=t.steps[t.stepIdx];$('[data-elapsed="'+t.id+'"]',c).textContent=fmt(t.elapsed);$('[data-bar="'+t.id+'"]',c).style.width=Math.round((t.stepIdx+1)/t.steps.length*100)+'%';$('[data-phase="'+t.id+'"]',c).textContent=t.phase+' · turn '+t.turn}
+    if(panelId===t.id&&$('#p-elapsed'))$('#p-elapsed').textContent=fmt(t.elapsed);
+  });
+},4000);
+addEventListener('hashchange',()=>{
+  const m=location.hash.match(/^#task\/(\d+)$/);
+  if(m&&byId(Number(m[1]))){if(panelId!==Number(m[1])||$('#panel').hidden){switchView('board');openPanel(Number(m[1]))}}
+  else if(!m&&panelId)closePanel();
+});
+renderStrip();renderBoard();
+if(location.hash.startsWith('#task/')){const id=Number(location.hash.slice(6));if(byId(id))openPanel(id)}
+else{const v=location.hash.slice(1);if(['insights','components'].includes(v))switchView(v)}
+</script>
+</body>
+</html>

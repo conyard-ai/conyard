@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Conyard — sign in</title>
+<link rel="stylesheet" href="/assets/tokens.css">
+<link rel="stylesheet" href="/assets/parts.css">
+</head>
+<body class="login">
+<main id="main" class="login__main">
+  <form method="post" action="/login" class="login-card">
+    <svg class="mark" viewBox="0 0 64 64" role="img" aria-label="Conyard"><title>Conyard</title><path d="M45 13.500L32 6 9.500 19v26L32 58 54.500 45" fill="none" stroke="var(--mark-ink)" stroke-width="8" stroke-linejoin="round" stroke-linecap="round"/><path d="M22 32l9 9 26-23" fill="none" stroke="var(--amber)" stroke-width="8" stroke-linejoin="round" stroke-linecap="round" transform="translate(0 1)"/></svg>
+    <h1 class="login-card__name">Conyard</h1>
+    <p class="login-card__line">Enter your login token to open the board.</p>
+    {% if !error.is_empty() %}
+    <p id="token-error" role="alert" class="login-card__error">{{ error }}</p>
+    {% endif %}
+    <label for="token">Login token</label>
+    <input id="token" name="token" type="password" class="login-card__field" autocomplete="current-password" required
+      {% if !error.is_empty() %}aria-invalid="true" aria-describedby="token-error"{% endif %}>
+    <input name="username" value="conyard" autocomplete="username" class="visually-hidden" tabindex="-1" aria-hidden="true">
+    <button type="submit" class="btn btn--primary login-card__submit">Sign in</button>
+  </form>
+  <p class="login-card__hint">The token is in the file web-token in the Conyard folder, usually ~/.conyard/web-token.</p>
+</main>
+</body>
+</html>

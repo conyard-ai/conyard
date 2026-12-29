@@ -1,0 +1,769 @@
+//! Render tests for the live board page and its HTML (docs/UI.md).
+
+use conyard_engine::{overview, queue};
+use conyard_web::view::board;
+
+fn card(id: i64, state: queue::State) -> overview::Card {
+    overview::Card {
+        id,
+        goal: format!("Goal {id}"),
+        done_when: format!("Goal {id} passes checks"),
+        priority: 2,
+        project: "demo-shop".into(),
+        issue: Some(100 + id as u64),
+        state,
+        reason: None,
+        not_before: None,
+        worker: Some("local-w".into()),
+        local: Some(true),
+        seconds: None,
+        waiting: Some(42),
+        attempt: None,
+        step: None,
+        recent_steps: Vec::new(),
+        checks: None,
+        took: None,
+        tokens_in: 0,
+        tokens_out: 0,
+        flags: Vec::new(),
+        pull_request: None,
+        changed_at: 1000 + id,
+        review: None,
+        reviewers: Vec::new(),
+        labels: Vec::new(),
+    }
+}
+
+fn fixture() -> overview::Overview {
+    let mut cards = Vec::new();
+    let mut proposed = card(320, queue::State::Proposed);
+    proposed.goal = "Add <script>alert(1)</script> to cart &amp; totals".into();
+    proposed.issue = Some(126);
+    cards.push(proposed);
+    cards.push(card(323, queue::State::Proposed));
+    cards.push(card(314, queue::State::Queued));
+    let mut running = card(311, queue::State::Running);
+    running.priority = 1;
+    running.seconds = Some(134);
+    running.attempt = Some(2);
+    running.step = Some("edit src/work.rs".into());
+    running.recent_steps = vec![
+        "read src/a.rs".into(),
+        "edit src/work.rs".into(),
+        "says <b>ready</b>".into(),
+    ];
+    running.tokens_in = 120;
+    running.tokens_out = 34;
+    cards.push(running);
+    let mut needs = card(309, queue::State::NeedsYou);
+    needs.reason = Some("Create a stub order or ignore unknown refunds?".into());
+    cards.push(needs);
+    let mut review = card(304, queue::State::Review);
+    review.checks = Some(24);
+    review.flags = vec!["deleted lines".into()];
+    review.pull_request = Some("https://github.com/o/r/pull/404".into());
+    review.took = Some(250);
+    review.review = Some(queue::Review::Changes);
+    review.reviewers = vec![queue::Reviewer {
+        login: "<img src=x onerror=alert(1)>".into(),
+        said: "changes".into(),
+    }];
+    cards.push(review);
+    let mut approved = card(305, queue::State::Review);
+    approved.review = Some(queue::Review::Approved);
+    approved.reviewers = vec![queue::Reviewer {
+        login: "alice".into(),
+        said: "approved".into(),
+    }];
+    cards.push(approved);
+    let mut commented = card(306, queue::State::Review);
+    commented.review = Some(queue::Review::Commented);
+    commented.reviewers = vec![queue::Reviewer {
+        login: "carol".into(),
+        said: "commented".into(),
+    }];
+    cards.push(commented);
+    for id in 400..425 {
+        let mut merged = card(id, queue::State::Merged);
+        if id == 424 {
+            merged.took = Some(410);
+        }
+        cards.push(merged);
+    }
+    cards.push(card(500, queue::State::Rejected));
+    cards.push(card(501, queue::State::Cancelled));
+    overview::Overview {
+        cards,
+        workers: vec![
+            overview::WorkerInfo {
+                name: "local-w".into(),
+                local: true,
+                state: "working",
+                tasks: vec![311],
+            },
+            overview::WorkerInfo {
+                name: "host-w".into(),
+                local: false,
+                state: "idle",
+                tasks: Vec::new(),
+            },
+        ],
+    }
+}
+
+#[test]
+fn seven_columns_in_docs_order_with_counts_and_folded_done() {
+    let html = board::page(&fixture()).unwrap();
+    let keys = [
+        "proposed", "queued", "progress", "needs", "review", "approved", "done",
+    ];
+    let mut last = 0;
+    for key in keys {
+        let at = html
+            .find(&format!("data-column=\"{key}\""))
+            .unwrap_or_else(|| panic!("missing {key} column"));
+        assert!(at > last, "{key} is out of order");
+        last = at;
+    }
+    assert!(html.contains("<span class=\"count\">2</span>"), "{html}");
+    assert!(html.contains("<span class=\"count\">25</span>"), "{html}");
+    assert!(
+        html.contains("5 more in the archive · 1 rejected · 1 cancelled folded away"),
+        "{html}"
+    );
+    assert!(!html.contains("data-state=\"rejected\""));
+    assert!(!html.contains("data-state=\"cancelled\""));
+    assert!(!html.contains("Nothing needs you"));
+    assert!(html.contains("Create a stub order or ignore unknown refunds?"));
+    assert!(html.contains("data-worker=") && html.contains("working"));
+    assert!(html.contains("worker-state--muted") && html.contains("idle"));
+}
+
+#[test]
+fn done_with_five_tasks_keeps_them_all_visible() {
+    let data = overview::Overview {
+        cards: (10..15).map(|id| card(id, queue::State::Merged)).collect(),
+        workers: Vec::new(),
+    };
+    let html = board::page(&data).unwrap();
+    let done = column_html(&html, "done");
+    assert!(done.contains("<span class=\"count\">5</span>"), "{done}");
+    assert!(!done.contains("<details"), "{done}");
+    for id in 10..15 {
+        assert!(done.contains(&format!("data-id=\"{id}\"")), "{done}");
+    }
+}
+
+#[test]
+fn done_counts_every_merged_task_and_notes_those_in_the_archive() {
+    let mut cards: Vec<_> = (1..=25).map(|id| card(id, queue::State::Merged)).collect();
+    cards.push(card(500, queue::State::Rejected));
+    cards.push(card(501, queue::State::Cancelled));
+    let html = board::page(&overview::Overview {
+        cards,
+        workers: Vec::new(),
+    })
+    .unwrap();
+    let done = column_html(&html, "done");
+    assert!(done.contains("<span class=\"count\">25</span>"), "{done}");
+    assert!(done.contains("<summary>15 older</summary>"), "{done}");
+    assert!(
+        done.contains("5 more in the archive · 1 rejected · 1 cancelled folded away"),
+        "{done}"
+    );
+    assert!(!done.contains("data-id=\"5\""), "{done}");
+
+    let few = overview::Overview {
+        cards: (10..13).map(|id| card(id, queue::State::Merged)).collect(),
+        workers: Vec::new(),
+    };
+    let html = board::page(&few).unwrap();
+    let done = column_html(&html, "done");
+    assert!(done.contains("<span class=\"count\">3</span>"), "{done}");
+    assert!(!done.contains("more in the archive"), "{done}");
+    assert!(!done.contains("class=\"folded\""), "{done}");
+    assert!(!done.contains("<details"), "{done}");
+}
+
+#[test]
+fn done_with_six_tasks_folds_the_oldest_away() {
+    let data = overview::Overview {
+        cards: (10..16).map(|id| card(id, queue::State::Merged)).collect(),
+        workers: Vec::new(),
+    };
+    let html = board::page(&data).unwrap();
+    let done = column_html(&html, "done");
+    assert!(done.contains("<span class=\"count\">6</span>"), "{done}");
+    let (open, folded) = done.split_once("<details").unwrap();
+    // The five newest stay visible, newest first.
+    for id in 11..16 {
+        assert!(open.contains(&format!("data-id=\"{id}\"")), "{open}");
+    }
+    assert!(!open.contains("data-id=\"10\""), "{open}");
+    // The sixth folds into a closed list whose summary counts it.
+    assert!(folded.contains("<summary>1 older</summary>"), "{folded}");
+    assert!(folded.contains("data-id=\"10\""), "{folded}");
+}
+
+#[test]
+fn other_columns_keep_every_card_and_no_fold() {
+    let data = overview::Overview {
+        cards: (20..26).map(|id| card(id, queue::State::Queued)).collect(),
+        workers: Vec::new(),
+    };
+    let html = board::page(&data).unwrap();
+    let queued = column_html(&html, "queued");
+    assert!(
+        queued.contains("<span class=\"count\">6</span>"),
+        "{queued}"
+    );
+    assert!(!queued.contains("<details"), "{queued}");
+    for id in 20..26 {
+        assert!(queued.contains(&format!("data-id=\"{id}\"")), "{queued}");
+    }
+}
+
+#[test]
+fn cards_carry_id_and_state_and_escape_goals() {
+    let html = board::page(&fixture()).unwrap();
+    assert!(html.contains("data-id=\"320\" data-state=\"proposed\""));
+    assert!(html.contains("data-id=\"311\" data-state=\"running\""));
+    assert!(html.contains("data-id=\"304\" data-state=\"review\""));
+    assert!(
+        html.contains("Add &#60;script&#62;alert(1)&#60;/script&#62; to cart"),
+        "{html}"
+    );
+    assert!(!html.contains("<script>alert(1)</script>"));
+}
+
+#[test]
+fn a_running_card_shows_step_and_elapsed_time() {
+    let html = board::page(&fixture()).unwrap();
+    assert!(html.contains("edit src/work.rs"), "{html}");
+    assert!(html.contains("data-seconds=\"134\">2m 14s"), "{html}");
+    assert!(html.contains("Running · turn 2"), "{html}");
+}
+
+#[test]
+fn a_review_card_shows_its_pull_request_and_proof() {
+    let html = board::page(&fixture()).unwrap();
+    assert!(html.contains("PR #404"), "{html}");
+    let link = "href=\"https://github.com/o/r/pull/404\" target=\"_blank\" rel=\"noreferrer\"";
+    assert!(html.contains(link), "{html}");
+    assert!(html.contains("24 tests passed"), "{html}");
+    assert!(html.contains("deleted lines"), "{html}");
+}
+
+#[test]
+fn review_and_done_cards_show_how_long_the_run_took() {
+    let html = board::page(&fixture()).unwrap();
+    assert!(html.contains("took 4m 10s"), "review duration missing");
+    assert!(html.contains("took 6m 50s"), "done duration missing");
+    assert_eq!(
+        html.matches("took ").count(),
+        2,
+        "unexpected duration count"
+    );
+}
+
+#[test]
+fn the_page_has_no_external_address_or_inline_script_or_style() {
+    let html = board::page(&fixture()).unwrap();
+    // A link to a pull request is fine. Nothing may be loaded from outside.
+    let outside = html.matches("http://").count() + html.matches("https://").count();
+    let links = html.matches("<a class=\"link-btn\" href=\"https://github.com/");
+    assert_eq!(outside, links.count(), "{html}");
+    assert!(html.contains("<script src=\"/assets/board.js\" defer></script>"));
+    assert!(!html.contains("<script>") && !html.contains("<style"));
+    assert!(!html.contains("style="), "{html}");
+    assert!(html.contains("id=\"status\"") && html.contains(">Live<"));
+}
+
+#[test]
+fn every_goal_links_to_its_task_and_carries_a_hidden_preview() {
+    let html = board::page(&fixture()).unwrap();
+    assert!(
+        html.contains("<a class=\"card-open\" href=\"/tasks/320\">"),
+        "{html}"
+    );
+    assert!(
+        html.contains("<a class=\"card-open\" href=\"/tasks/311\">"),
+        "{html}"
+    );
+    assert!(html.contains("<div class=\"preview\" hidden>"), "{html}");
+    assert!(
+        html.contains("data-field=\"Done when\">Goal 311 passes checks"),
+        "{html}"
+    );
+    assert!(
+        html.contains("data-field=\"Time\">running 2m 14s"),
+        "{html}"
+    );
+    assert!(html.contains("data-field=\"Attempt\">attempt 2"), "{html}");
+    assert!(
+        html.contains("data-field=\"Tokens\">120 tokens in · 34 tokens out"),
+        "{html}"
+    );
+    assert!(html.contains("data-field=\"Step\">read src/a.rs"), "{html}");
+    assert!(
+        html.contains("data-field=\"Step\">says &#60;b&#62;ready&#60;/b&#62;"),
+        "{html}"
+    );
+    assert!(!html.contains("says <b>ready</b>"));
+    assert_eq!(html.matches("data-field=\"Step\"").count(), 3);
+}
+
+#[test]
+fn live_is_only_the_strip_and_the_columns() {
+    let data = fixture();
+    let all = board::page(&data).unwrap();
+    let part = board::live(&data).unwrap();
+    assert!(!part.contains("<html") && !part.contains("<header"));
+    assert!(!part.contains("id=\"live\""));
+    assert!(part.contains("class=\"worker-strip\""));
+    for key in [
+        "proposed", "queued", "progress", "needs", "review", "approved", "done",
+    ] {
+        assert!(part.contains(&format!("data-column=\"{key}\"")));
+    }
+    assert!(all.contains(&part), "the live part does not match the page");
+}
+
+#[test]
+fn the_worker_strip_shows_every_task_a_worker_does() {
+    let mut data = fixture();
+    set_labels(
+        data.cards.iter_mut().find(|c| c.id == 311).unwrap(),
+        &["area: router", "P1"],
+    );
+    data.workers[1].state = "working";
+    data.workers[1].tasks = vec![312];
+    let html = board::page(&data).unwrap();
+    assert!(
+        html.contains("<p class=\"worker-tile__now\">#311 router</p>"),
+        "{html}"
+    );
+    assert!(
+        html.contains("<p class=\"worker-tile__now\">#312</p>"),
+        "{html}"
+    );
+
+    let mut many = fixture();
+    set_labels(
+        many.cards.iter_mut().find(|c| c.id == 311).unwrap(),
+        &["area: router"],
+    );
+    many.workers[0].tasks = vec![8, 311];
+    many.workers.push(overview::WorkerInfo {
+        name: "third-w".into(),
+        local: false,
+        state: "working",
+        tasks: vec![10, 12],
+    });
+    let html = board::page(&many).unwrap();
+    assert!(
+        html.contains("<p class=\"worker-tile__now\">#8, #311 router</p>"),
+        "{html}"
+    );
+    assert!(
+        html.contains("<p class=\"worker-tile__now\">#10, #12</p>"),
+        "{html}"
+    );
+    assert!(
+        html.contains("<p class=\"worker-tile__now\">No task</p>"),
+        "{html}"
+    );
+}
+
+/// The markup of one column, up to the next column's opening tag.
+fn column_html<'a>(html: &'a str, key: &str) -> &'a str {
+    let start = html
+        .find(&format!("data-column=\"{key}\""))
+        .unwrap_or_else(|| panic!("missing column {key}"));
+    let rest = &html[start..];
+    let end = rest[1..]
+        .find("data-column=\"")
+        .map(|at| at + 1)
+        .unwrap_or(rest.len());
+    &rest[..end]
+}
+
+#[test]
+fn an_approved_card_is_in_approved_and_changes_asked_stays_in_review() {
+    let html = board::page(&fixture()).unwrap();
+    let review = column_html(&html, "review");
+    let approved = column_html(&html, "approved");
+    assert!(
+        review.contains("data-id=\"304\" data-state=\"review\""),
+        "{review}"
+    );
+    assert!(!review.contains("data-id=\"305\""), "{review}");
+    assert!(
+        approved.contains("data-id=\"305\" data-state=\"review\""),
+        "{approved}"
+    );
+    assert!(!approved.contains("data-id=\"304\""), "{approved}");
+    assert!(review.contains("changes asked by"), "{review}");
+    assert!(approved.contains("approved by alice"), "{approved}");
+    assert!(review.contains("commented by carol"), "{review}");
+    assert_eq!(
+        review.matches("class=\"review-line\"").count(),
+        2,
+        "changes and comment lines"
+    );
+    assert_eq!(approved.matches("class=\"review-line\"").count(), 1);
+}
+
+#[test]
+fn review_names_are_escaped_in_the_html() {
+    let html = board::page(&fixture()).unwrap();
+    assert!(
+        html.contains("changes asked by &#60;img src=x onerror=alert(1)&#62;"),
+        "{html}"
+    );
+    assert!(!html.contains("<img"), "untrusted markup in {html}");
+}
+
+#[test]
+fn cards_show_a_state_dot_beside_their_number() {
+    let html = board::page(&fixture()).unwrap();
+    let top = |id| {
+        let at = html.find(&format!("data-id=\"{id}\" data-state=")).unwrap();
+        html[at..].split_once("</div>").unwrap().0
+    };
+    let live = "<i class=\"dot dot--live\" aria-hidden=\"true\"></i>";
+    let still = "<i class=\"dot\" aria-hidden=\"true\"></i>";
+
+    let running = top(311);
+    assert!(running.contains(live), "{running}");
+    assert!(
+        running.contains("<span class=\"id\">#311</span>"),
+        "{running}"
+    );
+    assert!(
+        running.contains("<span class=\"visually-hidden\">Running</span>"),
+        "{running}"
+    );
+
+    let waiting = top(314);
+    assert!(
+        waiting.contains(still) && !waiting.contains("dot--live"),
+        "{waiting}"
+    );
+    assert!(
+        waiting.contains("<span class=\"visually-hidden\">Queued</span>"),
+        "{waiting}"
+    );
+
+    let finished = top(420);
+    assert!(
+        finished.contains(still) && !finished.contains("dot--live"),
+        "{finished}"
+    );
+    assert!(
+        finished.contains("<span class=\"visually-hidden\">Merged</span>"),
+        "{finished}"
+    );
+
+    let one = overview::Overview {
+        cards: vec![card(312, queue::State::Checking)],
+        workers: Vec::new(),
+    };
+    let html = board::page(&one).unwrap();
+    assert!(html.contains(live), "{html}");
+    assert!(
+        html.contains("<span class=\"visually-hidden\">Checking</span>"),
+        "{html}"
+    );
+}
+
+/// The markup of one card, for checking its tags in isolation.
+fn card_html(html: &str, id: i64) -> &str {
+    let start = html
+        .find(&format!("data-id=\"{id}\" data-state="))
+        .unwrap_or_else(|| panic!("missing card {id}"));
+    let rest = &html[start..];
+    &rest[..rest.find("</article>").unwrap()]
+}
+
+fn set_labels(card: &mut overview::Card, labels: &[&str]) {
+    card.labels = labels.iter().map(|s| s.to_string()).collect();
+}
+
+#[test]
+fn a_card_shows_its_area_first_and_two_kinds_without_priorities() {
+    let mut data = fixture();
+    set_labels(&mut data.cards[0], &["bug", "P0", "area: web", "ui"]);
+    let html = board::page(&data).unwrap();
+    let one = card_html(&html, 320);
+    let area = "<span class=\"tag area\">web</span>";
+    let bug = "<span class=\"tag\">bug</span>";
+    let ui = "<span class=\"tag\">ui</span>";
+    assert!(
+        one.contains(area) && one.contains(bug) && one.contains(ui),
+        "{one}"
+    );
+    assert!(
+        one.find(area).unwrap() < one.find(bug).unwrap()
+            && one.find(bug).unwrap() < one.find(ui).unwrap(),
+        "{one}"
+    );
+    assert!(!one.contains("+"), "no overflow on {one}");
+}
+
+#[test]
+fn many_labels_fold_the_extra_kinds_into_a_count() {
+    let mut data = fixture();
+    set_labels(
+        &mut data.cards[0],
+        &["area: engine", "bug", "P1", "tests", "docs", "security"],
+    );
+    let html = board::page(&data).unwrap();
+    let one = card_html(&html, 320);
+    for tag in [
+        "<span class=\"tag area\">engine</span>",
+        "<span class=\"tag\">bug</span>",
+        "<span class=\"tag\">tests</span>",
+        "<span class=\"tag more\">+2</span>",
+    ] {
+        assert!(one.contains(tag), "missing {tag} in {one}");
+    }
+    assert!(!one.contains("docs") && !one.contains("security"), "{one}");
+}
+
+#[test]
+fn a_card_carries_the_labels_of_its_task() {
+    let home = tempfile::tempdir().unwrap();
+    let mut q = queue::Queue::open(home.path()).unwrap();
+    let contract = conyard_engine::intake::Contract::parse(
+        "goal='Fix tax rounding'\ndone_when='totals match'\nkind='code'\npaths=['src/x.rs']",
+    )
+    .unwrap();
+    let id = q
+        .add(&queue::New {
+            project: std::path::Path::new("/projects/demo-shop"),
+            source: "github",
+            source_key: "126",
+            contract: &contract,
+            worker: None,
+            priority: 0,
+        })
+        .unwrap()
+        .0;
+    q.set_labels(id, &["area: web".into(), "bug".into(), "P0".into()])
+        .unwrap();
+    drop(q);
+
+    let view = overview::read(home.path()).unwrap();
+    assert_eq!(view.cards[0].labels, ["area: web", "bug", "P0"]);
+    let html = board::page(&view).unwrap();
+    let one = card_html(&html, id);
+    assert!(one.contains("<span class=\"tag area\">web</span>"), "{one}");
+    assert!(one.contains("<span class=\"tag\">bug</span>"), "{one}");
+    assert!(!one.contains("<span class=\"tag\">P0</span>"), "{one}");
+}
+
+#[test]
+fn a_postponed_queued_card_shows_why_it_waits_and_when_it_goes_on() {
+    let home = tempfile::tempdir().unwrap();
+    let mut q = queue::Queue::open(home.path()).unwrap();
+    let contract = conyard_engine::intake::Contract::parse(
+        "goal='Fix tax rounding'\ndone_when='totals match'\nkind='code'\npaths=['src/x.rs']",
+    )
+    .unwrap();
+    let id = q
+        .add(&queue::New {
+            project: std::path::Path::new("/projects/demo-shop"),
+            source: "file",
+            source_key: "wait",
+            contract: &contract,
+            worker: None,
+            priority: 0,
+        })
+        .unwrap()
+        .0;
+    let owner = queue::Owner {
+        pid: 1,
+        started: "x".into(),
+    };
+    let claim = q
+        .claim(Some(id), &owner, |_| Ok(("local-w".into(), "sha".into())))
+        .unwrap()
+        .unwrap();
+    let until = 14 * 3600 + 32 * 60;
+    q.postpone(&claim, "Connection lost", until).unwrap();
+    drop(q);
+
+    let view = overview::read(home.path()).unwrap();
+    assert_eq!(view.cards[0].state, queue::State::Queued);
+    let html = board::page(&view).unwrap();
+    let queued = column_html(&html, "queued");
+    assert!(
+        queued.contains(&format!("data-id=\"{id}\" data-state=\"queued\"")),
+        "{queued}"
+    );
+    let one = card_html(&html, id);
+    assert!(
+        one.contains(&format!(
+            "Connection lost, tries again at <time data-unix=\"{until}\">14:32 UTC</time>"
+        )),
+        "{one}"
+    );
+    assert!(
+        !one.contains("class=\"question\"") && !one.contains("Needs you"),
+        "{one}"
+    );
+}
+
+#[test]
+fn a_card_without_labels_shows_no_tags_and_no_gap() {
+    let html = board::page(&fixture()).unwrap();
+    assert!(!html.contains("class=\"labels\""), "{html}");
+
+    let mut data = fixture();
+    set_labels(&mut data.cards[0], &["P2", "P3"]);
+    let html = board::page(&data).unwrap();
+    assert!(!html.contains("class=\"labels\""), "{html}");
+}
+
+#[test]
+fn area_and_kind_labels_are_escaped_in_the_html() {
+    let mut data = fixture();
+    set_labels(
+        &mut data.cards[0],
+        &[
+            "area: <b>web</b> & co",
+            "<script>alert(1)</script>",
+            "a & b",
+        ],
+    );
+    let html = board::page(&data).unwrap();
+    let one = card_html(&html, 320);
+    assert!(
+        one.contains("<span class=\"tag area\">&#60;b&#62;web&#60;/b&#62; &#38; co</span>"),
+        "{one}"
+    );
+    assert!(
+        one.contains("<span class=\"tag\">&#60;script&#62;alert(1)&#60;/script&#62;</span>"),
+        "{one}"
+    );
+    assert!(
+        one.contains("<span class=\"tag\">a &#38; b</span>"),
+        "{one}"
+    );
+    assert!(!one.contains("<script>alert(1)</script>"), "{one}");
+    assert!(!one.contains("<b>web</b>"), "{one}");
+}
+
+#[test]
+fn a_working_chip_breathes_in_work_colour_and_a_waiting_one_does_not() {
+    let html = board::page(&fixture()).unwrap();
+    let live = "<span class=\"state s-working\"><i class=\"dot dot--live\" aria-hidden=\"true\"></i>working</span>";
+    let running = card_html(&html, 311);
+    assert!(running.contains(live), "{running}");
+    let waiting = card_html(&html, 314);
+    assert!(
+        waiting.contains("<span class=\"state\">planned</span>") && !waiting.contains("dot--live"),
+        "{waiting}"
+    );
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let board = std::fs::read_to_string(dir.join("assets/board.css")).unwrap();
+    let rule = board
+        .split('}')
+        .find(|r| r.contains(".s-working .dot--live"))
+        .unwrap_or_else(|| panic!("missing .s-working .dot--live"));
+    assert!(rule.contains("var(--work)"), "{rule}");
+}
+
+#[test]
+fn card_edge_and_dot_colours_come_from_state_tokens() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let board = std::fs::read_to_string(dir.join("assets/board.css")).unwrap();
+    let tokens = std::fs::read_to_string(dir.join("assets/tokens.css")).unwrap();
+    assert!(!board.contains('#'), "board.css has a hard-coded colour");
+    for name in board.split("var(--").skip(1) {
+        let token = name.split(')').next().unwrap();
+        assert!(
+            tokens.contains(&format!("--{token}:")),
+            "unknown token {token}"
+        );
+    }
+    let rule = |selector: &str| {
+        board
+            .split('}')
+            .find(|r| r.contains(selector))
+            .unwrap_or_else(|| panic!("missing {selector}"))
+    };
+    assert!(rule(".card {").contains("border-left: 3px"));
+    for (state, token) in [
+        ("queued", "--muted"),
+        ("running", "--work"),
+        ("checking", "--work"),
+        ("needs_you", "--amber"),
+        ("proposed", "--amber"),
+        ("review", "--ok"),
+        ("merged", "--ok"),
+    ] {
+        let edge = rule(&format!("[data-state=\"{state}\"]"));
+        assert!(edge.contains(&format!("var({token})")), "{edge}");
+        let dot = rule(&format!("[data-state=\"{state}\"] .card-top .dot"));
+        assert!(dot.contains(&format!("var({token})")), "{dot}");
+    }
+}
+
+#[test]
+fn a_changed_card_flashes_in_the_colour_of_its_new_state() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let board = std::fs::read_to_string(dir.join("assets/board.css")).unwrap();
+    let js = std::fs::read_to_string(dir.join("assets/board.js")).unwrap();
+    let rule = |selector: &str| {
+        board
+            .split('}')
+            .find(|r| r.contains(selector))
+            .unwrap_or_else(|| panic!("missing {selector}"))
+    };
+    let highlight = js.split("function highlight").nth(1).unwrap();
+    assert!(
+        highlight.contains("card--changed") && highlight.contains("900"),
+        "{highlight}"
+    );
+    let line = |needle: &str| {
+        board
+            .lines()
+            .find(|l| l.contains(needle))
+            .unwrap_or_else(|| panic!("missing {needle}"))
+    };
+    assert!(rule(".card--changed {").contains("animation-duration: .9s"));
+    for (state, name, soft) in [
+        ("review", "card-flash-ok", Some("--ok-soft")),
+        ("merged", "card-flash-ok", Some("--ok-soft")),
+        ("needs_you", "card-flash-amber", Some("--amber-soft")),
+        ("running", "card-flash-work", Some("--work-soft")),
+        ("checking", "card-flash-work", Some("--work-soft")),
+        ("queued", "none", None),
+    ] {
+        let r = rule(&format!(".card--changed[data-state=\"{state}\"]"));
+        assert!(r.contains(&format!("animation-name: {name}")), "{r}");
+        if let Some(soft) = soft {
+            let kf = line(&format!("@keyframes {name}"));
+            assert!(
+                kf.contains(&format!("var({soft})")) && kf.contains("var(--surface)"),
+                "{kf}"
+            );
+        }
+    }
+    let reduced = board
+        .split("@media (prefers-reduced-motion: reduce)")
+        .nth(1)
+        .unwrap()
+        .split("\n}\n")
+        .next()
+        .unwrap();
+    assert!(
+        reduced.contains(".card--changed") && reduced.contains("animation: none"),
+        "{reduced}"
+    );
+    for soft in ["--ok-soft", "--amber-soft", "--work-soft"] {
+        assert!(reduced.contains(&format!("var({soft})")), "{reduced}");
+    }
+}

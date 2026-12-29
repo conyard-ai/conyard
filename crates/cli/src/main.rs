@@ -1,0 +1,346 @@
+//! The `conyard` command: reads the arguments and calls the engine.
+
+mod up;
+mod usage;
+
+use clap::{Parser, Subcommand};
+use conyard_engine::{
+    check, doctor, keycmd, project, queue::State, reasons, review, run, settings, setup, work,
+};
+use conyard_web::server;
+use std::{
+    io::{self, IsTerminal, Write},
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+
+#[derive(Parser)]
+#[command(
+    version,
+    about = "Gives coding tasks to the cheapest fitting model and proves the result"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum KeyAction {
+    /// Store a key. It is typed hidden or piped in, never an argument
+    Add {
+        /// The first part of the names of its models
+        #[arg(long)]
+        provider: Option<String>,
+        /// A name of your own. Without it: the provider
+        #[arg(long)]
+        name: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Check the tools, the locks and one tiny live call per approved worker
+    Doctor {
+        /// Skip the live model calls
+        #[arg(long, conflicts_with = "worker")]
+        offline: bool,
+        /// Call only this worker, by its name or model
+        #[arg(long)]
+        worker: Option<String>,
+    },
+    /// Your own keys of model providers
+    Key {
+        #[command(subcommand)]
+        action: KeyAction,
+    },
+    /// Choose which models may do your tasks
+    Setup {
+        /// Approve this model without asking; can be repeated
+        #[arg(long)]
+        model: Vec<String>,
+    },
+    /// Create the project's .conyard/ folder, without using a model
+    Init {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        /// Only show what would be written
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Show a project's checks and approve them
+    Enable {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        /// Approve without asking
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Run a project's checks in the lock, without an agent
+    Check {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+    },
+    /// Run one task and prove the result
+    Run {
+        /// The task file, see docs/task.example.toml
+        task: PathBuf,
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        /// An approved worker
+        #[arg(long)]
+        worker: Option<String>,
+    },
+    /// Put a task in the queue
+    Add {
+        /// The task file, see docs/task.example.toml
+        #[arg(required_unless_present = "issue")]
+        task: Option<PathBuf>,
+        /// Take the task from your own GitHub issue with this number
+        #[arg(long, conflicts_with_all = ["task", "priority"])]
+        issue: Option<u64>,
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        /// An approved worker
+        #[arg(long)]
+        worker: Option<String>,
+        /// 0 is the most urgent, 3 can wait
+        #[arg(long, short, default_value_t = 2, value_parser = clap::value_parser!(i64).range(0..=3))]
+        priority: i64,
+    },
+    /// Work through the queue, most urgent first
+    Work {
+        /// Keep waiting for new tasks
+        #[arg(long)]
+        watch: bool,
+        /// Open a pull request for every proven task
+        #[arg(long)]
+        publish: bool,
+        /// Run only the tasks of this approved worker
+        #[arg(long)]
+        only: Option<String>,
+    },
+    /// Open a pull request for a proven task
+    Publish { id: i64 },
+    /// Let an approved model read a pull request and post what it finds
+    Review {
+        /// The pull request. Without it: all that carry the label ai-review
+        number: Option<u64>,
+        /// Keep waiting for the label
+        #[arg(long, conflicts_with = "number")]
+        watch: bool,
+        /// Show the review instead of posting it
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        /// An approved worker
+        #[arg(long)]
+        worker: Option<String>,
+    },
+    /// Learn from GitHub which pull requests were merged or closed
+    Sync,
+    /// Show whether the board and the worker run in the background
+    Status,
+    /// List all tasks
+    List {
+        /// Show only tasks that are not merged, rejected or cancelled
+        #[arg(long, conflicts_with = "reasons")]
+        open: bool,
+        /// Count why tasks stopped in the last 30 days
+        #[arg(long)]
+        reasons: bool,
+    },
+    /// Show one task and what happened to it
+    Show { id: i64 },
+    /// Put a proven patch into the project's files
+    Apply { id: i64 },
+    /// Turn a proven patch down
+    Reject { id: i64, why: Option<String> },
+    /// Let a task that needs you run again
+    Retry { id: i64 },
+    /// Cancel a task, also while it runs
+    Cancel { id: i64 },
+    /// Serve the local board on 127.0.0.1
+    Web {
+        /// Port on 127.0.0.1
+        #[arg(long, default_value_t = 7700)]
+        port: u16,
+        /// Print the login token to the terminal
+        #[arg(long)]
+        show_token: bool,
+    },
+    /// Show what each worker used
+    Usage {
+        /// Print again every 5 seconds until Ctrl-C
+        #[arg(long)]
+        watch: bool,
+    },
+}
+
+fn main() -> ExitCode {
+    quiet_closed_pipe();
+    let name = std::env::args_os().next().map(PathBuf::from);
+    if name.is_some_and(|n| n.file_name() == Some(check::NAME.as_ref())) {
+        return ExitCode::from(check::client().clamp(0, 255) as u8);
+    }
+    let result = match Cli::parse().command {
+        Command::Doctor { offline, worker } => doctor::run(offline, worker.as_deref()),
+        Command::Setup { model } => setup::run(&model).map(|()| true),
+        Command::Init { project, dry_run } => project::init(&project, dry_run).map(|()| true),
+        Command::Enable { project, yes } => enable(&project, yes),
+        Command::Check { project } => run::check(&project),
+        Command::Run {
+            task,
+            project,
+            worker,
+        } => work::run(&task, &project, worker.as_deref()),
+        Command::Add {
+            task,
+            issue,
+            project,
+            worker,
+            priority,
+        } => match (task, issue) {
+            (Some(task), _) => work::add(&task, &project, worker.as_deref(), priority),
+            (None, Some(issue)) => work::add_issue(issue, &project, worker.as_deref()),
+            (None, None) => Err("name a task file or an issue".into()),
+        }
+        .map(|()| true),
+        Command::Work {
+            watch,
+            publish,
+            only,
+        } => work::work(watch, publish, only.as_deref()),
+        Command::Publish { id } => work::publish(id).map(|()| true),
+        Command::Review {
+            number,
+            watch,
+            dry_run,
+            project,
+            worker,
+        } => review::run(number, watch, dry_run, &project, worker.as_deref()),
+        Command::Sync => work::sync().map(|()| true),
+        Command::Status => status(),
+        Command::Key {
+            action: KeyAction::Add { provider, name },
+        } => keycmd::add(provider.as_deref(), name.as_deref()).map(|()| true),
+        Command::List {
+            open,
+            reasons: show_reasons,
+        } => if show_reasons {
+            reasons::report().map(|lines| {
+                for line in lines {
+                    println!("{line}");
+                }
+            })
+        } else if open {
+            work::list_open()
+        } else {
+            work::list()
+        }
+        .map(|()| true),
+        Command::Show { id } => work::show(id).map(|()| true),
+        Command::Apply { id } => work::apply(id).map(|()| true),
+        Command::Reject { id, why } => {
+            work::decide(id, State::Rejected, why.as_deref()).map(|()| true)
+        }
+        Command::Retry { id } => work::decide(id, State::Queued, None).map(|()| true),
+        Command::Cancel { id } => work::decide(id, State::Cancelled, None).map(|()| true),
+        Command::Web { port, show_token } => web(port, show_token),
+        Command::Usage { watch } => usage_cmd(watch),
+    };
+    match result {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(e) => {
+            eprintln!("conyard: {e}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// When the reader of stdout goes away, `println!` panics with a broken pipe
+/// error. That is a quiet ending, not a bug to report; other panics still go
+/// through the usual hook.
+fn quiet_closed_pipe() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if !is_broken_pipe(info.payload()) {
+            previous(info);
+        }
+    }));
+}
+
+fn is_broken_pipe(payload: &(dyn std::any::Any + Send)) -> bool {
+    if let Some(err) = payload.downcast_ref::<io::Error>() {
+        return err.kind() == io::ErrorKind::BrokenPipe;
+    }
+    let text = payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied())
+        .unwrap_or_default();
+    text.contains("Broken pipe") || text.contains("os error 32")
+}
+
+#[tokio::main]
+async fn usage_cmd(watch: bool) -> Result<bool, String> {
+    usage::run(watch).await
+}
+
+#[tokio::main]
+async fn web(port: u16, show_token: bool) -> Result<bool, String> {
+    let home = run::Place::find()?.conyard_home;
+    let token = server::token(&home)?;
+    println!("Conyard web on http://127.0.0.1:{port}");
+    println!(
+        "Login token is in {}",
+        home.join(server::auth::TOKEN_FILE).display()
+    );
+    if show_token {
+        println!("Login token: {token}");
+    }
+    server::start(&home, port).await?;
+    Ok(true)
+}
+
+fn status() -> Result<bool, String> {
+    let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
+    let conyard_home = settings::conyard_home(Path::new(&home));
+    for line in up::status(&conyard_home) {
+        println!("{line}");
+    }
+    Ok(true)
+}
+
+fn enable(dir: &Path, yes: bool) -> Result<bool, String> {
+    let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
+    let conyard_home = settings::conyard_home(Path::new(&home));
+    let project = project::Project::open(dir)?;
+    println!("{}", project.summary());
+    if project.is_enabled(&conyard_home)? {
+        println!("Already enabled.");
+        return Ok(true);
+    }
+    if !yes {
+        if !io::stdin().is_terminal() {
+            return Err("run this in a terminal to answer, or add --yes".into());
+        }
+        print!("Allow Conyard to run these commands here? Type yes: ");
+        io::stdout().flush().map_err(|e| e.to_string())?;
+        let mut answer = String::new();
+        io::stdin()
+            .read_line(&mut answer)
+            .map_err(|e| e.to_string())?;
+        if answer.trim() != "yes" {
+            println!("Nothing was enabled.");
+            return Ok(false);
+        }
+    }
+    project.enable(&conyard_home)?;
+    println!(
+        "Enabled. A change to {} needs approval again.",
+        project::FILE
+    );
+    Ok(true)
+}
