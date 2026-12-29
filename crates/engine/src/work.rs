@@ -495,10 +495,7 @@ fn next(
                 Ok(worker) => worker,
                 Err(Some(why)) => return Err(Blocked::Ask(why)),
                 Err(None) => {
-                    let why = format!(
-                        "{} does not answer. Is it running?",
-                        name.unwrap_or("the worker")
-                    );
+                    let why = run::silent_why(name, None);
                     let tries = Queue::open_read_only(&place.conyard_home)
                         .map_err(Blocked::Ask)?
                         .postponements(task.id)
@@ -1171,6 +1168,26 @@ mod tests {
         };
         assert!(why.contains("tried 8 times in a row"), "{why}");
         assert_eq!(f.queue.task(id).unwrap().state, State::NeedsYou);
+    }
+
+    #[test]
+    fn a_task_for_any_worker_waits_too_and_only_is_the_worker_then() {
+        let mut f = Fixture::new();
+        f.place.settings =
+            toml::from_str("[[workers]]\nname='mine'\ncli='opencode'\nmodel='a/b'\nlocal=true\n")
+                .unwrap();
+        for (key, only, words) in [
+            ("any", None, "no worker answers"),
+            ("only", Some("mine"), "mine does not answer"),
+        ] {
+            let id = f.add_for(key, None);
+            let blocked = next(&f.place, &mut f.queue, &test_owner(), Some(id), only).unwrap_err();
+            let Blocked::Later(why, _) = blocked else {
+                panic!("it should wait: {blocked:?}");
+            };
+            assert!(why.contains(words), "{why}");
+            assert_eq!(f.queue.task(id).unwrap().state, State::Queued);
+        }
     }
 
     #[test]

@@ -139,7 +139,8 @@ impl Place {
     }
 }
 
-fn silent_why(name: Option<&str>, why: Option<String>) -> String {
+/// The words for `Err(None)`: a worker that only does not answer.
+pub(crate) fn silent_why(name: Option<&str>, why: Option<String>) -> String {
     why.unwrap_or_else(|| match name {
         Some(name) => format!("{name} does not answer. Is it running?"),
         // No worker was named, so say that none answers instead of naming one.
