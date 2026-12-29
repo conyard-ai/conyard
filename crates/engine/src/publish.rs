@@ -35,6 +35,7 @@ pub fn tool(program: &str, args: &[&str], dir: &Path) -> Result<String, String> 
 pub struct Issue {
     pub contract: Contract,
     pub priority: i64,
+    pub labels: Vec<String>,
 }
 
 /// Reads a task from an issue. Only the user's own issues count, and only the contract
@@ -56,19 +57,24 @@ fn parse_issue(json: &str, me: &str) -> Result<Issue, String> {
         return Err("it is not open".into());
     }
     let block = task_block(v["body"].as_str().unwrap_or(""))?;
-    let labels = v["labels"].as_array().into_iter().flatten();
-    let priority = labels
+    let labels: Vec<String> = v["labels"]
+        .as_array()
+        .into_iter()
+        .flatten()
         .filter_map(|l| l["name"].as_str())
-        .find_map(|name| match name {
-            "P0" => Some(0),
-            "P1" => Some(1),
-            "P2" => Some(2),
-            "P3" => Some(3),
-            _ => None,
-        });
+        .map(String::from)
+        .collect();
+    let priority = labels.iter().find_map(|name| match name.as_str() {
+        "P0" => Some(0),
+        "P1" => Some(1),
+        "P2" => Some(2),
+        "P3" => Some(3),
+        _ => None,
+    });
     Ok(Issue {
         contract: Contract::parse(&block)?,
         priority: priority.unwrap_or(2),
+        labels,
     })
 }
 
@@ -370,6 +376,21 @@ mod tests {
         assert!(why("other", "OPEN", BODY).contains("someone else"));
         assert!(why("me", "CLOSED", BODY).contains("not open"));
         assert!(why("me", "OPEN", "please fix").contains("no task"));
+    }
+
+    #[test]
+    fn an_issue_gives_its_labels_and_an_issue_without_labels_gives_none() {
+        let plain = serde_json::json!({"author": {"login": "me"}, "state": "OPEN", "body": BODY,
+            "labels": []})
+        .to_string();
+        let found = parse_issue(&plain, "me").unwrap();
+        assert!(found.labels.is_empty());
+        assert_eq!(found.priority, 2);
+
+        let labeled = issue("me", "OPEN", BODY);
+        let found = parse_issue(&labeled, "me").unwrap();
+        assert_eq!(found.labels, ["bug", "P1"]);
+        assert_eq!(found.priority, 1);
     }
 
     #[test]
