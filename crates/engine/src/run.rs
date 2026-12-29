@@ -5,7 +5,7 @@ use crate::{
     intake::{Contract, TaskKind},
     keystore::KeyStore,
     lock::{self, Lock},
-    login,
+    login, package,
     project::{self, Config, Project, TestFormat},
     queue::{Claim, Queue, State},
     refusal::Refusal,
@@ -585,6 +585,29 @@ fn rules(config: &Config, contract: &Contract, files: &[String]) -> Result<Strin
     })
 }
 
+/// Upper bound on the task package in the first message, protecting the agent's context.
+const MAX_PACKAGE: usize = 8000;
+
+/// Appends the parts of `.conyard/` that fit this task, after the project's rules.
+/// A missing folder or a failed read leaves the message as it is.
+fn add_package(text: &mut String, dir: &Path, contract: &Contract) {
+    let Ok(parts) = package::choose(&dir.join(".conyard"), contract) else {
+        return;
+    };
+    if parts.is_empty() {
+        return;
+    }
+    let body = package::join(&parts, MAX_PACKAGE);
+    if body.is_empty() {
+        return;
+    }
+    text.push_str("\nWhat the project knows about this task:\n");
+    text.push_str(&body);
+    if !body.ends_with('\n') {
+        text.push('\n');
+    }
+}
+
 fn first_prompt(job: &Job) -> Result<String, String> {
     let c = job.contract;
     let mut text = format!("Goal: {}\nDone when: {}\n", c.goal, c.done_when);
@@ -615,6 +638,7 @@ fn first_prompt(job: &Job) -> Result<String, String> {
             text += &format!("\nProject rules from {name}:\n{rules}\n");
         }
     }
+    add_package(&mut text, &job.ws.files, c);
     Ok(text)
 }
 
@@ -854,5 +878,114 @@ mod tests {
             "{named}"
         );
         assert!(!named.contains("If one looks wrong"), "{named}");
+    }
+
+    /// Builds a first message for a base copy whose files are in `root/files`.
+    fn prompt_for(root: &Path, paths: &[&str]) -> Result<String, String> {
+        let ws = Workspace::reopen(root, "base");
+        let place = Place {
+            home: root.into(),
+            conyard_home: root.into(),
+            settings: toml::from_str("").unwrap(),
+        };
+        let worker: Worker = toml::from_str("name='w'\ncli='opencode'\nmodel='a/b'\n").unwrap();
+        let config: Config =
+            toml::from_str("checks = ['cargo test']\ntest_format = 'cargo'\n").unwrap();
+        let contract = Contract::parse(&format!(
+            "goal = \"g\"\ndone_when = \"d\"\npaths = {paths:?}\nkind = \"code\"\n"
+        ))?;
+        let step = |_| -> Result<(), String> { Ok(()) };
+        let told = || false;
+        let job = Job {
+            ws: &ws,
+            place: &place,
+            worker: &worker,
+            config: &config,
+            contract: &contract,
+            run_dir: root,
+            step: &step,
+            told_to_stop: &told,
+        };
+        first_prompt(&job)
+    }
+
+    #[test]
+    fn first_prompt_carries_the_map_and_a_note_naming_a_path_of_the_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("files/.conyard");
+        fs::create_dir_all(folder.join("knowledge")).unwrap();
+        fs::write(
+            dir.path().join("files/AGENTS.md"),
+            "Work on a branch from develop.",
+        )
+        .unwrap();
+        fs::write(
+            folder.join("map.md"),
+            "Code lives in `crates/engine/src/run.rs`.\n",
+        )
+        .unwrap();
+        fs::write(
+            folder.join("knowledge/notes.md"),
+            "The first prompt uses `crates/engine/src/run.rs`.",
+        )
+        .unwrap();
+        fs::write(folder.join("knowledge/other.md"), "Only about networking.").unwrap();
+        let paths = &["crates/engine/src/run.rs"];
+        let contract = Contract::parse(&format!(
+            "goal = \"g\"\ndone_when = \"d\"\npaths = {paths:?}\nkind = \"code\"\n"
+        ))
+        .unwrap();
+        let expected = package::join(&package::choose(&folder, &contract).unwrap(), MAX_PACKAGE);
+        let prompt = prompt_for(dir.path(), paths).unwrap();
+
+        let heading = "What the project knows about this task:\n";
+        let at = prompt.find(heading).unwrap();
+        assert!(
+            prompt[..at].contains("Project rules from AGENTS.md"),
+            "{prompt}"
+        );
+        assert_eq!(&prompt[at + heading.len()..], expected);
+        assert!(expected.contains("map.md"), "{expected}");
+        assert!(expected.contains("knowledge/notes.md"), "{expected}");
+        assert!(!prompt.contains("Only about networking"), "{prompt}");
+    }
+
+    #[test]
+    fn first_prompt_package_stays_within_the_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("files/.conyard");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(
+            folder.join("strategy.md"),
+            format!("{}\n\n", "x".repeat(200)).repeat(100),
+        )
+        .unwrap();
+        let prompt = prompt_for(dir.path(), &["crates/engine/src/run.rs"]).unwrap();
+        let body = prompt
+            .split_once("What the project knows about this task:\n")
+            .unwrap()
+            .1;
+        assert!(body.len() <= MAX_PACKAGE, "{} bytes", body.len());
+        assert!(body.contains("cut or left out"), "{body}");
+    }
+
+    #[test]
+    fn first_prompt_without_a_readable_project_folder_adds_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("files")).unwrap();
+        let prompt = prompt_for(dir.path(), &["crates/engine/src/run.rs"]).unwrap();
+        assert!(prompt.contains("How to work here:"));
+        assert!(
+            !prompt.contains("What the project knows about this task"),
+            "{prompt}"
+        );
+        // `Workspace` removes its root on drop, so make the copy again.
+        fs::create_dir_all(dir.path().join("files")).unwrap();
+        fs::write(dir.path().join("files/.conyard"), "not a folder").unwrap();
+        let prompt = prompt_for(dir.path(), &["crates/engine/src/run.rs"]).unwrap();
+        assert!(
+            !prompt.contains("What the project knows about this task"),
+            "{prompt}"
+        );
     }
 }
