@@ -20,9 +20,9 @@
         <span>Conyard</span>
       </div>
       <span class="project-tag">{% block tag %}board{% endblock %}</span>
-      <nav aria-label="Primary">{% block nav %}<a href="/" aria-current="page">Board</a>{% endblock %}</nav>
+      <nav aria-label="Primary">{% block nav %}<a href="/" aria-current="page">Board</a><a href="/archive">Archive</a>{% endblock %}</nav>
       <span class="spacer"></span>
-      <span id="status" class="status" role="status" aria-live="polite">Live</span>
+      {% block status %}<span id="status" class="status" role="status" aria-live="polite">Live</span>{% endblock %}
       <form method="post" action="/logout"><button type="submit" class="theme-btn">Sign out</button></form>
       <button type="button" id="theme" class="theme-btn" aria-label="Switch to dark theme">
         <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 1a7 7 0 1 0 7 7 5.5 5.5 0 0 1-7-7z"/></svg>
