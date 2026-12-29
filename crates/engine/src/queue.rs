@@ -25,7 +25,7 @@ const MAX_INTERRUPTED: i64 = 3;
 const MAX_WAITING: i64 = 5;
 
 /// One step per version. Never change a step that was released; add a new one.
-const MIGRATIONS: [&str; 4] = [
+const MIGRATIONS: [&str; 5] = [
     "
 CREATE TABLE projects (
     id INTEGER PRIMARY KEY,
@@ -96,6 +96,9 @@ CREATE TABLE publications (
         created_at INTEGER NOT NULL,
         replaced_at INTEGER
     );
+    ",
+    "
+    ALTER TABLE tasks ADD COLUMN not_before INTEGER;
     ",
 ];
 
@@ -172,6 +175,7 @@ pub struct Task {
     pub worker: Option<String>,
     pub state: State,
     pub reason: Option<String>,
+    pub not_before: Option<i64>,
     pub priority: i64,
 }
 
@@ -591,6 +595,7 @@ impl Queue {
         base_of: impl Fn(&Task) -> Result<(String, String), String>,
     ) -> Result<Option<Claim>, String> {
         let tx = self.write()?;
+        let at = now();
         // A result that waits for review counts too: a second change of the same files
         // would start from old code and conflict with it. A task the user asks for by
         // number runs anyway.
@@ -635,7 +640,13 @@ impl Queue {
                             .iter()
                             .any(|(p, k)| p == &t.project && k == &n.to_string())
                     });
-                only.is_none_or(|id| id == t.id) && busy.iter().find(blocks).is_none() && !waits
+                // A postponed task waits for its time, unless the user named it.
+                // It must not hold back the tasks behind it.
+                let too_early = only.is_none() && t.not_before.is_some_and(|until| until > at);
+                only.is_none_or(|id| id == t.id)
+                    && busy.iter().find(blocks).is_none()
+                    && !waits
+                    && !too_early
             });
         let Some(task) = next else {
             return Ok(None);
@@ -746,6 +757,48 @@ impl Queue {
             change(&tx, id, attempt, end.state, By::Conyard, end.reason)?;
         }
         tx.commit().map_err(text)
+    }
+
+    /// Puts a claimed task back in the queue with a reason, not to start before `until`.
+    /// Ends its attempt and records a `postponed` event. A late claim is refused.
+    pub fn postpone(&mut self, claim: &Claim, why: &str, until: i64) -> Result<(), String> {
+        let tx = self.write()?;
+        owned(&tx, claim, now())?;
+        tx.execute(
+            "UPDATE attempts SET state = 'ended', stop_reason = ?1, ended_at = ?2 WHERE id = ?3",
+            params![why, now(), claim.attempt],
+        )
+        .map_err(text)?;
+        change(
+            &tx,
+            claim.task.id,
+            Some(claim.attempt),
+            Queued,
+            By::Conyard,
+            Some(why),
+        )?;
+        tx.execute(
+            "UPDATE tasks SET not_before = ?1 WHERE id = ?2",
+            params![until, claim.task.id],
+        )
+        .map_err(text)?;
+        event(&tx, claim.task.id, Some(claim.attempt), "postponed", why)?;
+        tx.commit().map_err(text)
+    }
+
+    /// How often a task was postponed since it was last added, retried or proven.
+    pub fn postponements(&self, id: i64) -> Result<i64, String> {
+        self.db
+            .query_row(
+                "SELECT COUNT(*) FROM events
+                 WHERE task_id = ?1 AND kind = 'postponed'
+                   AND id > COALESCE((SELECT MAX(id) FROM events WHERE task_id = ?1
+                     AND (kind IN ('added', 'retried', 'proven', 'review')
+                          OR (kind = 'queued' AND attempt_id IS NULL))), 0)",
+                [id],
+                |r| r.get(0),
+            )
+            .map_err(text)
     }
 
     /// Attempts that never ended.
@@ -962,7 +1015,7 @@ fn migrate(db: &mut Connection, steps: &[&str], home: &Path) -> Result<(), Strin
 
 fn select(db: &Connection, rest: &str, with: impl rusqlite::Params) -> Result<Vec<Task>, String> {
     let sql = format!(
-        "SELECT t.id, p.path, t.contract_json, t.worker, t.state, t.reason, t.priority
+        "SELECT t.id, p.path, t.contract_json, t.worker, t.state, t.reason, t.not_before, t.priority
          FROM tasks t JOIN projects p ON p.id = t.project_id {rest}"
     );
     let mut q = db.prepare(&sql).map_err(text)?;
@@ -979,7 +1032,8 @@ fn select(db: &Connection, rest: &str, with: impl rusqlite::Params) -> Result<Ve
             worker: r.get(3).map_err(text)?,
             state: State::parse(&state)?,
             reason: r.get(5).map_err(text)?,
-            priority: r.get(6).map_err(text)?,
+            not_before: r.get(6).map_err(text)?,
+            priority: r.get(7).map_err(text)?,
         });
     }
     Ok(tasks)
@@ -1026,8 +1080,9 @@ fn change(
             to.name()
         ));
     }
+    // Every state change forgets a waiting time; `postpone` sets a new one afterwards.
     tx.execute(
-        "UPDATE tasks SET state = ?1, reason = ?2 WHERE id = ?3",
+        "UPDATE tasks SET state = ?1, reason = ?2, not_before = NULL WHERE id = ?3",
         params![to.name(), why, id],
     )
     .map_err(text)?;
@@ -1699,5 +1754,155 @@ mod tests {
         let summary = q.summaries().unwrap().remove(0);
         assert_eq!(summary.review, Some(Review::Changes));
         assert_eq!(summary.reviewers, vec![bob]);
+    }
+
+    #[test]
+    fn a_postponed_task_waits_until_its_time_and_then_starts() {
+        let (_home, mut q) = open();
+        let id = add(&mut q, "a", "'a'", 0);
+        let c = claim(&mut q).unwrap();
+        q.postpone(&c, "cooling down", now() + 60).unwrap();
+
+        let task = q.task(id).unwrap();
+        assert_eq!(task.state, Queued);
+        assert_eq!(task.reason.as_deref(), Some("cooling down"));
+        assert!(task.not_before.unwrap() > now());
+        let attempts = q.attempts(id).unwrap();
+        assert_eq!(attempts.len(), 1);
+        assert_eq!(attempts[0].stop_reason.as_deref(), Some("cooling down"));
+        assert!(attempts[0].ended_at.is_some());
+        let state: String =
+            q.db.query_row(
+                "SELECT state FROM attempts WHERE id = ?1",
+                [c.attempt],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(state, "ended");
+        let kinds: Vec<_> = q.events(id).unwrap().into_iter().map(|e| e.1).collect();
+        assert!(kinds.contains(&"postponed".to_string()));
+
+        assert!(claim(&mut q).is_none(), "its time has not come yet");
+        q.db.execute(
+            "UPDATE tasks SET not_before = ?1 WHERE id = ?2",
+            params![now() - 1, id],
+        )
+        .unwrap();
+        assert_eq!(claim(&mut q).unwrap().task.id, id);
+        let task = q.task(id).unwrap();
+        assert_eq!(task.state, Running);
+        assert_eq!(task.reason, None);
+        assert_eq!(task.not_before, None);
+    }
+
+    #[test]
+    fn a_postponed_task_does_not_block_the_one_behind_it() {
+        let (_home, mut q) = open();
+        let first = add(&mut q, "first", "'a'", 0);
+        let behind = add(&mut q, "behind", "'b'", 1);
+        let c = claim(&mut q).unwrap();
+        assert_eq!(c.task.id, first);
+        q.postpone(&c, "cooling down", now() + 60).unwrap();
+
+        // `first` is skipped, so `behind` runs although it has lower priority.
+        let c = claim(&mut q).unwrap();
+        assert_eq!(c.task.id, behind);
+        // The user can start the postponed task by number at once.
+        let owner = Owner {
+            pid: 1,
+            started: "x".into(),
+        };
+        let c = q
+            .claim(Some(first), &owner, |_| Ok(("w".into(), "sha".into())))
+            .unwrap()
+            .unwrap();
+        assert_eq!(c.task.id, first);
+        let task = q.task(first).unwrap();
+        assert_eq!(task.reason, None);
+        assert_eq!(task.not_before, None);
+    }
+
+    #[test]
+    fn a_late_postponement_is_refused() {
+        let (_home, mut q) = open();
+        let id = add(&mut q, "a", "'a'", 0);
+        let first = claim(&mut q).unwrap();
+        q.mark_interrupted(first.attempt).unwrap();
+        q.after_interruption(id, first.attempt, None).unwrap();
+        let second = claim(&mut q).unwrap();
+        assert_eq!(second.n, 2);
+
+        assert!(q.postpone(&first, "too late", now() + 60).is_err());
+        assert_eq!(q.task(id).unwrap().state, Running);
+        assert_eq!(q.task(id).unwrap().not_before, None);
+        assert_eq!(
+            q.events(id)
+                .unwrap()
+                .into_iter()
+                .filter(|e| e.1 == "postponed")
+                .count(),
+            0
+        );
+    }
+
+    #[test]
+    fn postponements_count_since_added_retried_or_proven() {
+        let (_home, mut q) = open();
+        let id = add(&mut q, "a", "'a'", 0);
+        let postpone = |q: &mut Queue| {
+            let c = claim(q).unwrap();
+            q.postpone(&c, "cooling down", now() - 1).unwrap();
+        };
+        assert_eq!(q.postponements(id).unwrap(), 0);
+        postpone(&mut q);
+        assert_eq!(q.postponements(id).unwrap(), 1);
+        postpone(&mut q);
+        assert_eq!(q.postponements(id).unwrap(), 2);
+
+        // A user retry forgets the earlier postponements.
+        let c = claim(&mut q).unwrap();
+        q.finish(&c, &ending(NeedsYou)).unwrap();
+        q.decide(id, Queued, None).unwrap();
+        assert_eq!(q.postponements(id).unwrap(), 0);
+
+        postpone(&mut q);
+        assert_eq!(q.postponements(id).unwrap(), 1);
+        // A proven result forgets them too.
+        let c = claim(&mut q).unwrap();
+        q.step(&c, Checking).unwrap();
+        q.finish(&c, &ending(Review)).unwrap();
+        assert_eq!(q.postponements(id).unwrap(), 0);
+    }
+
+    #[test]
+    fn the_fifth_migration_adds_not_before_empty_for_existing_tasks() {
+        let home = tempfile::tempdir().unwrap();
+        let mut db = Connection::open(home.path().join("conyard.db")).unwrap();
+        migrate(&mut db, &MIGRATIONS[..4], home.path()).unwrap();
+        db.execute_batch(
+            "INSERT INTO projects (path) VALUES ('/p');
+             INSERT INTO tasks (project_id, source, source_key, contract_json, state, priority, created_at)
+             VALUES (1, 'test', 'old', '{}', 'queued', 0, 1);",
+        )
+        .unwrap();
+        migrate(&mut db, &MIGRATIONS, home.path()).unwrap();
+        let columns: Vec<String> = db
+            .prepare("PRAGMA table_info(tasks)")
+            .unwrap()
+            .query_map([], |r| r.get(1))
+            .unwrap()
+            .map(|c| c.unwrap())
+            .collect();
+        assert!(columns.contains(&"not_before".to_string()));
+        let before: Option<i64> = db
+            .query_row(
+                "SELECT not_before FROM tasks WHERE source_key = 'old'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(before, None);
+        drop(db);
+        assert!(Queue::open(home.path()).is_ok());
     }
 }
