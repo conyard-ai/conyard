@@ -38,11 +38,12 @@ pub fn state_label(state: queue::State) -> &'static str {
     }
 }
 
-/// Amber marks only active work and what needs a person.
+/// Amber marks what needs a person; blue marks active work.
 pub fn state_tone(state: queue::State) -> &'static str {
     use queue::State::*;
     match state {
-        Proposed | Running | Checking | NeedsYou => "amber",
+        Proposed | NeedsYou => "amber",
+        Running | Checking => "work",
         Review | Merged => "ok",
         Rejected => "bad",
         Queued | Cancelled => "muted",
@@ -151,7 +152,7 @@ mod tests {
             let b = state_badge(state);
             assert_eq!((b.word, b.key), (state_label(state), state.name()));
             assert!(!b.word.is_empty() && !b.word.contains('_'));
-            assert!(["amber", "ok", "bad", "muted"].contains(&b.tone));
+            assert!(["amber", "work", "ok", "bad", "muted"].contains(&b.tone));
         }
     }
 

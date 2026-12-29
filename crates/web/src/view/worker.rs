@@ -36,10 +36,10 @@ impl State {
         }
     }
 
-    /// Amber marks only active work and what needs a person (docs/UI.md).
+    /// Blue marks active work; amber marks what needs a person (docs/UI.md).
     pub fn tone(self) -> &'static str {
         match self {
-            Self::Working => "amber",
+            Self::Working => "work",
             Self::Idle | Self::Off | Self::CoolingDown => "muted",
         }
     }
@@ -121,7 +121,7 @@ mod tests {
             assert!(!state.word().is_empty());
             assert!(words.contains(state.word()), "{state:?}");
             assert!(!state.key().contains(' '));
-            assert!(["amber", "muted"].contains(&state.tone()));
+            assert!(["work", "muted"].contains(&state.tone()));
         }
     }
 

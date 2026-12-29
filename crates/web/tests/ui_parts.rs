@@ -82,12 +82,41 @@ fn every_queue_state_renders_a_text_label() {
             html.contains(&format!("data-state=\"{}\"", state.name())),
             "{html}"
         );
-        assert!(
-            html.contains("<i class=\"dot\" aria-hidden=\"true\"></i>"),
-            "{html}"
-        );
+        let dot = if tone == "work" {
+            "<i class=\"dot dot--live\" aria-hidden=\"true\"></i>"
+        } else {
+            "<i class=\"dot\" aria-hidden=\"true\"></i>"
+        };
+        assert!(html.contains(dot), "{html}");
+        assert_eq!(html.contains("dot--live"), tone == "work", "{html}");
         assert!(html.contains(&format!("badge--{tone}")), "{html}");
     }
+}
+
+#[test]
+fn working_badges_breathe_and_stop_for_reduced_motion() {
+    let css = css(PARTS_CSS);
+    let work = css.split('}').find(|r| r.contains(".badge--work")).unwrap();
+    assert!(
+        work.contains("var(--work-soft)") && work.contains("var(--work)"),
+        "{work}"
+    );
+    let live = css.split('}').find(|r| r.contains(".dot--live")).unwrap();
+    assert!(
+        live.contains("var(--breath)") && live.contains("infinite"),
+        "{live}"
+    );
+    assert!(css.contains("@keyframes dot-breath"), "{PARTS_CSS}");
+    assert!(css.contains("opacity: 1;"), "{PARTS_CSS}");
+    assert!(css.contains("opacity: 0.35;"), "{PARTS_CSS}");
+    let reduced = css
+        .split('}')
+        .find(|r| r.contains("prefers-reduced-motion: reduce"))
+        .unwrap();
+    assert!(
+        reduced.contains(".dot--live") && reduced.contains("animation: none"),
+        "{reduced}"
+    );
 }
 
 #[test]
