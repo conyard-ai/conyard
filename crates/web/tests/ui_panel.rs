@@ -12,7 +12,7 @@ fn story() -> Story {
         goal: "Fix <script>alert(1)</script> tax".into(),
         done_when: "three-item totals match".into(),
         paths: vec!["src/tax.rs".into(), "tests/tax.rs".into()],
-        not: vec![".conyard/**".into()],
+        not: vec![".conyard/**".into(), "<b>docs/**</b>".into()],
         state: queue::State::Review,
         reason: Some("checks passed".into()),
         priority: 0,
@@ -91,7 +91,10 @@ fn the_panel_has_header_contract_attempts_checks_diff_and_log() {
         "{html}"
     );
     assert!(html.contains("three-item totals match"));
-    assert!(html.contains("src/tax.rs, tests/tax.rs"));
+    assert!(
+        html.contains("<ul class=\"contract-list\"><li>src/tax.rs</li><li>tests/tax.rs</li></ul>"),
+        "{html}"
+    );
     assert!(html.contains("120 tokens in · 30 tokens out"));
     assert!(html.contains("deleted lines"));
     assert!(html.contains("<details class=\"check\">"));
@@ -199,4 +202,30 @@ fn removed_logs_and_entry_limit_show_plain_notes() {
     assert!(html.contains("Logs are gone for this attempt."));
     assert!(html.contains("Logs are gone for 1 attempt."));
     assert!(panel::not_found().unwrap().contains("Task not found"));
+}
+
+#[test]
+fn contract_not_is_a_list_and_escapes_entries() {
+    let html = panel::page(&story()).unwrap();
+    assert!(
+        html.contains(
+            "<dt>Not</dt><dd class=\"mono\"><ul class=\"contract-list\">\
+             <li>.conyard/**</li><li>&#60;b&#62;docs/**&#60;/b&#62;</li></ul></dd>"
+        ),
+        "{html}"
+    );
+    assert!(!html.contains("<b>docs/**</b>"));
+    assert!(!html.contains(".conyard/**, "));
+}
+
+#[test]
+fn contract_without_not_leaves_the_row_out() {
+    let mut s = story();
+    s.not.clear();
+    let html = panel::page(&s).unwrap();
+    assert!(
+        html.contains("<ul class=\"contract-list\"><li>src/tax.rs</li><li>tests/tax.rs</li></ul>"),
+        "{html}"
+    );
+    assert!(!html.contains("<dt>Not</dt>"), "{html}");
 }

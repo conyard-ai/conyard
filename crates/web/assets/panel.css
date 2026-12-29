@@ -30,6 +30,7 @@
 .contract dl { margin: 0; display: grid; grid-template-columns: 70px 1fr; gap: 5px 8px; }
 .contract dt { font-weight: 700; color: var(--muted); font-size: 11px; }
 .contract dd { margin: 0; word-break: break-word; }
+.contract ul { margin: 0; padding: 0; list-style: none; }
 .attempt { border: 1px solid var(--line-2); border-radius: 6px; padding: 7px 9px; margin-bottom: 6px; }
 .attempt-head { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; }
 .attempt-meta { font-size: 10px; color: var(--muted); margin-top: 3px; }

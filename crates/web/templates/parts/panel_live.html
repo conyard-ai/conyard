@@ -19,8 +19,8 @@
       <dt>Project</dt><dd>{{ panel.project }}</dd>
       <dt>Goal</dt><dd>{{ panel.goal }}</dd>
       <dt>Done when</dt><dd>{{ panel.done_when }}</dd>
-      <dt>Paths</dt><dd class="mono">{{ panel.paths_text }}</dd>
-      <dt>Not</dt><dd class="mono">{{ panel.not_text }}</dd>
+      <dt>Paths</dt><dd class="mono"><ul class="contract-list">{% for p in panel.paths %}<li>{{ p }}</li>{% endfor %}</ul></dd>
+      {% if !panel.not.is_empty() %}<dt>Not</dt><dd class="mono"><ul class="contract-list">{% for n in panel.not %}<li>{{ n }}</li>{% endfor %}</ul></dd>{% endif %}
       {% match panel.issue %}{% when Some with (n) %}<dt>Issue</dt><dd>#{{ n }}</dd>{% when None %}{% endmatch %}
       {% match panel.pull_request_url %}{% when Some with (url) %}<dt>PR</dt><dd><a class="link-btn" href="{{ url }}" target="_blank" rel="noreferrer">{{ url }}</a></dd>{% when None %}{% endmatch %}
     </dl>
