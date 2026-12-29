@@ -25,10 +25,19 @@
   border-top: 1px solid var(--line); }
 .empty { font-size: 11px; color: var(--muted); border: 1px dashed var(--line);
   border-radius: 6px; padding: 12px 8px; text-align: center; margin: 0; }
-.card { background: var(--surface); border: 1px solid var(--line); border-radius: 7px;
-  padding: 8px; box-shadow: var(--shadow); min-width: 0; }
+.card { background: var(--surface); border: 1px solid var(--line); border-left: 3px solid var(--line);
+  border-radius: 7px; padding: 8px; box-shadow: var(--shadow); min-width: 0; }
 .card[data-state="proposed"], .card[data-state="needs_you"] { border-color: var(--amber); }
+.card[data-state="queued"] { border-left-color: var(--muted); }
+.card[data-state="running"], .card[data-state="checking"] { border-left-color: var(--work); }
+.card[data-state="needs_you"], .card[data-state="proposed"] { border-left-color: var(--amber); }
+.card[data-state="review"], .card[data-state="merged"] { border-left-color: var(--ok); }
 .card-top { display: flex; align-items: center; gap: 5px; margin-bottom: 5px; }
+.card-top .dot { background: var(--muted); }
+.card[data-state="queued"] .card-top .dot { background: var(--muted); }
+.card[data-state="running"] .card-top .dot, .card[data-state="checking"] .card-top .dot { background: var(--work); }
+.card[data-state="needs_you"] .card-top .dot, .card[data-state="proposed"] .card-top .dot { background: var(--amber); }
+.card[data-state="review"] .card-top .dot, .card[data-state="merged"] .card-top .dot { background: var(--ok); }
 .id { font: 700 11px/1 var(--mono); color: var(--muted); }
 .pri { font: 700 10px/1 var(--mono); padding: 3px 5px; border: 1px solid var(--line);
   border-radius: 4px; background: var(--surface-2); }
