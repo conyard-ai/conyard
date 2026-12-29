@@ -9,4 +9,5 @@ pub mod parts;
 pub mod steps;
 pub mod theme;
 pub mod tray;
+pub mod usage;
 pub mod worker;
