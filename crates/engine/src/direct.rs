@@ -4,7 +4,10 @@
 use crate::{
     process,
     refusal::{self, Refusal},
+    run::{self, Place},
+    runner::LocalProvider,
     secrets::Secrets,
+    settings::{self, Worker},
 };
 use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
@@ -52,6 +55,35 @@ pub struct Failure {
 }
 
 impl Endpoint {
+    /// Address and key of a worker, both from the user. The login of another program is
+    /// never taken.
+    pub fn of(place: &Place, worker: &Worker) -> Result<Self, String> {
+        let (provider, model) = settings::split_model(&worker.model)?;
+        let known = place.settings.providers.iter().find(|p| p.name == provider);
+        if let Some(known) = known {
+            return Ok(Self {
+                base: known.address.clone(),
+                key: run::own_key(place, provider)?,
+                model: model.into(),
+            });
+        }
+        // A server of the user may already stand in their own config, with its key.
+        if worker.local
+            && let Ok(entry) = LocalProvider::read(&place.home, &worker.model)
+            && let Some(address) = entry.address()
+        {
+            return Ok(Self {
+                base: address.into(),
+                key: entry.key().map(String::from),
+                model: model.into(),
+            });
+        }
+        Err(format!(
+            "{} works directly, but settings.toml has no provider {provider} with an address",
+            worker.name
+        ))
+    }
+
     pub fn ask(
         &self,
         messages: &[Message],
@@ -190,6 +222,46 @@ mod tests {
             key: key.map(String::from),
             model: "made-up/model".into(),
         }
+    }
+
+    fn place(home: &Path, settings: &str) -> Place {
+        Place {
+            home: home.into(),
+            conyard_home: home.join("conyard"),
+            settings: toml::from_str(settings).unwrap(),
+        }
+    }
+
+    #[test]
+    fn the_address_comes_only_from_the_users_own_files() {
+        let home = tempfile::tempdir().unwrap();
+        let worker = |more: &str| {
+            format!(
+                "[[workers]]\nname='w'\ncli='opencode'\nmodel='made-up/team/m-1'\ndirect=true\n{more}"
+            )
+        };
+        let of = |text: &str| {
+            let place = place(home.path(), text);
+            Endpoint::of(&place, &place.settings.workers[0]).map(|e| (e.base, e.key, e.model))
+        };
+        let provider = "[[providers]]\nname='made-up'\naddress='https://a.example/v1'\n";
+        let found = of(&worker(provider)).unwrap();
+        // The rest of the name belongs to the model, also when it holds a slash.
+        assert_eq!(
+            found,
+            ("https://a.example/v1".into(), None, "team/m-1".into())
+        );
+
+        let config = r#"{"providers":{"made-up":{"settings":{"baseURL":"http://127.0.0.1:9/v1","apiKey":"made-up-key"}}}}"#;
+        std::fs::write(home.path().join("opencode.json"), config).unwrap();
+        // Only for a server of the user. Otherwise another program would choose the way.
+        let why = of(&worker("")).unwrap_err();
+        assert!(why.contains("no provider made-up"), "{why}");
+        let found = of(&worker("local=true\n")).unwrap();
+        assert_eq!(
+            (found.0.as_str(), found.1.as_deref()),
+            ("http://127.0.0.1:9/v1", Some("made-up-key"))
+        );
     }
 
     fn hello() -> Vec<Message> {

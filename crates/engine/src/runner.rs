@@ -338,6 +338,10 @@ impl LocalProvider {
         self.entry["settings"]["baseURL"].as_str()
     }
 
+    pub fn key(&self) -> Option<&str> {
+        self.entry["settings"]["apiKey"].as_str()
+    }
+
     /// Asks for the list of models, with the user's key when the entry has one.
     pub fn ask(&self, dir: &Path) -> Reply {
         let Some(base) = self.address() else {
@@ -347,7 +351,7 @@ impl LocalProvider {
         let mut args = vec!["-s", "-o", "/dev/null", "-w", "%{http_code}"];
         args.extend(["--max-time", "6"]);
         let mut header = String::new();
-        if let Some(key) = self.entry["settings"]["apiKey"].as_str() {
+        if let Some(key) = self.key() {
             // A line break would add a header of its own.
             if key.chars().any(char::is_control) {
                 return Reply::Refused;

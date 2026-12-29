@@ -1,21 +1,13 @@
 //! `conyard key`: the user's own keys of providers. A key is typed or piped in, never an
 //! argument, and is never shown again.
 
-use crate::{keystore::KeyStore, queue::Queue, run::Place};
+use crate::{keystore::KeyStore, queue::Queue, run::Place, settings::Provider};
 use std::{
     io::{self, IsTerminal, Write},
     process::{Command, Stdio},
 };
 
-/// How the keys of some providers begin. Longer beginnings stand first.
-const BEGINNINGS: [(&str, &str); 6] = [
-    ("sk-or-", "openrouter"),
-    ("sk-ant-", "anthropic"),
-    ("nvapi-", "nvidia"),
-    ("xai-", "xai"),
-    ("gsk_", "groq"),
-    ("AIza", "google"),
-];
+const NOT_A_PROVIDER: &str = "a provider is one word, the first part of its models' names";
 
 /// `conyard key add`
 pub fn add(provider: Option<&str>, name: Option<&str>) -> Result<(), String> {
@@ -34,12 +26,16 @@ pub fn add(provider: Option<&str>, name: Option<&str>) -> Result<(), String> {
                 io::stdout().flush().map_err(|e| e.to_string())?;
                 read_line()
             };
-            choose(guess(&key), answer)?
+            choose(guess(&key, &place.settings.providers), answer)?
         }
         None => return Err("name the provider with --provider".into()),
     };
     let queue = Queue::open(&place.conyard_home)?;
     let name = name.unwrap_or(&provider);
+    let known = &place.settings.providers;
+    if guess(&provider, known).is_some() {
+        return Err(NOT_A_PROVIDER.into());
+    }
     save(&queue, &KeyStore::find(), name, &provider, &key)?;
     println!(
         "The key {name} for {provider} is stored{}.\nChoose which of its models may work with: conyard setup",
@@ -62,9 +58,9 @@ fn save(
 ) -> Result<(), String> {
     let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.';
     // A key pasted twice would otherwise become the provider, and be stored and shown.
-    let like_a_key = provider.len() > 30 || guess(provider).is_some();
+    let like_a_key = provider.len() > 30 || provider == key;
     if provider.is_empty() || like_a_key || !provider.chars().all(plain) {
-        return Err("a provider is one word, as in the models of `opencode models`".into());
+        return Err(NOT_A_PROVIDER.into());
     }
     if let Some(known) = queue.provider_key(provider)? {
         return Err(format!(
@@ -83,9 +79,15 @@ fn save(
     Ok(())
 }
 
-fn guess(key: &str) -> Option<&'static str> {
-    let found = BEGINNINGS.iter().find(|(start, _)| key.starts_with(start));
-    found.map(|(_, provider)| *provider)
+/// The longest beginning wins, because one can be the start of another.
+fn guess<'a>(key: &str, providers: &'a [Provider]) -> Option<&'a str> {
+    let fits = |p: &&Provider| {
+        let start = p.key_starts.as_deref().unwrap_or("");
+        !start.is_empty() && key.starts_with(start)
+    };
+    let length = |p: &&Provider| p.key_starts.as_ref().map_or(0, String::len);
+    let found = providers.iter().filter(fits).max_by_key(length);
+    found.map(|p| p.name.as_str())
 }
 
 /// The user confirms a guess with Enter or types another provider. Nothing is assumed
@@ -98,7 +100,7 @@ fn choose(
         Some(name) => answer(&format!(
             "This looks like a key for {name}. Press Enter if so, or type the provider: "
         ))?,
-        None => answer("Which provider is it for? For example groq or nvidia: ")?,
+        None => answer("Which provider is it for? It is the first part of its models' names: ")?,
     };
     match (typed.as_str(), guess) {
         ("", Some(name)) => Ok(name.to_string()),
@@ -160,24 +162,33 @@ mod tests {
 
     #[test]
     fn a_known_beginning_suggests_its_provider() {
+        let provider = |name: &str, start: Option<&str>| Provider {
+            name: name.into(),
+            address: "https://a.example".into(),
+            key_starts: start.map(String::from),
+        };
+        let known = [
+            provider("one", Some("ab-")),
+            provider("two", Some("ab-cd-")),
+            provider("silent", None),
+            provider("empty", Some("")),
+        ];
         for (key, provider) in [
-            ("gsk_made_up", Some("groq")),
-            ("nvapi-made-up", Some("nvidia")),
-            ("xai-made-up", Some("xai")),
-            ("sk-or-made-up", Some("openrouter")),
-            ("sk-made-up", None),
+            ("ab-made-up", Some("one")),
+            ("ab-cd-made-up", Some("two")),
             ("made-up", None),
         ] {
-            assert_eq!(guess(key), provider, "{key}");
+            assert_eq!(guess(key, &known), provider, "{key}");
         }
+        assert_eq!(guess("ab-made-up", &[]), None);
     }
 
     #[test]
     fn a_guess_needs_a_yes_and_an_unknown_key_needs_a_name() {
         let typed = |text: &'static str| move |_: &str| Ok(text.to_string());
-        assert_eq!(choose(Some("groq"), typed("")).unwrap(), "groq");
-        assert_eq!(choose(Some("groq"), typed("Other")).unwrap(), "other");
-        assert_eq!(choose(None, typed("nvidia")).unwrap(), "nvidia");
+        assert_eq!(choose(Some("alpha"), typed("")).unwrap(), "alpha");
+        assert_eq!(choose(Some("alpha"), typed("Other")).unwrap(), "other");
+        assert_eq!(choose(None, typed("beta")).unwrap(), "beta");
         assert!(choose(None, typed("")).unwrap_err().contains("not stored"));
     }
 
@@ -192,7 +203,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let queue = Queue::open(home.path()).unwrap();
         let store = KeyStore::at(home.path().join("none"));
-        for provider in ["gsk_made_up", "", "two words", &"x".repeat(31)] {
+        for provider in ["made-up-key", "", "two words", &"x".repeat(31)] {
             let why = save(&queue, &store, "mine", provider, "made-up-key").unwrap_err();
             assert!(why.contains("one word"), "{why}");
             assert!(provider.is_empty() || !why.contains(provider), "{why}");
@@ -216,26 +227,26 @@ mod tests {
             security(&["unlock-keychain", "-p", "test"]);
             let queue = Queue::open(home.path()).unwrap();
             let store = KeyStore::at(file.clone());
-            let key = "gsk_made_up_key_for_a_test_9876";
+            let key = "made-up-key-for-a-test-9876";
 
-            save(&queue, &store, "mine", "groq", key).unwrap();
+            save(&queue, &store, "mine", "alpha", key).unwrap();
             assert_eq!(store.get("mine").unwrap().as_deref(), Some(key));
-            let known = queue.provider_key("groq").unwrap().unwrap();
+            let known = queue.provider_key("alpha").unwrap().unwrap();
             assert_eq!(
                 (known.name.as_str(), known.last4.as_str()),
                 ("mine", "9876")
             );
 
             // A second key for the provider, and a name that is taken, change nothing.
-            for (name, provider) in [("two", "groq"), ("mine", "nvidia")] {
+            for (name, provider) in [("two", "alpha"), ("mine", "beta")] {
                 let why = save(&queue, &store, name, provider, "made-up-other").unwrap_err();
                 assert!(why.contains("already"), "{why}");
             }
             assert_eq!(store.get("mine").unwrap().as_deref(), Some(key));
             assert_eq!(store.get("two").unwrap(), None);
             // A key that cannot be stored leaves no note behind.
-            assert!(save(&queue, &store, "bad", "nvidia", "made up").is_err());
-            assert!(queue.provider_key("nvidia").unwrap().is_none());
+            assert!(save(&queue, &store, "bad", "beta", "made up").is_err());
+            assert!(queue.provider_key("beta").unwrap().is_none());
             security(&["delete-keychain"]);
             let stored =
                 |path: &Path| String::from_utf8_lossy(&std::fs::read(path).unwrap()).contains(key);

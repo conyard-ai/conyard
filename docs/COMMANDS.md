@@ -149,5 +149,5 @@ conyard show 1
 
 Store your own keys of model providers, typed hidden or piped in with `key add`.
 ```sh
-conyard key add --provider groq
+conyard key add
 ```

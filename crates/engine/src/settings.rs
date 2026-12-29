@@ -27,6 +27,9 @@ pub struct Worker {
     /// Runs on the user's own machine, which may be switched off on purpose.
     #[serde(default)]
     pub local: bool,
+    /// Conyard asks the model itself, without another agent program.
+    #[serde(default)]
+    pub direct: bool,
     /// Full path of the CLI, when it is not simply the one on PATH.
     pub program: Option<PathBuf>,
     /// Longest run, in seconds.
@@ -53,11 +56,32 @@ pub fn conyard_home(home: &Path) -> PathBuf {
     std::env::var_os("CONYARD_HOME").map_or_else(|| home.join(".conyard"), PathBuf::from)
 }
 
-#[derive(Debug, Deserialize)]
+/// Where the models of a provider are asked. Conyard itself knows no provider.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Provider {
+    /// The first part of its models' names.
+    pub name: String,
+    pub address: String,
+    /// How its keys begin, so that `conyard key add` can suggest it.
+    pub key_starts: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     #[serde(default)]
     pub workers: Vec<Worker>,
+    #[serde(default)]
+    pub providers: Vec<Provider>,
+}
+
+/// `provider/model`, where the model may hold more slashes.
+pub fn split_model(model: &str) -> Result<(&str, &str), String> {
+    model
+        .split_once('/')
+        .filter(|(provider, name)| !provider.is_empty() && !name.is_empty())
+        .ok_or_else(|| format!("the model {model} needs the form provider/model"))
 }
 
 impl Settings {

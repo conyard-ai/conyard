@@ -15,3 +15,17 @@
 # local = true                         # your own machine; skipped while it does not answer
 # time_limit_s = 2400                  # these two are the usual limits for it
 # silence_s = 900
+#
+# Conyard can ask a model itself, without another agent program. Then it must know where.
+# The address ends before /chat/completions. The key comes from `conyard key add`.
+#
+# [[providers]]
+# name = "provider"                    # the first part of the model's name
+# address = "https://api.example.com/v1"
+# key_starts = "abc-"                  # optional: how its keys begin
+#
+# [[workers]]
+# name = "direct"
+# cli = "opencode"
+# model = "provider/model"
+# direct = true                        # so far only reviews can work this way

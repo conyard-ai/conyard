@@ -358,9 +358,7 @@ fn read_settings(conyard_home: &Path) -> Settings {
     fs::read_to_string(conyard_home.join("settings.toml"))
         .ok()
         .and_then(|text| toml::from_str::<Settings>(&text).ok())
-        .unwrap_or(Settings {
-            workers: Vec::new(),
-        })
+        .unwrap_or_default()
 }
 
 fn settings_local(settings: &Settings, name: Option<&str>) -> Option<bool> {
