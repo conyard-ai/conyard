@@ -2,6 +2,7 @@
 //! Pure: no database, no clock, no state changes. For the board and the terminal.
 
 use crate::queue::{self, State};
+use std::path::Path;
 
 /// The one reason a queued task waits, in the order the rules are checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,6 +67,24 @@ fn shared<'a>(a: &[String], b: &'a [String]) -> Option<&'a str> {
                 .any(|x| queue::overlap(std::slice::from_ref(x), std::slice::from_ref(y)))
         })
         .map(String::as_str)
+}
+
+/// The one quiet line a queued card shows for its wait, used by the board and
+/// the terminal. Only the file name of a held path is shown. A postponed task
+/// has its own line with the reason and time, so `Until` has no words here.
+pub fn words(reason: &Reason) -> Option<String> {
+    match reason {
+        Reason::Until(_) => None,
+        Reason::After(number) => Some(format!("waits for issue #{number}")),
+        Reason::Held(id, path) => {
+            let name = Path::new(path)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.clone());
+            Some(format!("waits for #{id} ({name})"))
+        }
+        Reason::FreeWorker => Some("waits for a free worker".into()),
+    }
 }
 
 #[cfg(test)]
@@ -209,5 +228,22 @@ mod tests {
             task(3, "/p", State::Proposed, &["src/a.rs"]),
         ];
         assert_eq!(reasons(&tasks, &[], 100), vec![(1, Reason::FreeWorker)]);
+    }
+
+    #[test]
+    fn every_wait_has_one_line_and_held_paths_keep_only_the_file_name() {
+        assert_eq!(
+            words(&Reason::Held(70, "crates/web/assets/board.css".into())).as_deref(),
+            Some("waits for #70 (board.css)")
+        );
+        assert_eq!(
+            words(&Reason::After(166)).as_deref(),
+            Some("waits for issue #166")
+        );
+        assert_eq!(
+            words(&Reason::FreeWorker).as_deref(),
+            Some("waits for a free worker")
+        );
+        assert_eq!(words(&Reason::Until(120)), None);
     }
 }

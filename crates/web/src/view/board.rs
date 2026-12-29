@@ -299,6 +299,7 @@ mod tests {
             review: None,
             reviewers: Vec::new(),
             labels: Vec::new(),
+            waits: None,
         }
     }
 

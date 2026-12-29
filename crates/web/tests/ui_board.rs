@@ -1,6 +1,6 @@
 //! Render tests for the live board page and its HTML (docs/UI.md).
 
-use conyard_engine::{overview, queue};
+use conyard_engine::{overview, queue, waits};
 use conyard_web::view::board;
 
 fn card(id: i64, state: queue::State) -> overview::Card {
@@ -31,6 +31,7 @@ fn card(id: i64, state: queue::State) -> overview::Card {
         review: None,
         reviewers: Vec::new(),
         labels: Vec::new(),
+        waits: None,
     }
 }
 
@@ -613,6 +614,49 @@ fn a_postponed_queued_card_shows_why_it_waits_and_when_it_goes_on() {
         !one.contains("class=\"question\"") && !one.contains("Needs you"),
         "{one}"
     );
+}
+
+#[test]
+fn queued_cards_say_what_they_wait_for_and_escape_the_file_name() {
+    let mut held = card(71, queue::State::Queued);
+    held.waits = Some(waits::Reason::Held(
+        70,
+        "crates/web/assets/board.css".into(),
+    ));
+    let mut after = card(72, queue::State::Queued);
+    after.waits = Some(waits::Reason::After(166));
+    let mut free = card(73, queue::State::Queued);
+    free.waits = Some(waits::Reason::FreeWorker);
+    let mut running = card(74, queue::State::Running);
+    running.waits = Some(waits::Reason::FreeWorker);
+    let mut unsafe_card = card(75, queue::State::Queued);
+    unsafe_card.waits = Some(waits::Reason::Held(70, "assets/<b>board&.css".into()));
+    let mut postponed = card(76, queue::State::Queued);
+    postponed.not_before = Some(14 * 3600);
+    postponed.reason = Some("Connection lost".into());
+    postponed.waits = Some(waits::Reason::Until(14 * 3600));
+    let html = board::page(&overview::Overview {
+        cards: vec![held, after, free, running, unsafe_card, postponed],
+        workers: Vec::new(),
+    })
+    .unwrap();
+    assert!(card_html(&html, 71).contains("waits for #70 (board.css)"));
+    assert!(card_html(&html, 72).contains("waits for issue #166"));
+    assert!(card_html(&html, 73).contains("waits for a free worker"));
+    assert!(!card_html(&html, 74).contains("waits for"));
+    let escaped = card_html(&html, 75);
+    assert!(
+        escaped.contains("waits for #70 (&#60;b&#62;board&#38;.css)"),
+        "{escaped}"
+    );
+    assert!(!escaped.contains("<b>") && !escaped.contains("board&.css"));
+    let still = card_html(&html, 76);
+    assert!(
+        still
+            .contains("Connection lost, tries again at <time data-unix=\"50400\">14:00 UTC</time>"),
+        "{still}"
+    );
+    assert!(!still.contains("waits for"));
 }
 
 #[test]

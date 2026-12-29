@@ -3,6 +3,7 @@
 use conyard_engine::{
     overview::{Card, Overview, WorkerInfo},
     queue::State,
+    waits,
 };
 use conyard_tui::view::draw;
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, style::Color};
@@ -211,6 +212,40 @@ fn control_characters_in_goals_and_steps_are_removed() {
     let text = screen(80, 24, &data, Some(9));
     assert!(text.contains("Fix [31mroundingbug"));
     assert!(text.contains("read [32msrc/work.rsnow"));
+    assert!(text.lines().all(|l| l.chars().all(|c| !c.is_control())));
+}
+
+#[test]
+fn queued_cards_say_what_they_wait_for_and_clean_the_file_name() {
+    let mut held = card(70, State::Queued, "Fix board layout");
+    held.waits = Some(waits::Reason::Held(
+        69,
+        "crates/web/assets/board.css".into(),
+    ));
+    let mut after = card(71, State::Queued, "Add tax tests");
+    after.waits = Some(waits::Reason::After(166));
+    let mut free = card(72, State::Queued, "Tidy imports");
+    free.waits = Some(waits::Reason::FreeWorker);
+    let mut running = card(73, State::Running, "Ship it");
+    running.waits = Some(waits::Reason::FreeWorker);
+    let mut unsafe_card = card(74, State::Queued, "Clean markup");
+    unsafe_card.waits = Some(waits::Reason::Held(69, "src/\x1b[31mboard.css".into()));
+    let mut postponed = card(75, State::Queued, "Wait a bit");
+    postponed.waits = Some(waits::Reason::Until(14 * 3600));
+    let data = Overview {
+        cards: vec![held, after, free, running, unsafe_card, postponed],
+        workers: Vec::new(),
+    };
+    let text = screen(180, 40, &data, None);
+    for want in [
+        "waits for #69 (board.css)",
+        "waits for issue #166",
+        "waits for a free worker",
+        "waits for #69 ([31mboard.css)",
+    ] {
+        assert!(text.contains(want), "{want} in {text}");
+    }
+    assert_eq!(text.matches("waits for a free worker").count(), 1);
     assert!(text.lines().all(|l| l.chars().all(|c| !c.is_control())));
 }
 
