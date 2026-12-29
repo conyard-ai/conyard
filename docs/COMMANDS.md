@@ -167,6 +167,27 @@ Show the requests and tokens each worker used in the last hour, today and the la
 conyard usage
 ```
 
+## Ideas
+
+### conyard idea
+
+Write an idea down in the order you chose and print its number. `--done NUMBER`
+marks that idea as done.
+```sh
+conyard idea "a simpler board"
+conyard idea --done 1
+```
+
+### conyard ideas
+
+List the open ideas in their order, each with its number and first line, or say
+that there are none. `--all` also shows the done and planned ideas with their
+state.
+```sh
+conyard ideas
+conyard ideas --all
+```
+
 ## Keys
 
 ### conyard key
