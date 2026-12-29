@@ -6,7 +6,10 @@ use std::path::PathBuf;
 /// More than any provider uses, and short enough for one line of input.
 const LONGEST: usize = 1000;
 
-/// The user's own key store, or a separate file of the same kind for tests.
+/// Names a separate key store file, as CONYARD_HOME names a separate folder.
+pub const FILE_ENV: &str = "CONYARD_KEY_STORE";
+
+/// The user's own key store, or a separate file of the same kind.
 #[derive(Default)]
 pub struct KeyStore {
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -14,6 +17,16 @@ pub struct KeyStore {
 }
 
 impl KeyStore {
+    pub fn find() -> Self {
+        Self {
+            file: std::env::var_os(FILE_ENV).map(PathBuf::from),
+        }
+    }
+
+    pub fn at(file: PathBuf) -> Self {
+        Self { file: Some(file) }
+    }
+
     /// Writes a key, or replaces the one with the same name.
     pub fn put(&self, name: &str, key: &str) -> Result<(), String> {
         check_name(name)?;

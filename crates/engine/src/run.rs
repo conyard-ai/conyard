@@ -108,7 +108,7 @@ fn own_key(place: &Place, provider: &str) -> Result<Option<String>, String> {
     let Some(known) = Queue::open(&place.conyard_home)?.provider_key(provider)? else {
         return Ok(None);
     };
-    match KeyStore::default().get(&known.name)? {
+    match KeyStore::find().get(&known.name)? {
         Some(key) => Ok(Some(key)),
         // Going on with another login could spend money the user did not mean to spend.
         None => Err(format!(

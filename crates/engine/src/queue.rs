@@ -481,6 +481,11 @@ impl Queue {
         select(&self.db, rest, with)
     }
 
+    /// Remembers that a key exists. The key itself belongs in the key store.
+    pub fn remember_key(&self, name: &str, provider: &str, last4: &str) -> Result<Known, String> {
+        keys::add(&self.db, name, provider, last4)
+    }
+
     /// The key that Conyard keeps for this provider, without the key itself.
     pub fn provider_key(&self, provider: &str) -> Result<Option<Known>, String> {
         keys::of_provider(&self.db, provider)
