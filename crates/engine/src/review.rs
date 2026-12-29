@@ -2,30 +2,28 @@
 //! It never runs the code, never approves, and its text decides nothing.
 
 use crate::{
+    direct::{Endpoint, Failure, Message, Role},
     publish::{self, tool},
+    refusal::{self, Next, Refusal},
     run::{self, Place},
     runner::{self, LocalProvider, OpenCode, Progress, Stop},
-    settings::Worker,
-    work,
+    settings::{Reviews, Worker},
+    usage, work,
     workspace::{Workspace, git},
 };
 use serde::Deserialize;
+use serde_json::json;
 use std::{
     collections::HashMap,
-    fs,
+    fs::{self, OpenOptions},
+    io::Write,
     path::{Path, PathBuf},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 /// A maintainer puts this label on a pull request to ask for a review.
 const LABEL: &str = "ai-review";
-/// How much of a change one reading holds. A model on an own machine needs about a second
-/// for a hundred words, so it gets small parts, with the code around each change included.
-const PART: usize = 60_000;
-const SMALL_PART: usize = 14_000;
-/// More parts than this would take an hour, and nobody waits for that.
-const MAX_PARTS: usize = 8;
 /// Made by tools, or not text that a reader can judge.
 const SKIPPED: [&str; 8] = [
     ".lock",
@@ -37,7 +35,8 @@ const SKIPPED: [&str; 8] = [
     ".min.js",
     ".snap",
 ];
-const MAX_FINDINGS: usize = 10;
+/// How often a direct model is asked for one part, before the review gives up.
+const TRIES: u32 = 3;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -84,7 +83,7 @@ pub fn run(
     // Also makes sure that the locks hold and that Ctrl-C is heard.
     drop(work::ready(&place)?);
     if let Some(number) = number {
-        let worker = place.worker(worker)?;
+        let worker = place.reader(worker)?;
         return review(&place, &root, number, worker, dry_run).map(|()| true);
     }
     println!("Waiting for pull requests with the label {LABEL}. Ctrl-C stops.");
@@ -121,7 +120,7 @@ fn round(
             continue;
         }
         // Without a worker nothing was tried, so this does not count as a failure.
-        let worker = place.worker(worker)?;
+        let worker = place.reader(worker)?;
         if let Err(why) = review(place, root, number, worker, dry_run) {
             println!("Pull request {number} has no review: {why}");
             let tries = last.map_or(0, |(n, _)| n) + 1;
@@ -222,7 +221,8 @@ fn review(
     }
     let range = format!("{base}...{here}");
     // With the code around a change, a small model need not open whole files.
-    let context = if worker.local { "-U20" } else { "-U5" };
+    let no_tools = worker.local || worker.direct;
+    let context = if no_tools { "-U20" } else { "-U5" };
     let quiet = ["--no-ext-diff", "--no-textconv", context];
     let names = git(
         root,
@@ -239,33 +239,48 @@ fn review(
     let work_dir = place.conyard_home.join("work").join(id).join("1");
     let ws = Workspace::new(&work_dir, root, &here, &commit)?;
     let told = || work::stopping();
-    let (mut agent, _) = run::agent(place, &ws, worker, &run_dir, &told)?;
-    if worker.local
-        && let Some(quick) =
-            LocalProvider::read(&place.home, &worker.model)?.quick_variant(&worker.model)
-    {
-        // Long thinking was most of the time, and it is the same model either way.
-        agent.model = format!("{}#{quick}", worker.model);
-    }
-    let size = if worker.local { SMALL_PART } else { PART };
+    let rules = &place.settings.reviews;
+    let reader = if worker.direct {
+        Reader::Direct {
+            endpoint: Endpoint::of(place, worker)?,
+            limit: worker.time_limit(),
+            rules,
+            log: run_dir.join("events.jsonl"),
+        }
+    } else {
+        let (mut agent, _) = run::agent(place, &ws, worker, &run_dir, &told)?;
+        if worker.local
+            && let Some(quick) =
+                LocalProvider::read(&place.home, &worker.model)?.quick_variant(&worker.model)
+        {
+            // Long thinking was most of the time, and it is the same model either way.
+            agent.model = format!("{}#{quick}", worker.model);
+        }
+        let config = runner::reader_config(&worker.model, !no_tools);
+        ws.install_agent_config(&config)?;
+        Reader::Agent(agent)
+    };
+    let size = if no_tools {
+        rules.small_part
+    } else {
+        rules.part
+    };
     let (mut parts, skipped) = split(&diff, size);
-    let unread = parts.len().saturating_sub(MAX_PARTS);
-    parts.truncate(MAX_PARTS);
+    let unread = parts.len().saturating_sub(rules.parts);
+    parts.truncate(rules.parts);
     if parts.is_empty() {
         return Err("it changes nothing that a model could judge".into());
     }
-    let config = runner::reader_config(&worker.model, !worker.local);
-    ws.install_agent_config(&config)?;
     let (mut summaries, mut findings) = (Vec::new(), Vec::new());
     for (i, part) in parts.iter().enumerate() {
         let of = parts.len();
         println!("{} is reading part {} of {of}.", worker.model, i + 1);
-        let answer = ask(&agent, &prompt(&pr, part, i + 1, of, worker.local))?;
+        let answer = reader.ask(&prompt(&pr, part, i + 1, of, no_tools))?;
         summaries.push(answer.summary);
         findings.extend(answer.findings);
     }
     let changed: Vec<&str> = names.lines().collect();
-    let (kept, dropped) = sound(&findings, &changed, &ws.files);
+    let (kept, dropped) = sound(&findings, &changed, &ws.files, rules.findings);
     let body = describe(&Review {
         summaries: &summaries,
         kept: &kept,
@@ -343,6 +358,114 @@ fn split(diff: &str, size: usize) -> (Vec<String>, Vec<String>) {
     (parts, skipped)
 }
 
+/// Who reads: an agent program in its lock, or the model itself, asked by Conyard.
+enum Reader<'a> {
+    Agent(OpenCode<'a>),
+    Direct {
+        endpoint: Endpoint,
+        limit: Duration,
+        rules: &'a Reviews,
+        log: PathBuf,
+    },
+}
+
+impl Reader<'_> {
+    fn ask(&self, prompt: &str) -> Result<Answer, String> {
+        match self {
+            Reader::Agent(agent) => ask(agent, prompt),
+            Reader::Direct {
+                endpoint,
+                limit,
+                rules,
+                log,
+            } => ask_direct(endpoint, prompt, *limit, rules, log),
+        }
+    }
+}
+
+fn ask_direct(
+    endpoint: &Endpoint,
+    prompt: &str,
+    limit: Duration,
+    rules: &Reviews,
+    log: &Path,
+) -> Result<Answer, String> {
+    let messages = [Message {
+        role: Role::User,
+        text: prompt.into(),
+    }];
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        let result = endpoint.ask(&messages, rules.answer_tokens, limit);
+        // In the form in which agent programs report it, so that all use is counted alike.
+        note(
+            log,
+            &result.as_ref().map_or(json!({"type": "retry"}), |a| {
+                json!({"type": "step_finish", "part": {"tokens": {"input": a.tokens_in,
+                "output": a.tokens_out, "reasoning": 0, "cache": {"read": 0}}}})
+            }),
+        );
+        let failure = match result {
+            Ok(answer) => match read_answer(&answer.text) {
+                Some(found) => return Ok(found),
+                None if answer.cut => {
+                    return Err("the model reached answer_tokens before it had answered. Allow more, or less thinking".into());
+                }
+                None if tries < TRIES => continue,
+                None => return Err("the model gave no readable answer".into()),
+            },
+            Err(failure) => failure,
+        };
+        let pause = pause(&failure, tries, unix_now(), rules.wait_s).ok_or(failure.why)?;
+        println!("The provider asks to wait {} s.", pause.as_secs());
+        let until = Instant::now() + pause;
+        while Instant::now() < until {
+            if work::stopping() {
+                return Err("Conyard is stopping".into());
+            }
+            thread::sleep(Duration::from_millis(200));
+        }
+    }
+}
+
+/// How long to wait before asking again, or None when that would not help.
+fn pause(failure: &Failure, tries: u32, now: i64, longest: u64) -> Option<Duration> {
+    let passes = matches!(failure.refusal, Refusal::TooFast | Refusal::ProviderDown);
+    if !passes || tries >= TRIES {
+        return None;
+    }
+    // Only what is meant for this moment. The other headers can speak of a whole day,
+    // although a pause of seconds is enough.
+    let asked: Vec<_> = failure
+        .headers
+        .iter()
+        .filter(|(n, _)| n == "retry-after")
+        .cloned()
+        .collect();
+    let resets = usage::left(&asked, now).resets_at;
+    let until = match refusal::next(failure.refusal, tries, now, resets) {
+        Next::Wait(until) | Next::Rest(until) => until,
+        Next::SwitchOff(_) => return None,
+    };
+    // At least a second, because a time that has just passed must not lead to a rush.
+    let seconds = until.saturating_sub(now).max(1) as u64;
+    (seconds <= longest).then(|| Duration::from_secs(seconds))
+}
+
+fn note(log: &Path, event: &serde_json::Value) {
+    let mut event = event.clone();
+    event["timestamp"] = json!(unix_now() * 1000);
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(log) {
+        let _ = writeln!(file, "{event}");
+    }
+}
+
+fn unix_now() -> i64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.unwrap_or_default().as_secs() as i64
+}
+
 fn ask(agent: &OpenCode, prompt: &str) -> Result<Answer, String> {
     let mut progress = Progress::default();
     let mut stop = agent.start(prompt, &mut progress)?;
@@ -397,7 +520,7 @@ fn prompt(pr: &PullRequest, part: &str, n: usize, of: usize, small: bool) -> Str
 }
 
 /// Keeps findings that point to a real line of a changed file and say what goes wrong.
-fn sound(all: &[Finding], changed: &[&str], files: &Path) -> (Vec<Finding>, usize) {
+fn sound(all: &[Finding], changed: &[&str], files: &Path, most: usize) -> (Vec<Finding>, usize) {
     let good = |f: &&Finding| {
         let lines = || {
             // Changed names come from git, so they stay inside; a link is not followed.
@@ -414,12 +537,7 @@ fn sound(all: &[Finding], changed: &[&str], files: &Path) -> (Vec<Finding>, usiz
             && !f.example.trim().is_empty()
             && (1..=lines()).contains(&f.line)
     };
-    let kept: Vec<Finding> = all
-        .iter()
-        .filter(good)
-        .take(MAX_FINDINGS)
-        .cloned()
-        .collect();
+    let kept: Vec<Finding> = all.iter().filter(good).take(most).cloned().collect();
     let dropped = all.len() - kept.len();
     (kept, dropped)
 }
@@ -523,8 +641,59 @@ mod tests {
             finding("b.rs", 1, "e"),
             finding("../a.rs", 1, "e"),
         ];
-        let (kept, dropped) = sound(&all, &["a.rs"], dir.path());
+        let (kept, dropped) = sound(&all, &["a.rs"], dir.path(), 10);
         assert_eq!((kept.len(), dropped, kept[0].line), (1, 5, 3));
+    }
+
+    #[test]
+    fn a_direct_reader_waits_only_when_that_helps() {
+        let failure = |refusal, wait: &str| Failure {
+            refusal,
+            why: "x".into(),
+            headers: vec![("retry-after".into(), wait.into())],
+        };
+        let wait = |refusal, header, tries| {
+            pause(&failure(refusal, header), tries, 1_000, 90).map(|d| d.as_secs())
+        };
+        assert_eq!(wait(Refusal::TooFast, "7", 1), Some(7));
+        assert_eq!(wait(Refusal::TooFast, "0", 1), Some(1));
+        assert_eq!(wait(Refusal::ProviderDown, "", 1), Some(10));
+        // A reset of the day next to it does not make the pause longer.
+        let mut both = failure(Refusal::TooFast, "4");
+        let day = ("x-ratelimit-reset-requests".into(), "28m48s".into());
+        both.headers.insert(0, day);
+        assert_eq!(pause(&both, 1, 1_000, 90).map(|d| d.as_secs()), Some(4));
+        // Too long, too often, or nothing that passes by itself.
+        assert_eq!(wait(Refusal::TooFast, "91", 1), None);
+        assert_eq!(wait(Refusal::TooFast, "7", TRIES), None);
+        for refusal in [
+            Refusal::WrongKey,
+            Refusal::UsedUp,
+            Refusal::NoMoney,
+            Refusal::Unknown,
+        ] {
+            assert_eq!(wait(refusal, "7", 1), None, "{refusal:?}");
+        }
+    }
+
+    #[test]
+    fn the_use_of_a_direct_reader_is_counted_like_that_of_an_agent() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("events.jsonl");
+        note(
+            &log,
+            &json!({"type": "step_finish", "part": {"tokens": {"input": 5,
+            "output": 2, "reasoning": 0, "cache": {"read": 0}}}}),
+        );
+        note(&log, &json!({"type": "retry"}));
+        let text = fs::read_to_string(&log).unwrap();
+        let all: Vec<_> = text
+            .lines()
+            .map(|l| usage::from_opencode(l).unwrap())
+            .collect();
+        let total = usage::total(&all, 0, i64::MAX);
+        assert_eq!((total.requests, total.refused), (2, 1));
+        assert_eq!((total.tokens_in, total.tokens_out), (Some(5), Some(2)));
     }
 
     fn change(name: &str, hunks: usize, lines: usize) -> String {

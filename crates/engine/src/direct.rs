@@ -20,6 +20,7 @@ pub struct Endpoint {
     pub base: String,
     pub key: Option<String>,
     pub model: String,
+    pub thinking: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -65,6 +66,7 @@ impl Endpoint {
                 base: known.address.clone(),
                 key: run::own_key(place, provider)?,
                 model: model.into(),
+                thinking: worker.thinking.clone(),
             });
         }
         // A server of the user may already stand in their own config, with its key.
@@ -76,6 +78,7 @@ impl Endpoint {
                 base: address.into(),
                 key: entry.key().map(String::from),
                 model: model.into(),
+                thinking: worker.thinking.clone(),
             });
         }
         Err(format!(
@@ -138,13 +141,16 @@ impl Endpoint {
             return Err(fail(refusal, &why, headers));
         }
         let choice = &body["choices"][0];
-        let Some(text) = choice["message"]["content"].as_str() else {
+        let cut = choice["finish_reason"].as_str() == Some("length");
+        // A model that only got to think gives no text at all, but says that it was cut.
+        let text = choice["message"]["content"].as_str();
+        let Some(text) = text.or(cut.then_some("")) else {
             let why = "the answer of the provider holds no text";
             return Err(fail(Refusal::Unknown, why, headers));
         };
         Ok(Answer {
             text: secrets.hide(text),
-            cut: choice["finish_reason"].as_str() == Some("length"),
+            cut,
             tokens_in: body["usage"]["prompt_tokens"].as_u64(),
             tokens_out: body["usage"]["completion_tokens"].as_u64(),
             headers,
@@ -168,7 +174,11 @@ impl Endpoint {
                 json!({"role": role, "content": m.text})
             })
             .collect();
-        let body = json!({"model": self.model, "messages": messages, "max_tokens": max_tokens});
+        let mut body = json!({"model": self.model, "messages": messages, "max_tokens": max_tokens});
+        // Left out when not set, because some providers refuse what they do not know.
+        if let Some(thinking) = &self.thinking {
+            body["reasoning_effort"] = json!(thinking);
+        }
         let base = self.base.trim_end_matches('/');
         let mut lines = vec![
             option("url", &format!("{base}/chat/completions"))?,
@@ -221,6 +231,7 @@ mod tests {
             base: base.into(),
             key: key.map(String::from),
             model: "made-up/model".into(),
+            thinking: None,
         }
     }
 
@@ -283,6 +294,15 @@ mod tests {
         ] {
             assert!(endpoint(base, Some(key)).request(&hello(), 5).is_err());
         }
+    }
+
+    #[test]
+    fn how_much_a_model_thinks_is_sent_only_when_set() {
+        let mut e = endpoint("https://a.example", None);
+        assert!(!e.request(&hello(), 5).unwrap().contains("reasoning_effort"));
+        e.thinking = Some("low".into());
+        let text = e.request(&hello(), 5).unwrap();
+        assert!(text.contains(r#"\"reasoning_effort\":\"low\""#), "{text}");
     }
 
     #[test]
@@ -355,6 +375,14 @@ mod tests {
                 (&asked["model"], &asked["max_tokens"]),
                 (&json!("made-up/model"), &json!(5))
             );
+        }
+
+        #[test]
+        fn an_answer_that_was_only_thinking_counts_as_cut() {
+            let body = r#"{"choices":[{"message":{"content":null},"finish_reason":"length"}]}"#;
+            let (base, _seen) = server("200 OK", body);
+            let answer = endpoint(&base, None).ask(&hello(), 5, LIMIT).unwrap();
+            assert_eq!((answer.text.as_str(), answer.cut), ("", true));
         }
 
         #[test]

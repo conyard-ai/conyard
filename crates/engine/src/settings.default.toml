@@ -29,3 +29,14 @@
 # cli = "opencode"
 # model = "provider/model"
 # direct = true                        # so far only reviews can work this way
+# thinking = "low"                     # optional: how much it thinks, if the model knows this
+#
+# How models read pull requests. These are the usual values.
+#
+# [reviews]
+# part = 60000                         # letters of a change in one reading
+# small_part = 14000                   # for local and direct models
+# parts = 8                            # more are left unread
+# findings = 10
+# answer_tokens = 4000                 # longest answer of a direct model
+# wait_s = 90                          # longest pause when a provider asks to slow down

@@ -815,8 +815,84 @@ PY
 esac
 "#;
 
+    /// A model server that first asks to slow down and then answers. Gives its address and
+    /// everything it was asked.
+    fn model_server(answer: &str) -> (String, std::sync::mpsc::Receiver<String>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/v1", listener.local_addr().unwrap());
+        let replies = [
+            (
+                "429 Slow",
+                "{\"error\":{\"message\":\"slow down\"}}".to_string(),
+            ),
+            ("200 OK", answer.to_string()),
+        ];
+        let (send, asked) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for (status, body) in replies {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut input = BufReader::new(stream.try_clone().unwrap());
+                let mut size = 0;
+                loop {
+                    let mut line = String::new();
+                    input.read_line(&mut line).unwrap();
+                    if let Some(n) = line.to_lowercase().strip_prefix("content-length: ") {
+                        size = n.trim().parse().unwrap();
+                    }
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                }
+                let mut request = vec![0; size];
+                input.read_exact(&mut request).unwrap();
+                send.send(String::from_utf8(request).unwrap()).unwrap();
+                let size = body.len();
+                let head = format!("HTTP/1.1 {status}\r\nRetry-After: 1\r\nContent-Length: {size}");
+                stream
+                    .write_all(format!("{head}\r\n\r\n{body}").as_bytes())
+                    .unwrap();
+            }
+        });
+        (address, asked)
+    }
+
     #[test]
-    fn a_labelled_pull_request_is_reviewed_once_and_never_approved() {
+    fn a_pull_request_is_read_by_a_model_without_an_agent_program() {
+        let (s, path) = with_pull_request();
+        let said = r#"{\"summary\": \"Fixes add.\", \"findings\": [{\"file\": \"calc.py\", \"line\": 2, \"problem\": \"made up\", \"example\": \"add(1, 2)\"}]}"#;
+        let (address, asked) = model_server(&format!(
+            "{{\"choices\":[{{\"message\":{{\"content\":\"{said}\"}}}}],\
+             \"usage\":{{\"prompt_tokens\":9,\"completion_tokens\":4}}}}"
+        ));
+        // The program of the worker does not exist, so using one would fail.
+        s.write(
+            "home/settings.toml",
+            &format!(
+                "[[providers]]\nname='made-up'\naddress='{address}'\n[[workers]]\nname='reader'\n\
+                 cli='opencode'\nprogram='/nowhere'\nmodel='made-up/team/m'\ndirect=true\n"
+            ),
+        );
+        let out = Command::new(env!("CARGO_BIN_EXE_conyard"))
+            .args(["review", "7", "--worker", "reader"])
+            .current_dir(s.dir.path().join("project"))
+            .env("CONYARD_HOME", s.dir.path().join("home"))
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        assert!(text(&out).contains("asks to wait 1 s"), "{}", text(&out));
+        let posted = fs::read_to_string(s.dir.path().join("bin/posted")).unwrap();
+        assert!(posted.contains("calc.py, line 2") && posted.contains("does not approve"));
+        let request = asked.iter().last().unwrap();
+        assert!(
+            request.contains("\"team/m\"") && request.contains("a + b"),
+            "{request}"
+        );
+    }
+
+    /// A project with pull request 7, and a stand-in for `gh`. Gives the PATH to use.
+    fn with_pull_request() -> (Setup, String) {
         let s = Setup::new("review");
         s.write("bin/gh", REVIEW_GH);
         s.write("bin/author", "me");
@@ -840,6 +916,12 @@ esac
             s.dir.path().join("bin").display(),
             std::env::var("PATH").unwrap()
         );
+        (s, path)
+    }
+
+    #[test]
+    fn a_labelled_pull_request_is_reviewed_once_and_never_approved() {
+        let (s, path) = with_pull_request();
         let review = || {
             let out = Command::new(env!("CARGO_BIN_EXE_conyard"))
                 .arg("review")

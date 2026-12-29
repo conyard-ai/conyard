@@ -1,6 +1,7 @@
 //! The `conyard` command: reads the arguments and calls the engine.
 
 mod up;
+mod usage;
 
 use clap::{Parser, Subcommand};
 use conyard_engine::{
@@ -165,9 +166,16 @@ enum Command {
         #[arg(long)]
         show_token: bool,
     },
+    /// Show what each worker used
+    Usage {
+        /// Print again every 5 seconds until Ctrl-C
+        #[arg(long)]
+        watch: bool,
+    },
 }
 
 fn main() -> ExitCode {
+    quiet_closed_pipe();
     let name = std::env::args_os().next().map(PathBuf::from);
     if name.is_some_and(|n| n.file_name() == Some(check::NAME.as_ref())) {
         return ExitCode::from(check::client().clamp(0, 255) as u8);
@@ -227,6 +235,7 @@ fn main() -> ExitCode {
         Command::Retry { id } => work::decide(id, State::Queued, None).map(|()| true),
         Command::Cancel { id } => work::decide(id, State::Cancelled, None).map(|()| true),
         Command::Web { port, show_token } => web(port, show_token),
+        Command::Usage { watch } => usage_cmd(watch),
     };
     match result {
         Ok(true) => ExitCode::SUCCESS,
@@ -236,6 +245,35 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+/// When the reader of stdout goes away, `println!` panics with a broken pipe
+/// error. That is a quiet ending, not a bug to report; other panics still go
+/// through the usual hook.
+fn quiet_closed_pipe() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if !is_broken_pipe(info.payload()) {
+            previous(info);
+        }
+    }));
+}
+
+fn is_broken_pipe(payload: &(dyn std::any::Any + Send)) -> bool {
+    if let Some(err) = payload.downcast_ref::<io::Error>() {
+        return err.kind() == io::ErrorKind::BrokenPipe;
+    }
+    let text = payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied())
+        .unwrap_or_default();
+    text.contains("Broken pipe") || text.contains("os error 32")
+}
+
+#[tokio::main]
+async fn usage_cmd(watch: bool) -> Result<bool, String> {
+    usage::run(watch).await
 }
 
 #[tokio::main]
