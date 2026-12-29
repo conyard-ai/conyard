@@ -146,7 +146,8 @@ pub fn add_issue(number: u64, dir: &Path, worker: Option<&str>) -> Result<(), St
     place.worker(worker)?;
     let project = run::open_enabled(dir, &place.conyard_home)?;
     let issue = publish::read_issue(&project.root, number)?;
-    let (id, new) = Queue::open(&place.conyard_home)?.add(&New {
+    let mut queue = Queue::open(&place.conyard_home)?;
+    let (id, new) = queue.add(&New {
         project: &project.root,
         source: "github",
         source_key: &number.to_string(),
@@ -154,6 +155,7 @@ pub fn add_issue(number: u64, dir: &Path, worker: Option<&str>) -> Result<(), St
         worker,
         priority: issue.priority,
     })?;
+    queue.set_labels(id, &issue.labels)?;
     let how = if new { "is now" } else { "is already" };
     println!(
         "Issue {number} {how} task {id}, with priority P{}.",

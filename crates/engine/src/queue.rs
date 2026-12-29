@@ -25,7 +25,7 @@ const MAX_INTERRUPTED: i64 = 3;
 const MAX_WAITING: i64 = 5;
 
 /// One step per version. Never change a step that was released; add a new one.
-const MIGRATIONS: [&str; 5] = [
+const MIGRATIONS: [&str; 6] = [
     "
 CREATE TABLE projects (
     id INTEGER PRIMARY KEY,
@@ -99,6 +99,9 @@ CREATE TABLE publications (
     ",
     "
     ALTER TABLE tasks ADD COLUMN not_before INTEGER;
+    ",
+    "
+    ALTER TABLE tasks ADD COLUMN labels TEXT NOT NULL DEFAULT '[]';
     ",
 ];
 
@@ -177,6 +180,7 @@ pub struct Task {
     pub reason: Option<String>,
     pub not_before: Option<i64>,
     pub priority: i64,
+    pub labels: Vec<String>,
 }
 
 pub struct New<'a> {
@@ -281,6 +285,7 @@ pub struct Summary {
     /// What GitHub reports about the pull request, and who said it.
     pub review: Option<Review>,
     pub reviewers: Vec<Reviewer>,
+    pub labels: Vec<String>,
 }
 
 /// One recorded attempt, read only (for the task panel).
@@ -323,6 +328,10 @@ fn text(e: rusqlite::Error) -> String {
     format!("the task database failed: {e}")
 }
 
+fn labels(raw: &str) -> Vec<String> {
+    serde_json::from_str(raw).unwrap_or_default()
+}
+
 fn now() -> i64 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
     since.unwrap_or_default().as_secs() as i64
@@ -361,7 +370,7 @@ impl Queue {
             .prepare(
                 "SELECT t.id, t.contract_json, p.path, t.worker, t.state, t.reason, t.priority,
                         COALESCE((SELECT MAX(e.at) FROM events e WHERE e.task_id = t.id), t.created_at),
-                        publications.review, publications.reviewers
+                        publications.review, publications.reviewers, t.labels
                  FROM tasks t JOIN projects p ON p.id = t.project_id
                  LEFT JOIN publications ON publications.task_id = t.id
                  ORDER BY t.priority, t.id",
@@ -376,6 +385,7 @@ impl Queue {
             let state: String = r.get(4).map_err(text)?;
             let review: Option<String> = r.get(8).map_err(text)?;
             let reviewers: Option<String> = r.get(9).map_err(text)?;
+            let raw_labels: String = r.get(10).map_err(text)?;
             out.push(Summary {
                 id: r.get(0).map_err(text)?,
                 goal: field("goal"),
@@ -392,6 +402,7 @@ impl Queue {
                     .as_deref()
                     .and_then(|s| serde_json::from_str::<Vec<Reviewer>>(s).ok())
                     .unwrap_or_default(),
+                labels: labels(&raw_labels),
             });
         }
         Ok(out)
@@ -998,6 +1009,23 @@ impl Queue {
             .map_err(text)
     }
 
+    /// Stores the labels of the issue this task came from, replacing any earlier ones.
+    pub fn set_labels(&self, id: i64, labels: &[String]) -> Result<(), String> {
+        let json =
+            serde_json::to_string(labels).map_err(|e| format!("cannot store labels: {e}"))?;
+        let changed = self
+            .db
+            .execute(
+                "UPDATE tasks SET labels = ?1 WHERE id = ?2",
+                params![json, id],
+            )
+            .map_err(text)?;
+        if changed == 0 {
+            return Err(format!("there is no task {id}"));
+        }
+        Ok(())
+    }
+
     /// The base commit of the attempt that made the newest patch.
     pub fn base(&self, id: i64) -> Result<String, String> {
         self.db
@@ -1047,7 +1075,8 @@ fn migrate(db: &mut Connection, steps: &[&str], home: &Path) -> Result<(), Strin
 
 fn select(db: &Connection, rest: &str, with: impl rusqlite::Params) -> Result<Vec<Task>, String> {
     let sql = format!(
-        "SELECT t.id, p.path, t.contract_json, t.worker, t.state, t.reason, t.not_before, t.priority
+        "SELECT t.id, p.path, t.contract_json, t.worker, t.state, t.reason, t.not_before, t.priority,
+                t.labels
          FROM tasks t JOIN projects p ON p.id = t.project_id {rest}"
     );
     let mut q = db.prepare(&sql).map_err(text)?;
@@ -1056,6 +1085,7 @@ fn select(db: &Connection, rest: &str, with: impl rusqlite::Params) -> Result<Ve
     while let Some(r) = rows.next().map_err(text)? {
         let contract: String = r.get(2).map_err(text)?;
         let state: String = r.get(4).map_err(text)?;
+        let raw_labels: String = r.get(8).map_err(text)?;
         tasks.push(Task {
             id: r.get(0).map_err(text)?,
             project: r.get(1).map_err(text)?,
@@ -1066,6 +1096,7 @@ fn select(db: &Connection, rest: &str, with: impl rusqlite::Params) -> Result<Ve
             reason: r.get(5).map_err(text)?,
             not_before: r.get(6).map_err(text)?,
             priority: r.get(7).map_err(text)?,
+            labels: labels(&raw_labels),
         });
     }
     Ok(tasks)
@@ -1936,6 +1967,58 @@ mod tests {
         assert_eq!(before, None);
         drop(db);
         assert!(Queue::open(home.path()).is_ok());
+    }
+
+    #[test]
+    fn the_sixth_migration_adds_labels_empty_for_existing_tasks() {
+        let home = tempfile::tempdir().unwrap();
+        let mut db = Connection::open(home.path().join("conyard.db")).unwrap();
+        migrate(&mut db, &MIGRATIONS[..5], home.path()).unwrap();
+        db.execute_batch(
+            "INSERT INTO projects (path) VALUES ('/p');
+             INSERT INTO tasks (project_id, source, source_key, contract_json, state, priority, created_at)
+             VALUES (1, 'test', 'old', '{\"kind\":\"code\"}', 'queued', 0, 1);",
+        )
+        .unwrap();
+        migrate(&mut db, &MIGRATIONS, home.path()).unwrap();
+        let columns: Vec<String> = db
+            .prepare("PRAGMA table_info(tasks)")
+            .unwrap()
+            .query_map([], |r| r.get(1))
+            .unwrap()
+            .map(|c| c.unwrap())
+            .collect();
+        assert!(columns.contains(&"labels".to_string()));
+        let raw: String = db
+            .query_row(
+                "SELECT labels FROM tasks WHERE source_key = 'old'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(raw, "[]");
+        drop(db);
+        let q = Queue::open(home.path()).unwrap();
+        assert!(q.task(1).unwrap().labels.is_empty());
+        assert!(q.summaries().unwrap()[0].labels.is_empty());
+    }
+
+    #[test]
+    fn labels_are_saved_and_read_on_a_task_and_its_summary() {
+        let (_home, mut q) = open();
+        let id = add(&mut q, "a", "'a'", 2);
+        assert!(q.task(id).unwrap().labels.is_empty());
+        assert!(q.summaries().unwrap()[0].labels.is_empty());
+
+        q.set_labels(id, &["bug".into(), "P1".into()]).unwrap();
+        assert_eq!(q.task(id).unwrap().labels, ["bug", "P1"]);
+        assert_eq!(q.summaries().unwrap()[0].labels, ["bug", "P1"]);
+
+        // Adding the same issue again replaces the earlier labels.
+        q.set_labels(id, &["P0".into()]).unwrap();
+        assert_eq!(q.task(id).unwrap().labels, ["P0"]);
+        assert_eq!(q.summaries().unwrap()[0].labels, ["P0"]);
+        assert!(q.set_labels(999, &[]).is_err());
     }
 
     #[test]
