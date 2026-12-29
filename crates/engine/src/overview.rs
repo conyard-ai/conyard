@@ -14,11 +14,6 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-/// Marker after a queued card's plain reason holding the unix second it waits until.
-/// `Card` is shared with the terminal view, so the retry time rides in `reason`
-/// instead of widening the struct; the terminal strips control characters.
-pub const RETRY_AT: &str = "\x1fat=";
-
 #[derive(Default, Debug, Clone)]
 pub struct Card {
     pub id: i64,
@@ -30,6 +25,8 @@ pub struct Card {
     pub issue: Option<u64>,
     pub state: queue::State,
     pub reason: Option<String>,
+    /// Unix second until which a queued task waits before its next try.
+    pub not_before: Option<i64>,
     pub worker: Option<String>,
     pub local: Option<bool>,
     /// Seconds since the running attempt started.
@@ -153,13 +150,6 @@ fn card(
         .unwrap_or_default();
     let waiting = (!matches!(s.state, queue::State::Running | queue::State::Checking))
         .then(|| u64::try_from(now.saturating_sub(s.changed_at)).unwrap_or(0));
-    let reason = match (s.state, s.reason, s.not_before) {
-        (queue::State::Queued, reason, Some(until)) => Some(format!(
-            "{}{RETRY_AT}{until}",
-            reason.as_deref().unwrap_or("waiting")
-        )),
-        (_, reason, _) => reason,
-    };
     Card {
         id: s.id,
         goal: s.goal,
@@ -168,7 +158,8 @@ fn card(
         project: folder(&s.project),
         issue,
         state: s.state,
-        reason,
+        reason: s.reason,
+        not_before: s.not_before,
         worker,
         local,
         seconds,
@@ -470,6 +461,7 @@ mod tests {
             issue: None,
             state,
             reason: None,
+            not_before: None,
             worker: worker.map(String::from),
             local: Some(true),
             seconds: None,

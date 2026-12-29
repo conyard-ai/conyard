@@ -246,6 +246,7 @@ mod tests {
             issue: None,
             state,
             reason: None,
+            not_before: None,
             worker: Some("w".into()),
             local: Some(true),
             seconds: None,

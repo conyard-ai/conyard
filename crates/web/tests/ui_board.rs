@@ -13,6 +13,7 @@ fn card(id: i64, state: queue::State) -> overview::Card {
         issue: Some(100 + id as u64),
         state,
         reason: None,
+        not_before: None,
         worker: Some("local-w".into()),
         local: Some(true),
         seconds: None,
@@ -520,7 +521,7 @@ fn a_postponed_queued_card_shows_why_it_waits_and_when_it_goes_on() {
     let one = card_html(&html, id);
     assert!(
         one.contains(&format!(
-            "Connection lost, tries again at <time data-unix=\"{until}\">14:32</time>"
+            "Connection lost, tries again at <time data-unix=\"{until}\">14:32 UTC</time>"
         )),
         "{one}"
     );

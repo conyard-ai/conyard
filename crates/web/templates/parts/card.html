@@ -44,7 +44,7 @@
   {% endif %}
   {% match card.retry %}
   {% when Some with (r) %}
-  <div class="extra"><div class="step-line">{{ r.why }}, tries again at <time data-unix="{{ r.unix }}">{{ r.clock }}</time> UTC</div></div>
+  <div class="extra"><div class="step-line">{{ r.why }}, tries again at <time data-unix="{{ r.unix }}">{{ r.clock }} UTC</time></div></div>
   {% when None %}
   {% endmatch %}
   {% if card.show_question %}
