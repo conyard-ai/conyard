@@ -166,8 +166,6 @@ enum Command {
         #[arg(long)]
         show_token: bool,
     },
-    // Hidden from --help until docs/COMMANDS.md is updated (outside this task's files).
-    #[command(hide = true)]
     /// Show what each worker used
     Usage {
         /// Print again every 5 seconds until Ctrl-C

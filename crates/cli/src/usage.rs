@@ -41,7 +41,7 @@ fn snapshot(conyard_home: &Path, now: i64) -> Result<Vec<String>, String> {
     let day = now - now.rem_euclid(DAY);
     let spans = [
         ("last hour", now - HOUR, now),
-        ("today", day, now),
+        ("today (UTC)", day, now),
         ("last 30 days", now - 30 * DAY, now),
     ];
     let mut data: Vec<(&str, Vec<meter::Used>)> = Vec::new();
