@@ -1,9 +1,0 @@
-/* The search and the pages around the archive list. Colours only from tokens.css. */
-.archive-search { margin-left: auto; display: flex; align-items: center; gap: 8px; }
-.archive-search label { font: 600 11px/1.35 var(--sans); color: var(--muted); }
-.archive-search input { width: 220px; max-width: 50vw; padding: 6px 8px; border: 1px solid var(--line);
-  border-radius: 6px; background: var(--surface); color: var(--text); font: 12px/1.35 var(--sans); }
-.archive-page { flex: 1; min-height: 0; overflow: auto; background: var(--surface);
-  border: 1px solid var(--line); border-radius: 7px; }
-.archive-pages { flex: none; display: flex; align-items: center; gap: 10px; padding: 10px 0;
-  color: var(--muted); font-size: 12px; }
