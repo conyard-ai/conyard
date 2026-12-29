@@ -4,6 +4,15 @@ use askama::Template;
 use conyard_engine::meter::Used;
 use conyard_engine::usage::Total;
 use conyard_web::view::usage;
+use std::{fs, path::Path};
+
+const USAGE_CSS: &str = "assets/usage.css";
+const TOKENS_CSS: &str = "assets/tokens.css";
+const TEMPLATE: &str = "templates/parts/usage.html";
+
+fn css(name: &str) -> String {
+    fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(name)).unwrap()
+}
 
 #[derive(Template)]
 #[template(path = "parts/usage.html")]
@@ -117,4 +126,58 @@ fn an_empty_list_says_nothing_was_used_yet() {
     assert!(html.contains(usage::NO_USAGE));
     assert!(html.contains("role=\"status\""));
     assert!(!html.contains("<th scope=\"row\">"));
+}
+
+#[test]
+fn usage_styles_use_only_theme_tokens() {
+    let styles = css(USAGE_CSS);
+    let tokens = css(TOKENS_CSS);
+    assert!(!styles.contains('#'), "{USAGE_CSS} has a hard-coded colour");
+    for part in styles.split("var(--").skip(1) {
+        let token = part.split(')').next().unwrap();
+        assert!(
+            tokens.contains(&format!("--{token}:")),
+            "unknown token {token}"
+        );
+    }
+    // Numbers sit right in mono; the table scrolls sideways on narrow screens.
+    let cells = styles
+        .split('}')
+        .find(|rule| rule.contains(".usage-table td"))
+        .expect("no .usage-table td rule");
+    assert!(cells.contains("text-align: right"), "{cells}");
+    assert!(cells.contains("var(--mono)"), "{cells}");
+    let table = styles
+        .split('}')
+        .find(|rule| rule.contains(".usage-table"))
+        .expect("no .usage-table rule");
+    assert!(table.contains("overflow-x: auto"), "{table}");
+    // A refused count reads in --bad, never a fixed colour.
+    let refused = styles
+        .split('}')
+        .find(|rule| rule.contains(".usage-refused"))
+        .expect("no .usage-refused rule");
+    assert!(refused.contains("var(--bad)"), "{refused}");
+}
+
+#[test]
+fn every_usage_class_in_the_template_has_a_rule() {
+    let template = css(TEMPLATE);
+    let styles = css(USAGE_CSS);
+    let mut seen: Vec<&str> = Vec::new();
+    for part in template.split("class=\"").skip(1) {
+        let class = part.split('"').next().unwrap();
+        for name in class.split_whitespace() {
+            if name.starts_with("usage-") && !seen.contains(&name) {
+                seen.push(name);
+            }
+        }
+    }
+    assert_eq!(seen.len(), 3, "template has other usage classes: {seen:?}");
+    for name in seen {
+        assert!(
+            styles.contains(&format!(".{name}")),
+            "{name} has no rule in {USAGE_CSS}"
+        );
+    }
 }
