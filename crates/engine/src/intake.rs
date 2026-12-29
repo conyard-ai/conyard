@@ -42,6 +42,9 @@ pub struct Contract {
     pub can_wait: bool,
     #[serde(rename = "break")]
     pub break_with: Option<Break>,
+    /// Issue numbers that must be done before this task. Empty by default, left out when saved empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<i64>,
 }
 
 impl Contract {
@@ -71,6 +74,21 @@ impl Contract {
         for p in &c.paths {
             check_path(p)?;
         }
+        for &n in &c.after {
+            if n < 1 {
+                return Err(format!(
+                    "the task has `after` number {n}, but issue numbers start at 1"
+                ));
+            }
+        }
+        // Drop repeats, keeping the first.
+        let mut cleaned: Vec<i64> = Vec::new();
+        for n in &c.after {
+            if !cleaned.contains(n) {
+                cleaned.push(*n);
+            }
+        }
+        c.after = cleaned;
         Ok(c)
     }
 }
@@ -145,5 +163,46 @@ mod tests {
             err.contains("empty"),
             "the space-only path needs a reason: {err:?}"
         );
+    }
+
+    const BASE: &str = "kind='code'\ngoal='x'\ndone_when='y'\npaths=['a']\n";
+
+    #[test]
+    fn after_is_empty_without_the_field() {
+        let c = Contract::parse(BASE).unwrap();
+        assert!(c.after.is_empty());
+    }
+
+    #[test]
+    fn after_keeps_a_list_of_numbers() {
+        let text = format!("{BASE}after=[3, 1]\n");
+        let c = Contract::parse(&text).unwrap();
+        assert_eq!(c.after, vec![3, 1]);
+    }
+
+    #[test]
+    fn after_refuses_numbers_below_one_and_names_them() {
+        let err = Contract::parse(&format!("{BASE}after=[0]\n")).unwrap_err();
+        assert!(err.contains("0"), "the number 0 is not named in {err:?}");
+        assert!(err.contains("`after`"), "`after` is not named in {err:?}");
+    }
+
+    #[test]
+    fn after_drops_repeats_keeping_the_first() {
+        let text = format!("{BASE}after=[5, 2, 5, 2]\n");
+        let c = Contract::parse(&text).unwrap();
+        assert_eq!(c.after, vec![5, 2]);
+    }
+
+    #[test]
+    fn after_round_trips_through_saving() {
+        let text = format!("{BASE}after=[4, 7]\n");
+        let c = Contract::parse(&text).unwrap();
+        let saved = toml::to_string(&c).unwrap();
+        let back = Contract::parse(&saved).unwrap();
+        assert_eq!(back.after, vec![4, 7]);
+        // An empty list is left out of the saved text.
+        let empty = Contract::parse(BASE).unwrap();
+        assert!(!toml::to_string(&empty).unwrap().contains("after"));
     }
 }
