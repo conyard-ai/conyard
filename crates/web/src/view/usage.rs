@@ -90,8 +90,8 @@ pub fn row(used: &Used) -> Row<'_> {
         requests: grouped(used.usage.requests),
         refused: refused_text(used.usage.refused),
         any_refused: used.usage.refused > 0,
-        tokens_in: number(used.usage.tokens_in),
-        tokens_out: number(used.usage.tokens_out),
+        tokens_in: tokens(used.usage.tokens_in, used.unknown_runs),
+        tokens_out: tokens(used.usage.tokens_out, used.unknown_runs),
         cost: cost_text(used.cost),
     }
 }
@@ -115,6 +115,16 @@ fn grouped(n: u64) -> String {
         text.push(digit);
     }
     text
+}
+
+/// A run without a log makes a known sum only a lower bound.
+fn tokens(value: Option<u64>, unknown_runs: usize) -> String {
+    let known = number(value);
+    if value.is_some() && unknown_runs > 0 {
+        format!("at least {known}")
+    } else {
+        known
+    }
 }
 
 /// A known number reads as itself; unknown never reads as zero.
@@ -142,6 +152,7 @@ mod tests {
             attempts: 1,
             usage,
             cost,
+            unknown_runs: 0,
         }
     }
 
@@ -178,6 +189,13 @@ mod tests {
     fn long_numbers_are_grouped() {
         let read: Vec<String> = [0, 999, 1_000, 7_137_815].map(grouped).into();
         assert_eq!(read, ["0", "999", "1,000", "7,137,815"]);
+    }
+
+    #[test]
+    fn a_run_without_a_log_makes_the_tokens_a_lower_bound() {
+        assert_eq!(tokens(Some(1_200), 0), "1,200");
+        assert_eq!(tokens(Some(1_200), 2), "at least 1,200");
+        assert_eq!(tokens(None, 2), UNKNOWN);
     }
 
     #[test]
