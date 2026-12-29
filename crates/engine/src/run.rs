@@ -443,7 +443,7 @@ fn later_reason(stop: &Stop, progress: &Progress) -> Option<String> {
     if matches!(stop, Stop::Crash(_)) {
         return match progress.refusal {
             Some(Refusal::ProviderDown) => Some("the provider was down".into()),
-            Some(Refusal::TooFast) => Some("the provider was answering too fast".into()),
+            Some(Refusal::TooFast) => Some("the provider asked to slow down".into()),
             _ => None,
         };
     }
