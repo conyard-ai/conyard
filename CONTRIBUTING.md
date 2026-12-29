@@ -46,6 +46,12 @@ Record a finding as an issue first, before you start work.
 Solve each issue in its own task, with its own check, in order of priority.
 Only something that blocks everybody may be fixed at once, and it still gets its issue.
 
+## The right size
+
+One task changes one behaviour, that one sentence can describe. It touches one to three files with their tests, about 100 to 200 lines, and has at most five things to prove. In our runs, changes over 400 lines were never accepted, and smaller ones failed mostly because their task left something out.
+
+Split larger work into tasks that build on each other. Name every file, and say which existing test may change.
+
 ## Priorities
 
 | Label | Meaning | When |

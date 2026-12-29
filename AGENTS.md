@@ -13,3 +13,5 @@
 - Never name anyone's machines, hardware, servers, subscriptions or models. Write "local machine", "local model", "hosted model", "small" or "strong". Measurements of a private setup stay private; publish only what they mean for the project.
 - Every idea, bug and finding becomes an issue right away, also when it is not fixed now. Give it one priority label, an `area:` label and a milestone.
 - Work in this order: P0, then P1, then P2, then P3. Inside one priority, take issues that block others first.
+- A finding is recorded first and solved in its own task, not on the side. Only something that blocks everybody may be fixed at once, and it still gets its issue.
+- Keep tasks atomic: one behaviour, one to three files with its tests, about 100 to 200 changed lines, at most five things to prove. Split larger work before an agent starts, and name every file and every existing test that may change.
