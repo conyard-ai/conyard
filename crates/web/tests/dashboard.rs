@@ -75,14 +75,7 @@ fn seed(home: &Path) -> i64 {
     waiting
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
+/// `headers` is empty or ends with a line break.
 fn request(port: u16, method: &str, path: &str, headers: &str, body: &str) -> String {
     format!(
         "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n{headers}\r\n{body}"
@@ -138,7 +131,7 @@ async fn login(port: u16, token: &str, origin: &str) -> String {
             "POST",
             "/login",
             &format!(
-                "Origin: {origin}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}",
+                "Origin: {origin}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n",
                 form.len()
             ),
             &form,
@@ -180,10 +173,10 @@ async fn read_event(stream: &TcpStream, buf: &mut Vec<u8>) -> String {
 async fn whole_board() {
     let home = tempfile::tempdir().unwrap();
     let waiting = seed(home.path());
-    let port = free_port();
+    let listener = TcpListener::bind(address(0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
     let sources = auth::Sources::real();
     let token = auth::token(home.path(), &sources).unwrap();
-    let listener = TcpListener::bind(address(port)).await.unwrap();
     let state_home = home.path().to_path_buf();
     let state_token = token.clone();
     let server = tokio::spawn(async move {
