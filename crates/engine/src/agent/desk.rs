@@ -187,11 +187,18 @@ pub struct Desk {
 
 impl Desk {
     /// Starts `program`, which is this Conyard itself, as the desk for `setup.root`.
-    /// `tmp` is a folder for this desk alone; it is emptied first.
+    /// It makes a folder `desk` of its own in `tmp`, and replaces only that one.
     pub fn open(program: &Path, home: &Path, tmp: &Path, setup: &Setup) -> Result<Self, String> {
         let failed = |e: std::io::Error| format!("cannot start the tools of the agent: {e}");
-        crate::workspace::remove(tmp)?;
-        fs::create_dir_all(tmp).map_err(failed)?;
+        let tmp = tmp.join("desk");
+        crate::workspace::remove(&tmp)?;
+        fs::create_dir_all(&tmp).map_err(failed)?;
+        // The lock knows only real paths, and the rules of the tools follow no link.
+        let tmp = &tmp.canonicalize().map_err(failed)?;
+        let setup = &Setup {
+            root: setup.root.canonicalize().map_err(failed)?,
+            ..setup.clone()
+        };
         let own = tmp.join(NAME);
         fs::copy(program, &own).map_err(failed)?;
         let lock = Lock {

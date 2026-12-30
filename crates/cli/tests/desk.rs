@@ -40,6 +40,15 @@ mod needs_lock {
         }
         drop(desk);
 
+        // A project behind a link works too, and nothing else in the temporary folder is lost.
+        std::os::unix::fs::symlink(&root, base.join("link")).unwrap();
+        fs::write(base.join("tmp/mine"), "x").unwrap();
+        let mut desk = open(&setup(&base.join("link"))).unwrap();
+        let read = ask(&mut desk, "read", r#"{"path":"src/a.rs"}"#).unwrap();
+        assert!(read.unwrap().contains("fn two()"));
+        assert!(base.join("tmp/mine").exists());
+        drop(desk);
+
         // The rules of the tools are one door and the lock is the other. A made-up desk without
         // any rules shows that the lock holds by itself.
         let secret = base.join("secret").display().to_string();
