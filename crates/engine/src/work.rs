@@ -14,7 +14,7 @@ use crate::{
 use serde_json::Value;
 use std::{
     cell::RefCell,
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -278,8 +278,9 @@ fn work_loop(
 ) -> Result<bool, String> {
     let mut asked = Instant::now();
     let mut errors = Backoff::new();
+    let mut said = HashMap::new();
     if publish {
-        publish_proven(place, queue)?;
+        publish_proven(place, queue, &mut said, |line| println!("{line}"))?;
         sync_or_say(queue);
     }
     while !stopping() {
@@ -318,7 +319,7 @@ fn work_loop(
         }
         recover(place, queue)?;
         if publish {
-            publish_proven(place, queue)?;
+            publish_proven(place, queue, &mut said, |line| println!("{line}"))?;
         }
     }
     Ok(false)
@@ -331,23 +332,37 @@ fn sync_or_say(queue: &mut Queue) {
     }
 }
 
-fn publish_proven(place: &Place, queue: &mut Queue) -> Result<(), String> {
+/// Says why a proven task has no pull request once, until its message changes.
+fn publish_proven(
+    place: &Place,
+    queue: &mut Queue,
+    said: &mut HashMap<i64, String>,
+    mut say: impl FnMut(&str),
+) -> Result<(), String> {
     for task in queue.tasks()? {
         let open = queue.publication(task.id)?.is_some_and(|p| p.url.is_some());
         if task.state != State::Review || open {
+            said.remove(&task.id);
             continue;
         }
         match publish::publish(place, queue, task.id) {
             Ok(publish::Published::Url(url)) => {
-                println!("Task {} waits for your review: {url}\n", task.id)
+                said.remove(&task.id);
+                say(&format!("Task {} waits for your review: {url}\n", task.id))
             }
             // Another Conyard has this task; it will record the address.
             Ok(publish::Published::Busy) => {}
             // The result is safe in the queue, and `conyard publish` can try again.
-            Err(why) => println!(
-                "Task {} is proven, but has no pull request: {why}\n",
-                task.id
-            ),
+            Err(why) => {
+                if said.get(&task.id).is_some_and(|old| old == &why) {
+                    continue;
+                }
+                say(&format!(
+                    "Task {} is proven, but has no pull request: {why}\n",
+                    task.id
+                ));
+                said.insert(task.id, why);
+            }
         }
     }
     Ok(())
@@ -1919,6 +1934,69 @@ mod tests {
         assert!(
             !already_applied(root, &patch),
             "a changed patch must not count"
+        );
+    }
+
+    fn proven(f: &mut Fixture, key: &str) -> i64 {
+        let id = f.add(key);
+        let c = f.claim(id);
+        f.queue.step(&c, State::Checking).unwrap();
+        f.queue
+            .finish(
+                &c,
+                &Ending {
+                    state: State::Review,
+                    reason: None,
+                    session: None,
+                    patch: None,
+                    tokens_in: 0,
+                    tokens_out: 0,
+                },
+            )
+            .unwrap();
+        id
+    }
+
+    fn pass(f: &mut Fixture, said: &mut HashMap<i64, String>, lines: &mut Vec<String>) {
+        publish_proven(&f.place, &mut f.queue, said, |line| {
+            lines.push(line.to_string())
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn a_proven_task_says_why_it_waits_only_once_until_the_message_changes() {
+        let mut f = Fixture::new();
+        let mut waiting = Vec::new();
+        for n in 0..5 {
+            let id = proven(&mut f, &format!("t{n}"));
+            f.queue.reserve(id, "b", "c").unwrap();
+            waiting.push(id);
+        }
+        let sixth = proven(&mut f, "t5");
+        let mut said = HashMap::new();
+        let mut lines = Vec::new();
+
+        pass(&mut f, &mut said, &mut lines);
+        assert_eq!(lines.len(), 6, "{lines:?}");
+        assert!(
+            lines[5].contains("5 pull requests already wait for review"),
+            "{lines:?}"
+        );
+        assert!(lines[5].contains(&format!("Task {sixth}")), "{lines:?}");
+        pass(&mut f, &mut said, &mut lines);
+        assert_eq!(lines.len(), 6, "a message was printed again: {lines:?}");
+
+        // With room, the reason changes to the missing patch, and that is said once.
+        f.queue.decide(waiting[0], State::Merged, None).unwrap();
+        pass(&mut f, &mut said, &mut lines);
+        assert_eq!(lines.len(), 7, "{lines:?}");
+        assert!(lines[6].contains("the patch is gone"), "{lines:?}");
+        pass(&mut f, &mut said, &mut lines);
+        assert_eq!(
+            lines.len(),
+            7,
+            "the new message was printed again: {lines:?}"
         );
     }
 }
