@@ -19,6 +19,17 @@ use std::{
 
 /// Runs `git` or `gh` with the user's own settings and login, but without git hooks.
 pub fn tool(program: &str, args: &[&str], dir: &Path) -> Result<String, String> {
+    tool_until(program, args, dir, &|| false)
+}
+
+/// The same, but `stop` ends the command and all it started before the time limit.
+/// It then counts as out of time; whoever told it to stop knows the difference.
+pub fn tool_until(
+    program: &str,
+    args: &[&str],
+    dir: &Path,
+    stop: &dyn Fn() -> bool,
+) -> Result<String, String> {
     let mut all: Vec<&str> = Vec::new();
     if program == "git" {
         all.extend(["-c", "core.hooksPath=/dev/null"]);
@@ -28,7 +39,7 @@ pub fn tool(program: &str, args: &[&str], dir: &Path) -> Result<String, String> 
         ("GIT_TERMINAL_PROMPT", OsStr::new("0")),
         ("GH_PROMPT_DISABLED", OsStr::new("1")),
     ];
-    let out = process::run_env(program, &all, dir, &env, Duration::from_secs(90))
+    let out = process::run_until(program, &all, dir, &env, "", Duration::from_secs(90), stop)
         .map_err(|e| format!("cannot start {program}: {e}"))?;
     if out.code == Some(0) {
         Ok(out.stdout.trim().to_string())
@@ -176,7 +187,7 @@ pub fn publish(place: &Place, queue: &mut Queue, id: i64) -> Result<Published, S
                     commit: Some(&place_kept.commit),
                 };
                 // Not when a person was asked this before the start and said yes.
-                if let Some(question) = ask_needed(root, number, &own)?
+                if let Some(question) = ask_needed(root, number, &own, &|| false)?
                     && !queue.was_asked(id, &question)?
                 {
                     return Err(question);
@@ -235,10 +246,15 @@ pub struct OwnPr<'a> {
 /// Asks GitHub for the state of an issue and the pull requests that say they close it.
 /// `Ok(None)` means the work is still needed; `Ok(Some(question))` is the one plain
 /// question to ask a person, with the link; `Err` means the answer could not be read.
-pub fn ask_needed(root: &Path, number: &str, own: &OwnPr<'_>) -> Result<Option<String>, String> {
+pub fn ask_needed(
+    root: &Path,
+    number: &str,
+    own: &OwnPr<'_>,
+    stop: &dyn Fn() -> bool,
+) -> Result<Option<String>, String> {
     let fields = "state,url,closedByPullRequestsReferences";
     let args = ["issue", "view", number, "--json", fields];
-    still_needed(&tool("gh", &args, root)?, own)
+    still_needed(&tool_until("gh", &args, root, stop)?, own)
 }
 
 /// Reads one `gh issue view ... --json state,url,closedByPullRequestsReferences` answer.
@@ -624,6 +640,27 @@ mod tests {
         serde_json::json!({"author": {"login": author}, "state": state, "body": body,
             "labels": [{"name": "bug"}, {"name": "P1"}]})
         .to_string()
+    }
+
+    #[test]
+    fn a_stop_ends_a_slow_command_long_before_it_is_over() {
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = stop.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        let start = std::time::Instant::now();
+        let why = tool_until("/bin/sleep", &["30"], &std::env::temp_dir(), &|| {
+            stop.load(std::sync::atomic::Ordering::Relaxed)
+        })
+        .unwrap_err();
+        let elapsed = start.elapsed();
+        assert!(why.contains("sleep"), "{why}");
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "stop took {elapsed:?}, but the sleep was 30 s"
+        );
     }
 
     #[test]
