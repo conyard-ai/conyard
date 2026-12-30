@@ -476,8 +476,9 @@ mod tests {
     #[test]
     fn a_program_that_starts_new_ones_all_the_time_leaves_none_behind() {
         let dir = tempfile::tempdir().unwrap();
-        // Each child leaves the group and notes its id before it waits.
-        let script = "$|=1; while (1) { if (!fork) { setpgrp(0,0); open F, '>>', 'ids'; \
+        // The program itself leaves the group first, so pausing the group does not reach it.
+        // Each child does the same and notes its id before it waits.
+        let script = "$|=1; if (fork) { wait; exit } setpgrp(0,0); while (1) { if (!fork) { setpgrp(0,0); open F, '>>', 'ids'; \
                       syswrite F, \"$$\\n\"; close F; sleep 47; exit } select undef,undef,undef,0.01 }";
         let limit = Duration::from_secs(1);
         let out = run("/usr/bin/perl", &["-e", script], dir.path(), limit).unwrap();
