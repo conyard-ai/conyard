@@ -128,6 +128,8 @@ fn check_path(p: &str) -> Result<(), String> {
         "it is absolute"
     } else if p.split('/').any(|part| part == "..") {
         "it has a `..` part"
+    } else if crate::project::globs(&[p.to_owned()]).is_err() {
+        "it is not a valid pattern"
     } else {
         return Ok(());
     };
@@ -168,6 +170,22 @@ mod tests {
     #[test]
     fn relative_paths_with_globs_are_accepted() {
         for p in ["src/*.rs", "docs/", "src/a..b.rs"] {
+            let text = format!("kind='code'\ngoal='x'\ndone_when='y'\npaths=[{p:?}]\n");
+            let c = Contract::parse(&text).unwrap_or_else(|e| panic!("{p:?} was refused: {e}"));
+            assert_eq!(c.paths, [p]);
+        }
+    }
+
+    #[test]
+    fn broken_patterns_are_refused_and_good_ones_accepted() {
+        let parse = |s: &str| Contract::parse(s).unwrap_err();
+        let err = parse("kind='code'\ngoal='x'\ndone_when='y'\npaths=['src/[a.rs']\n");
+        assert!(
+            err.contains("src/[a.rs"),
+            "the entry is not named in {err:?}"
+        );
+        assert!(err.contains("`paths`"), "`paths` is not named in {err:?}");
+        for p in ["src/*.rs", "docs/", "src/[ab].rs"] {
             let text = format!("kind='code'\ngoal='x'\ndone_when='y'\npaths=[{p:?}]\n");
             let c = Contract::parse(&text).unwrap_or_else(|e| panic!("{p:?} was refused: {e}"));
             assert_eq!(c.paths, [p]);
