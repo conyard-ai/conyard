@@ -1,6 +1,6 @@
 //! The tool `outline`: the names and lines of functions and types in one file (docs/HARNESS.md, section 3).
 
-use std::{fs, path::Path};
+use std::path::Path;
 
 const MAX: usize = 300;
 const WIDTH: usize = 160;
@@ -14,8 +14,7 @@ enum Lang {
 
 /// The declarations of `path`, with line numbers and indentation, or an error for the model.
 pub fn outline(root: &Path, path: &str) -> Result<String, String> {
-    let place = super::place::inside(root, path)?;
-    let lang = match place.extension().and_then(|e| e.to_str()) {
+    let lang = match Path::new(path).extension().and_then(|e| e.to_str()) {
         Some("rs") => Lang::Rust,
         Some("py") => Lang::Python,
         Some("js" | "ts") => Lang::Js,
@@ -25,9 +24,7 @@ pub fn outline(root: &Path, path: &str) -> Result<String, String> {
             ));
         }
     };
-    let text = fs::read_to_string(&place).map_err(|_| {
-        format!("{path} could not be read; give a path to a text file in the project")
-    })?;
+    let (_, text) = super::place::text(root, path)?;
     let mut found = text
         .lines()
         .enumerate()
@@ -40,6 +37,11 @@ pub fn outline(root: &Path, path: &str) -> Result<String, String> {
     let rest = found.count();
     if rest > 0 {
         out.push(format!("and {rest} more"));
+    }
+    if out.is_empty() {
+        return Ok(format!(
+            "{path} has no functions or types; use the tool read"
+        ));
     }
     Ok(out.join("\n"))
 }
@@ -260,6 +262,24 @@ export default class Main {}
         );
         assert!(outline(&root, "../secret.rs").is_err());
         assert!(outline(&root, "link.rs").unwrap_err().contains("link"));
-        assert!(outline(&root, "missing.rs").unwrap_err().contains("read"));
+        assert!(
+            outline(&root, "missing.rs")
+                .unwrap_err()
+                .contains("does not exist")
+        );
+    }
+
+    #[test]
+    fn a_file_without_functions_says_so_and_a_folder_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.rs"), "// fn no\n").unwrap();
+        std::fs::create_dir(dir.path().join("b.rs")).unwrap();
+        assert!(
+            outline(dir.path(), "a.rs")
+                .unwrap()
+                .contains("no functions")
+        );
+        assert!(outline(dir.path(), "b.rs").unwrap_err().contains("folder"));
+        assert!(outline(dir.path(), "../a.rs").is_err());
     }
 }
