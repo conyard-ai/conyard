@@ -24,7 +24,6 @@ use crate::{
 use serde_json::json;
 use std::{
     cell::RefCell,
-    collections::BTreeSet,
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
@@ -315,7 +314,7 @@ pub fn execute(
         &mut progress,
     ) {
         // Told to stop while the checks waited for a place.
-        Ok((Err(_), _)) if told_to_stop() => (Err(Halt::Told), Vec::new()),
+        Err(_) if told_to_stop() => (Err(Halt::Told), Vec::new()),
         other => other?,
     };
     let reason = match &outcome {
@@ -425,7 +424,10 @@ fn attempt(
     progress: &mut Progress,
 ) -> Result<(Result<Accepted, Halt>, Vec<String>), String> {
     let ask = |why: String| Ok((Err(Halt::Ask(why)), Vec::new()));
-    let (baseline, shaky) = baseline(job)?;
+    let (baseline, shaky) = match baseline(job)? {
+        Ok(chosen) => chosen,
+        Err(why) => return ask(why),
+    };
     if baseline.tests.is_empty() && job.config.test_format != TestFormat::None {
         return ask("no test names could be read. unittest and pytest need -v in the check".into());
     }
@@ -622,8 +624,8 @@ fn later_reason(stop: &Stop, progress: &Progress) -> Option<String> {
 }
 
 /// Runs the checks on the untouched code, once more on a fresh copy when they fail.
-/// Both logs are kept. Never more than one extra run.
-fn baseline(job: &Job) -> Result<(Report, Vec<String>), String> {
+/// Both logs are kept. Never more than one extra run. The inner error is for a person.
+fn baseline(job: &Job) -> Result<Result<(Report, Vec<String>), String>, String> {
     let first = baseline_run(job, "check-baseline.log")?;
     let again = if first.passed || first.tests.is_empty() {
         None
@@ -631,7 +633,7 @@ fn baseline(job: &Job) -> Result<(Report, Vec<String>), String> {
         println!("The checks fail on the untouched code; running them once more.");
         Some(baseline_run(job, "check-baseline-again.log")?)
     };
-    choose_baseline(&first, again.as_ref())
+    Ok(choose_baseline(&first, again.as_ref()))
 }
 
 fn baseline_run(job: &Job, log: &str) -> Result<Report, String> {
@@ -642,7 +644,9 @@ fn baseline_run(job: &Job, log: &str) -> Result<Report, String> {
     Ok(report)
 }
 
-/// The baseline to work with, and every test that gave two different results.
+/// The baseline to work with, and every test that gave two different results. A test that is
+/// only in the second report gave one result: some runners stop at the first group of tests
+/// with a failure and never start the others. It stays, so the agent still may not break it.
 /// Pure: no files, no clock.
 fn choose_baseline(
     first: &Report,
@@ -667,10 +671,9 @@ fn choose_baseline(
     if !second.passed {
         return Err(ask());
     }
-    let names: BTreeSet<&String> = first.tests.keys().chain(second.tests.keys()).collect();
-    let shaky: Vec<String> = (names.iter())
-        .filter(|name| first.tests.get(**name) != second.tests.get(**name))
-        .map(|name| (*name).clone())
+    let shaky: Vec<String> = (first.tests.iter())
+        .filter(|(name, status)| second.tests.get(*name) != Some(*status))
+        .map(|(name, _)| name.clone())
         .collect();
     let mut baseline = second.clone();
     for name in &shaky {
@@ -1479,6 +1482,17 @@ mod tests {
             shaky_flag(&["a".into(), "b".into()]),
             "2 tests gave two results on the same code: a, b"
         );
+    }
+
+    #[test]
+    fn tests_that_did_not_run_the_first_time_stay_in_the_baseline() {
+        use check::Status::{Fail, Pass};
+        let first = baseline_report(false, &[("a", Fail), ("gone", Pass)]);
+        let second = baseline_report(true, &[("a", Pass), ("later group", Pass)]);
+        let (chosen, shaky) = choose_baseline(&first, Some(&second)).unwrap();
+        assert_eq!(shaky, ["a", "gone"]);
+        assert_eq!(chosen.tests.len(), 1);
+        assert_eq!(chosen.tests["later group"], Pass);
     }
 
     #[test]
