@@ -30,6 +30,7 @@ pub mod secrets;
 pub mod services;
 pub mod settings;
 pub mod setup;
+pub mod slots;
 pub mod sources;
 pub mod story;
 pub mod usage;

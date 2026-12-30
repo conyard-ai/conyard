@@ -101,6 +101,24 @@ impl Default for Reviews {
     }
 }
 
+/// `[work]`: how much runs at once. The defaults stand only here.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Work {
+    /// Checks of all tasks that run at the same moment on this computer.
+    pub checks_at_once: usize,
+}
+
+impl Default for Work {
+    fn default() -> Self {
+        // One check often keeps several processors busy by itself.
+        let processors = std::thread::available_parallelism().map_or(1, |n| n.get());
+        Self {
+            checks_at_once: (processors / 4).max(1),
+        }
+    }
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
@@ -110,6 +128,8 @@ pub struct Settings {
     pub providers: Vec<Provider>,
     #[serde(default)]
     pub reviews: Reviews,
+    #[serde(default)]
+    pub work: Work,
 }
 
 /// `provider/model`, where the model may hold more slashes.
@@ -155,6 +175,14 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn at_least_one_check_may_run_and_the_file_can_say_how_many() {
+        let usual: Settings = toml::from_str("").unwrap();
+        assert!(usual.work.checks_at_once >= 1);
+        let set: Settings = toml::from_str("[work]\nchecks_at_once = 3\n").unwrap();
+        assert_eq!(set.work.checks_at_once, 3);
+    }
 
     #[test]
     fn a_new_user_has_approved_nothing() {

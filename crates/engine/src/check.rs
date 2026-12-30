@@ -4,6 +4,7 @@ use crate::{
     lock::{self, Lock},
     process,
     project::{Config, TestFormat},
+    slots::Slots,
     workspace::remove,
 };
 use std::{
@@ -170,8 +171,16 @@ pub fn tidy(
     Ok(None)
 }
 
-/// Runs every check on `files`. `tmp` is emptied first.
-pub fn run(config: &Config, home: &Path, files: &Path, tmp: &Path) -> Result<Report, String> {
+/// Runs every check on `files`. `tmp` is emptied first. Waiting for a place comes before the
+/// time limit of each check starts.
+pub fn run(
+    config: &Config,
+    home: &Path,
+    files: &Path,
+    tmp: &Path,
+    slots: &Slots,
+) -> Result<Report, String> {
+    let _place = slots.take()?;
     let lock = check_lock(home, files, tmp)?;
     let start = Instant::now();
     let mut report = Report {

@@ -14,7 +14,11 @@ use std::{
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::Stdio,
-    sync::mpsc::{self, RecvTimeoutError},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+        mpsc::{self, RecvTimeoutError},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -137,6 +141,13 @@ pub struct OpenCode<'a> {
     /// What must not leave the attempt: hidden in everything the agent says.
     pub secrets: Secrets,
     pub told_to_stop: &'a (dyn Fn() -> bool + Sync),
+    /// Milliseconds the checks waited for a place. They are no time of the agent.
+    pub waited: Arc<AtomicU64>,
+}
+
+/// Whether the agent used up its time. Waiting for a place to run the checks is not its fault.
+fn is_over(passed: Duration, waited: Duration, limit: Duration) -> bool {
+    passed.saturating_sub(waited) > limit
 }
 
 /// Where the agent's processes are listed while it runs.
@@ -225,11 +236,13 @@ impl OpenCode<'_> {
         });
 
         let (start, mut heard, mut looked) = (Instant::now(), Instant::now(), Instant::now());
+        let waited = || Duration::from_millis(self.waited.load(Ordering::Relaxed));
+        let (waited_before, mut waited_when_heard) = (waited(), waited());
         let mut exit = None;
         let stop = loop {
             match lines.recv_timeout(Duration::from_millis(100)) {
                 Ok(line) => {
-                    heard = Instant::now();
+                    (heard, waited_when_heard) = (Instant::now(), waited());
                     let line = self.secrets.hide(&line);
                     let _ = writeln!(log, "{line}");
                     if let Some(stop) = progress.read(&line) {
@@ -253,10 +266,10 @@ impl OpenCode<'_> {
             if (self.told_to_stop)() {
                 break Stop::Told;
             }
-            if start.elapsed() > self.time_limit {
+            if is_over(start.elapsed(), waited() - waited_before, self.time_limit) {
                 break Stop::Time;
             }
-            if heard.elapsed() > self.silence {
+            if is_over(heard.elapsed(), waited() - waited_when_heard, self.silence) {
                 break Stop::Silence;
             }
         };
@@ -562,6 +575,16 @@ mod tests {
             assert_eq!(p.read(line), None);
             assert_eq!(p.refusal, expected, "{line}");
         }
+    }
+
+    #[test]
+    fn waiting_for_a_place_is_no_time_of_the_agent() {
+        let s = Duration::from_secs;
+        assert!(!is_over(s(10), s(0), s(10)));
+        assert!(is_over(s(11), s(0), s(10)));
+        assert!(!is_over(s(70), s(60), s(10)));
+        assert!(is_over(s(71), s(60), s(10)));
+        assert!(!is_over(s(1), s(2), s(10)));
     }
 
     fn tool_use(tool: &str, command: &str) -> String {
