@@ -427,8 +427,7 @@ pub fn sync_changes(queue: &mut Queue) -> Result<SyncChanges, String> {
         if task.state != State::Review {
             continue;
         }
-        // An error of our own database is serious and ends it. One of GitHub or of a
-        // project belongs to this task only.
+        // One of GitHub or of a project belongs to this task only.
         let Some(url) = queue.publication(task.id)?.and_then(|p| p.url) else {
             continue;
         };
@@ -440,11 +439,18 @@ pub fn sync_changes(queue: &mut Queue) -> Result<SyncChanges, String> {
             }
         };
         // Approval is a fact about the pull request; the task stays in review.
-        queue.record_review(task.id, view.review, &view.reviewers)?;
+        let mut saved = queue.record_review(task.id, view.review, &view.reviewers);
         // The user decided on GitHub; this only records it.
-        if let Some(to) = to {
-            queue.decide(task.id, to, Some(&url))?;
-            changes.push((task.id, to));
+        if let (Ok(()), Some(to)) = (&saved, to) {
+            saved = queue.decide(task.id, to, Some(&url));
+            if saved.is_ok() {
+                changes.push((task.id, to));
+            }
+        }
+        // An error of our own database is serious and ends it, but what went through is told.
+        if let Err(why) = saved {
+            errors.push((task.id, why));
+            break;
         }
     }
     Ok((changes, errors))
@@ -458,7 +464,7 @@ pub fn sync(queue: &mut Queue) -> Result<(), String> {
     }
     // One message for all, so that a loop can say it once.
     let errors: Vec<String> = (errors.iter())
-        .map(|(id, why)| format!("Task {id} could not be read: {why}"))
+        .map(|(id, why)| format!("Task {id} could not be synced: {why}"))
         .collect();
     if errors.is_empty() {
         Ok(())
