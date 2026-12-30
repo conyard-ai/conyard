@@ -5,7 +5,6 @@ use crate::view::parts;
 
 /// Every event kind `queue.rs` writes: the six lifecycle kinds and all nine states.
 pub const KNOWN_KINDS: [&str; 15] = [
-    "postponed",
     "added",
     "proposed",
     "queued",
@@ -20,6 +19,7 @@ pub const KNOWN_KINDS: [&str; 15] = [
     "pull_request",
     "reviewed",
     "updated",
+    "postponed",
 ];
 
 /// Plain text word for a kind; unknown kinds keep their own word instead of panicking.
