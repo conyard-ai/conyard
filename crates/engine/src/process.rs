@@ -78,6 +78,20 @@ pub fn run_input(
     input: &str,
     limit: Duration,
 ) -> io::Result<Output> {
+    run_until(program, args, dir, env, input, limit, &|| false)
+}
+
+/// The same, but `stop` may end the program and all it started before the limit.
+/// It then counts as out of time; whoever told it to stop knows the difference.
+pub fn run_until(
+    program: &str,
+    args: &[&str],
+    dir: &Path,
+    env: &[(&str, &OsStr)],
+    input: &str,
+    limit: Duration,
+    stop: &dyn Fn() -> bool,
+) -> io::Result<Output> {
     let mut child = command(program, args, dir, env)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -93,10 +107,11 @@ pub fn run_input(
     let stderr = collect(child.stderr.take().expect("stderr is piped"));
 
     let start = Instant::now();
+    let over = || start.elapsed() > limit || stop();
     let mut timed_out = false;
     // Wait without reaping, so the group id cannot be reused before the kill.
     while !stdout.is_finished() || !stderr.is_finished() {
-        if start.elapsed() > limit {
+        if over() {
             timed_out = true;
             break;
         }
@@ -110,7 +125,7 @@ pub fn run_input(
         if let Some(status) = child.try_wait()? {
             break status;
         }
-        if start.elapsed() > limit && !timed_out {
+        if !timed_out && over() {
             timed_out = true;
             kill_group(child.id());
         }
@@ -278,6 +293,32 @@ mod tests {
         assert!(out.timed_out);
         // The background sleep holds the output open, so returning proves it is gone.
         assert!(start.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_stop_ends_the_whole_group_before_the_limit() {
+        let limit = Duration::from_secs(60);
+        // The second one has closed its output, so only the program itself is waited for.
+        for script in [
+            "sleep 47 & echo $!; : > ready; wait",
+            "echo $$; exec >&- 2>&-; : > ready; sleep 47",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let ready = dir.path().join("ready");
+            let stop = || ready.exists();
+            let start = Instant::now();
+            let args = ["-c", script];
+            let out = run_until("/bin/sh", &args, dir.path(), &[], "", limit, &stop).unwrap();
+            assert!(out.timed_out && out.code.is_none());
+            let pid: u32 = out.stdout.trim().parse().unwrap();
+            assert!(start.elapsed() < Duration::from_secs(20));
+            // A killed child may still be listed for a moment.
+            let gone = (0..50).any(|_| {
+                thread::sleep(Duration::from_millis(20));
+                started(pid).is_none()
+            });
+            assert!(gone, "{pid} is still there");
+        }
     }
 
     #[test]

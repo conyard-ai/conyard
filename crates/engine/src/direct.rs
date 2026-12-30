@@ -101,6 +101,16 @@ impl Endpoint {
         body: &Value,
         limit: Duration,
     ) -> Result<(Value, Vec<(String, String)>), Failure> {
+        self.send_until(body, limit, &|| false)
+    }
+
+    /// The same, but `stop` ends the request, and with it the connection, before the limit.
+    pub fn send_until(
+        &self,
+        body: &Value,
+        limit: Duration,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<(Value, Vec<(String, String)>), Failure> {
         let secrets = Secrets::new(self.key.clone());
         let fail = |refusal, why: &str, headers| Failure {
             refusal,
@@ -128,7 +138,7 @@ impl Endpoint {
             "-",
         ];
         let limit = limit + Duration::from_secs(5);
-        let out = process::run_input(CURL, &args, Path::new("/"), &[], &config, limit)
+        let out = process::run_until(CURL, &args, Path::new("/"), &[], &config, limit, stop)
             .map_err(|e| fail(Refusal::Unknown, &format!("cannot start curl: {e}"), vec![]))?;
         let headers = headers(&out.stderr, &secrets);
         if out.code != Some(0) {
@@ -434,6 +444,31 @@ mod tests {
                 (&asked["model"], &asked["max_tokens"]),
                 (&json!("made-up/model"), &json!(5))
             );
+        }
+
+        #[test]
+        fn a_stop_ends_the_request_and_its_connection() {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let base = format!("http://{}/v1", listener.local_addr().unwrap());
+            let (send, seen) = mpsc::channel();
+            thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = stream.read(&mut [0; 1]);
+                let _ = send.send("asked");
+                // Never answers. Reading ends only when the other side is gone.
+                let _ = stream.read_to_end(&mut Vec::new());
+                let _ = send.send("gone");
+            });
+            let asked = std::cell::Cell::new(false);
+            let stop = || {
+                asked.set(asked.get() || seen.try_recv().is_ok());
+                asked.get()
+            };
+            let start = std::time::Instant::now();
+            let limit = Duration::from_secs(60);
+            let answer = endpoint(&base, None).send_until(&json!({}), limit, &stop);
+            assert!(answer.is_err() && start.elapsed() < Duration::from_secs(20));
+            assert_eq!(seen.recv_timeout(LIMIT), Ok("gone"));
         }
 
         #[test]
