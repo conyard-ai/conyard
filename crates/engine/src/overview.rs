@@ -311,12 +311,17 @@ fn step_lines_of_log(dir: &Path) -> Vec<String> {
     let Ok(len) = file.metadata().map(|m| m.len()) else {
         return Vec::new();
     };
-    let start = len.saturating_sub(STEP_LOG_BYTES);
+    // One byte more, so a line that begins exactly at the limit is seen to be whole.
+    let start = len.saturating_sub(STEP_LOG_BYTES + 1);
     if file.seek(SeekFrom::Start(start)).is_err() {
         return Vec::new();
     }
     let mut bytes = Vec::new();
-    if file.take(STEP_LOG_BYTES).read_to_end(&mut bytes).is_err() {
+    if file
+        .take(STEP_LOG_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
         return Vec::new();
     }
     if start > 0 {
@@ -825,5 +830,28 @@ mod tests {
             recent_step_texts(dir.path()),
             vec!["edit src/one.rs", "read src/two.rs", "says done"]
         );
+    }
+
+    #[test]
+    fn a_line_that_begins_exactly_at_the_limit_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let step = |path: &str, fill: usize| {
+            let output = "x".repeat(fill);
+            format!(
+                r#"{{"type":"tool_use","timestamp":1000,"part":{{"tool":"read","state":{{"input":{{"path":"{path}"}},"output":"{output}"}}}}}}"#
+            ) + "\n"
+        };
+        let empty = step("whole.rs", 0).len();
+        let whole = step("whole.rs", STEP_LOG_BYTES as usize - empty);
+        assert_eq!(whole.len() as u64, STEP_LOG_BYTES);
+        let log = dir.path().join("events.jsonl");
+        fs::write(&log, step("before.rs", 10) + &whole).unwrap();
+        let lines = step_lines_of_log(dir.path());
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("whole.rs"), "{lines:?}");
+        // One byte longer, and its beginning is cut off.
+        let longer = step("whole.rs", STEP_LOG_BYTES as usize - empty + 1);
+        fs::write(&log, step("before.rs", 10) + &longer).unwrap();
+        assert!(step_lines_of_log(dir.path()).is_empty());
     }
 }
