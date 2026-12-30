@@ -1,4 +1,12 @@
 //! What an attempt needs from an agent (PLAN section 7): start, and go on.
+//! Below it grows Conyard's own agent (docs/HARNESS.md). Nothing uses it yet.
+
+pub mod edit;
+pub mod outline;
+pub mod place;
+pub mod read;
+pub mod search;
+pub mod talk;
 
 use crate::runner::{Progress, Stop};
 
