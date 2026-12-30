@@ -1259,7 +1259,7 @@ pub fn show(id: i64) -> Result<(), String> {
         let merged = overview::merged_issues(Some(&queue), &summaries);
         let reasons = overview::wait_reasons(&queue.tasks()?, &merged, unix_now());
         if let Some(line) = wait_line(reasons.get(&id)) {
-            println!("{line}");
+            println!("{}", clean(&line));
         }
     }
     if let Some(why) = &t.reason {
