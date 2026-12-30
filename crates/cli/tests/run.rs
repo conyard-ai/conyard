@@ -545,6 +545,40 @@ mod needs_lock {
         );
     }
 
+    /// The first 8 characters of the commit that is checked out in the project folder.
+    fn short_head(s: &Setup) -> String {
+        let out = Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(s.dir.path().join("project"))
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()[..8].to_string()
+    }
+
+    #[test]
+    fn check_names_its_branch_and_commit() {
+        let s = Setup::new("fix");
+        s.enable();
+        let main = short_head(&s);
+        let out = s.conyard(&["check"]);
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let first = format!("Checking main at {main}.");
+        assert_eq!(text.lines().next(), Some(first.as_str()), "{text}");
+        assert!(!text.contains("is not part of this check"), "{text}");
+
+        // On another branch with a commit of its own, the checked-out commit is not part of the check.
+        s.git(&["checkout", "-q", "-b", "feature"]);
+        s.write("project/notes.txt", "other work\n");
+        s.commit();
+        let feature = short_head(&s);
+        let out = s.conyard(&["check"]);
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let second = format!("Your checked-out commit {feature} is not part of this check.");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.first(), Some(&first.as_str()), "{text}");
+        assert_eq!(lines.get(1), Some(&second.as_str()), "{text}");
+    }
+
     #[test]
     fn a_hanging_check_stops_at_its_limit_and_leaves_no_process() {
         let s = Setup::new("fix");

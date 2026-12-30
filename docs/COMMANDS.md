@@ -48,7 +48,7 @@ conyard enable
 
 ### conyard check
 
-Run a project's checks in the lock, without an agent.
+Run a project's checks in the lock, without an agent. The checks run on a clean copy of the project's main branch, not on your working folder. The first line names the branch and the first 8 characters of its commit. If your folder is on another commit, a second line says that your checked-out commit is not part of this check. Uncommitted changes are not checked either.
 ```sh
 conyard check
 ```
