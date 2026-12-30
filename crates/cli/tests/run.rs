@@ -792,10 +792,23 @@ esac
         let off =
             "[[workers]]\nname='off'\ncli='opencode'\nmodel='no-such-provider/m'\nlocal=true\n";
         fs::write(&file, format!("{off}{working}")).unwrap();
-        let named = s.conyard(&["run", "../task.toml", "--worker", "off"]);
+        s.write(
+            "home/opencode.json",
+            r#"{"providers":{"no-such-provider":{"settings":{"baseURL":"http://127.0.0.1:9"}}}}"#,
+        );
+        let conyard = |args: &[&str]| {
+            Command::new(env!("CARGO_BIN_EXE_conyard"))
+                .args(args)
+                .current_dir(s.dir.path().join("project"))
+                .env("HOME", s.dir.path().join("home"))
+                .env("CONYARD_HOME", s.dir.path().join("home"))
+                .output()
+                .unwrap()
+        };
+        let named = conyard(&["run", "../task.toml", "--worker", "off"]);
         assert_eq!(named.status.code(), Some(2));
         assert!(text(&named).contains("off does not answer"));
-        let out = text(&s.conyard(&["run", "../task.toml"]));
+        let out = text(&conyard(&["run", "../task.toml"]));
         assert!(out.contains("VERIFIED") && out.contains("fake ·"), "{out}");
     }
 

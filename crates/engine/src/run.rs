@@ -96,9 +96,11 @@ impl Place {
                 Reply::Ready => Ok(worker),
                 Reply::Refused => Err(refused(worker)),
                 Reply::Silent => Err(None),
+                Reply::NotSetUp => Err(Some(runner::NOT_SET_UP.into())),
             };
         }
         let mut silent = false;
+        let mut unset = false;
         for worker in self.settings.workers.iter().filter(|w| able(w)) {
             match ask(worker) {
                 Reply::Ready => return Ok(worker),
@@ -106,10 +108,15 @@ impl Place {
                 Reply::Refused => return Err(refused(worker)),
                 // A machine of the user costs nothing, but it may be off. Then the next works.
                 Reply::Silent => silent = true,
+                // Not set up needs fixing too, but never stops trying the next worker.
+                Reply::NotSetUp => unset = true,
             }
         }
         if silent {
             return Err(None);
+        }
+        if unset {
+            return Err(Some(runner::NOT_SET_UP.into()));
         }
         Err(Some(
             "no approved model can work now. Choose one with `conyard setup`".into(),
@@ -121,7 +128,8 @@ impl Place {
         if !worker.local {
             return Reply::Ready;
         }
-        LocalProvider::read(&self.home, &worker.model).map_or(Reply::Silent, |p| p.ask(&self.home))
+        LocalProvider::read(&self.home, &worker.model)
+            .map_or(Reply::NotSetUp, |p| p.ask(&self.home))
     }
 
     pub fn run_dir(&self, task: i64, n: i64) -> PathBuf {
@@ -1047,6 +1055,110 @@ mod tests {
         assert!(
             !prompt.contains("What the project knows about this task"),
             "{prompt}"
+        );
+    }
+
+    #[test]
+    fn place_replies_with_one_plain_setup_reason_and_never_a_key() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join("opencode.json");
+        let secret = "made-up-key-for-this-test";
+        let place = |text: &str| Place {
+            home: home.path().into(),
+            conyard_home: home.path().into(),
+            settings: toml::from_str(text).unwrap(),
+        };
+        let local = "[[workers]]\nname='mine'\ncli='opencode'\nmodel='mine/m'\nlocal=true\n";
+        let ask = || {
+            let place = place(local);
+            let worker = place.settings.approved("mine").unwrap();
+            (
+                place.reply(worker),
+                place.worker_or_later(Some("mine")).map(|w| w.name.clone()),
+            )
+        };
+        let why = Some(runner::NOT_SET_UP.into());
+
+        assert_eq!(ask(), (Reply::NotSetUp, Err(why.clone())));
+        fs::write(&config, format!("bad {secret} json")).unwrap();
+        assert_eq!(ask(), (Reply::NotSetUp, Err(why.clone())));
+        fs::write(
+            &config,
+            format!(r#"{{"providers":{{"other":{{"settings":{{"apiKey":"{secret}"}}}}}}}}"#),
+        )
+        .unwrap();
+        assert_eq!(ask(), (Reply::NotSetUp, Err(why.clone())));
+        fs::write(
+            &config,
+            format!(r#"{{"providers":{{"mine":{{"settings":{{"apiKey":"{secret}"}}}}}}}}"#),
+        )
+        .unwrap();
+        assert_eq!(ask(), (Reply::NotSetUp, Err(why)));
+        assert!(!runner::NOT_SET_UP.contains(secret));
+
+        fs::write(
+            &config,
+            format!(
+                r#"{{"providers":{{"mine":{{"settings":{{"baseURL":"http://127.0.0.1:9","apiKey":"{secret}"}}}}}}}}"#
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            ask(),
+            (Reply::Silent, Err(None)),
+            "a server that is off is silent"
+        );
+    }
+
+    #[test]
+    fn a_not_set_up_worker_asks_at_once_and_never_hides_a_silent_one() {
+        let place = |text: &str| Place {
+            home: "/".into(),
+            conyard_home: "/".into(),
+            settings: toml::from_str(text).unwrap(),
+        };
+        let off = "[[workers]]\nname='off'\ncli='opencode'\nmodel='a/b'\nlocal=true\n";
+        let unset = "[[workers]]\nname='unset'\ncli='opencode'\nmodel='c/d'\nlocal=true\n";
+        let hosted = "[[workers]]\nname='hosted'\ncli='opencode'\nmodel='e/f'\n";
+        let why = Some(runner::NOT_SET_UP.into());
+
+        let p = place(unset);
+        assert_eq!(
+            p.choose_or_later(Some("unset"), |_| Reply::NotSetUp)
+                .unwrap_err(),
+            why
+        );
+
+        let asked = std::cell::RefCell::new(Vec::new());
+        let chosen = place(&format!("{unset}{hosted}"))
+            .choose_or_later(None, |w| {
+                asked.borrow_mut().push(w.name.clone());
+                if w.local {
+                    Reply::NotSetUp
+                } else {
+                    Reply::Ready
+                }
+            })
+            .map(|w| w.name.clone());
+        assert_eq!(chosen, Ok("hosted".into()));
+        assert_eq!(asked.into_inner(), vec!["unset", "hosted"]);
+
+        for order in [format!("{off}{unset}"), format!("{unset}{off}")] {
+            let p = place(&order);
+            let chosen = p.choose_or_later(None, |w| {
+                if w.name == "off" {
+                    Reply::Silent
+                } else {
+                    Reply::NotSetUp
+                }
+            });
+            assert_eq!(chosen.map(|w| w.name.clone()), Err(None), "{order}");
+        }
+
+        let p = place(unset);
+        assert_eq!(
+            p.choose_or_later(None, |_| Reply::NotSetUp).unwrap_err(),
+            why
         );
     }
 }

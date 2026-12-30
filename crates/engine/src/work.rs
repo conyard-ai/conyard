@@ -1175,9 +1175,14 @@ mod tests {
     #[test]
     fn waiting_for_one_worker_does_not_need_it_to_answer() {
         let mut f = Fixture::new();
-        // A local worker without any server counts as switched off.
+        // A local worker whose server is off counts as switched off.
         let text = "[[workers]]\nname='mine'\ncli='opencode'\nmodel='a/b'\nlocal=true\n";
         f.place.settings = toml::from_str(text).unwrap();
+        fs::write(
+            f.place.home.join("opencode.json"),
+            r#"{"providers":{"a":{"settings":{"baseURL":"http://127.0.0.1:9"}}}}"#,
+        )
+        .unwrap();
         assert!(f.place.worker(Some("mine")).is_err());
         let found = named(&f.place, Some("mine")).unwrap();
         assert_eq!(found, Some(("mine".into(), "a/b".into())));
@@ -1188,10 +1193,15 @@ mod tests {
     #[test]
     fn adding_waits_only_when_the_named_worker_is_silent() {
         let mut f = Fixture::new();
-        // A local worker with no provider configured does not answer.
+        // A local worker whose server is off does not answer.
         f.place.settings =
             toml::from_str("[[workers]]\nname='mine'\ncli='opencode'\nmodel='a/b'\nlocal=true\n")
                 .unwrap();
+        fs::write(
+            f.place.home.join("opencode.json"),
+            r#"{"providers":{"a":{"settings":{"baseURL":"http://127.0.0.1:9"}}}}"#,
+        )
+        .unwrap();
         assert_eq!(worker_waits(&f.place, Some("mine")), Ok(true));
         assert!(
             worker_waits(&f.place, Some("nobody"))
@@ -1229,10 +1239,15 @@ mod tests {
     #[test]
     fn a_silent_named_worker_waits_in_the_queue_and_tries_again() {
         let mut f = Fixture::new();
-        // A local worker with no provider configured does not answer.
+        // A local worker whose server is off does not answer.
         f.place.settings =
             toml::from_str("[[workers]]\nname='mine'\ncli='opencode'\nmodel='a/b'\nlocal=true\n")
                 .unwrap();
+        fs::write(
+            f.place.home.join("opencode.json"),
+            r#"{"providers":{"a":{"settings":{"baseURL":"http://127.0.0.1:9"}}}}"#,
+        )
+        .unwrap();
         let id = f.add_for("silent", Some("mine"));
         let before = unix_now();
         for (n, secs) in [(1, 60), (2, 120)] {
@@ -1268,6 +1283,11 @@ mod tests {
         f.place.settings =
             toml::from_str("[[workers]]\nname='mine'\ncli='opencode'\nmodel='a/b'\nlocal=true\n")
                 .unwrap();
+        fs::write(
+            f.place.home.join("opencode.json"),
+            r#"{"providers":{"a":{"settings":{"baseURL":"http://127.0.0.1:9"}}}}"#,
+        )
+        .unwrap();
         for (key, only, words) in [
             ("any", None, "no worker answers"),
             ("only", Some("mine"), "mine does not answer"),
@@ -1288,6 +1308,11 @@ mod tests {
         f.place.settings =
             toml::from_str("[[workers]]\nname='mine'\ncli='opencode'\nmodel='a/b'\nlocal=true\n")
                 .unwrap();
+        fs::write(
+            f.place.home.join("opencode.json"),
+            r#"{"providers":{"a":{"settings":{"baseURL":"http://127.0.0.1:9"}}}}"#,
+        )
+        .unwrap();
         let first = f.add_for("first", Some("mine"));
         let second = f.add_for("second", Some("mine"));
         for id in [first, second] {

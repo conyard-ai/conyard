@@ -280,7 +280,13 @@ pub enum Reply {
     Refused,
     /// Nothing usable answers there, for example because it was stopped on purpose.
     Silent,
+    /// The local worker is not set up in `opencode.json`.
+    NotSetUp,
 }
+
+/// One plain reason for `Reply::NotSetUp`. It names what is missing, never a key.
+pub const NOT_SET_UP: &str =
+    "opencode.json is missing or broken, has no such provider, or the provider has no address";
 
 /// What to tell the user about `Reply::Refused`. It never holds the key.
 pub const LOGIN_REFUSED: &str =
@@ -298,12 +304,13 @@ impl LocalProvider {
             .split_once('/')
             .ok_or("the model needs the form provider/model")?;
         let path = home.join("opencode.json");
-        let text = std::fs::read_to_string(&path)
-            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        // One plain reason, naming what is missing and never a key or a home path.
+        let text =
+            std::fs::read_to_string(&path).map_err(|_| "opencode.json is missing".to_string())?;
         let config: Value = serde_json::from_str(&text)
-            .map_err(|_| format!("{} is not valid JSON", path.display()))?;
+            .map_err(|_| "opencode.json is not valid JSON".to_string())?;
         match &config["providers"][name] {
-            Value::Null => Err(format!("{} has no provider {name}", path.display())),
+            Value::Null => Err(format!("opencode.json has no provider {name}")),
             entry => Ok(LocalProvider {
                 name: name.into(),
                 entry: entry.clone(),
@@ -345,7 +352,7 @@ impl LocalProvider {
     /// Asks for the list of models, with the user's key when the entry has one.
     pub fn ask(&self, dir: &Path) -> Reply {
         let Some(base) = self.address() else {
-            return Reply::Silent;
+            return Reply::NotSetUp;
         };
         let models = format!("{base}/models");
         let mut args = vec!["-s", "-o", "/dev/null", "-w", "%{http_code}"];
@@ -427,6 +434,54 @@ mod tests {
         assert_eq!(mine.ask(home.path()), Reply::Silent, "nothing listens here");
         assert!(LocalProvider::read(home.path(), "missing/m").is_err());
         assert!(LocalProvider::read(home.path(), "no-slash").is_err());
+    }
+
+    #[test]
+    fn a_local_worker_that_is_not_set_up_says_what_is_missing_and_never_a_key() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join("opencode.json");
+        let secret = "made-up-key-for-this-test";
+        let ask = || {
+            LocalProvider::read(home.path(), "mine/m")
+                .map_or(Reply::NotSetUp, |p| p.ask(home.path()))
+        };
+        assert_eq!(ask(), Reply::NotSetUp, "no opencode.json");
+        assert_eq!(
+            LocalProvider::read(home.path(), "no-slash").err().unwrap(),
+            "the model needs the form provider/model"
+        );
+
+        // No address, broken JSON, and no such provider: never silence, never a key.
+        std::fs::write(
+            &config,
+            format!(r#"{{"providers":{{"mine":{{"settings":{{"apiKey":"{secret}"}}}}}}}}"#),
+        )
+        .unwrap();
+        assert_eq!(ask(), Reply::NotSetUp);
+        std::fs::write(&config, format!("bad {secret} json")).unwrap();
+        assert_eq!(ask(), Reply::NotSetUp);
+        std::fs::write(
+            &config,
+            format!(r#"{{"providers":{{"other":{{"settings":{{"apiKey":"{secret}"}}}}}}}}"#),
+        )
+        .unwrap();
+        assert_eq!(ask(), Reply::NotSetUp);
+        for word in ["opencode.json", "provider", "address"] {
+            assert!(
+                NOT_SET_UP.contains(word),
+                "{word} is missing in {NOT_SET_UP}"
+            );
+        }
+        assert!(!NOT_SET_UP.contains(secret));
+
+        std::fs::write(
+            &config,
+            format!(
+                r#"{{"providers":{{"mine":{{"settings":{{"baseURL":"http://127.0.0.1:9","apiKey":"{secret}"}}}}}}}}"#
+            ),
+        )
+        .unwrap();
+        assert_eq!(ask(), Reply::Silent, "a server that is off is still silent");
     }
 
     #[test]
