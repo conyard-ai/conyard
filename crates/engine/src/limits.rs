@@ -1,9 +1,34 @@
 //! What the user decides about each worker: that it is off, when it ends, and its budget
-//! (PLAN section 6). Nothing here chooses a worker; one pure function only says whether
-//! a worker may start a task now.
+//! (PLAN section 6). Nothing here chooses a worker; the pure `may_start` only says
+//! whether a worker may start a task now, and `used_in_meter` reads the recorded use.
 
-use crate::{queue::Queue, usage::Total};
+use crate::{meter, queue::Queue, usage::Total};
 use rusqlite::{OptionalExtension, Row, params, types::Value};
+use std::path::Path;
+
+/// The oldest day the meter knows: raw agent output is kept for 30 days
+/// (PLAN section 4).
+const METER_DAYS: i64 = 30;
+const DAY: i64 = 86_400;
+
+/// No requests and no tokens recorded, with both token sums known.
+pub fn no_use() -> Total {
+    Total {
+        requests: 0,
+        refused: 0,
+        tokens_in: Some(0),
+        tokens_out: Some(0),
+    }
+}
+
+/// What one worker used from the first day the meter knows until `now`.
+/// A worker with no recorded attempts has used nothing.
+pub fn used_in_meter(conyard_home: &Path, worker: &str, now: i64) -> Result<Total, String> {
+    let entry = meter::by_worker(conyard_home, now.saturating_sub(METER_DAYS * DAY), now)?
+        .into_iter()
+        .find(|u| u.worker == worker);
+    Ok(entry.map(|u| u.usage).unwrap_or_else(no_use))
+}
 
 /// The limits of one worker. Each value stands on its own; `None` means no limit.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -401,6 +426,63 @@ mod tests {
         assert_eq!(
             may_start(&limits, &heavy, 1_000).unwrap_err(),
             "the token budget of 1 is reached"
+        );
+    }
+
+    #[test]
+    fn used_counts_from_the_first_day_the_meter_knows() {
+        use crate::intake::Contract;
+        use std::{
+            fs,
+            path::Path,
+            time::{SystemTime, UNIX_EPOCH},
+        };
+        let home = tempfile::tempdir().unwrap();
+        let conyard_home = home.path().join(".conyard");
+        let mut q = Queue::open(&conyard_home).unwrap();
+        let contract =
+            Contract::parse("goal='g'\ndone_when='d'\nkind='code'\npaths=['a']").unwrap();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        for (key, at) in [("recent", now - 29 * DAY), ("older", now - 31 * DAY)] {
+            let id = q
+                .add(&crate::queue::New {
+                    project: Path::new("/p"),
+                    source: "test",
+                    source_key: key,
+                    contract: &contract,
+                    worker: None,
+                    priority: 0,
+                })
+                .unwrap()
+                .0;
+            q.db.execute(
+                "INSERT INTO attempts (task_id, n, worker, base_sha, state, lease_token,
+                         lease_until, owner_pid, owner_started, started_at, ended_at)
+                     VALUES (?1, 1, 'a', 'sha', 'ended', 't', ?2, 1, 'x', ?3, ?3)",
+                rusqlite::params![id, at + 60, at],
+            )
+            .unwrap();
+            let dir = conyard_home.join("runs").join(id.to_string()).join("1");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(
+                dir.join("events.jsonl"),
+                format!(
+                    r#"{{"type":"step_finish","timestamp":{},"part":{{"tokens":{{"input":10,"output":5,"reasoning":0,"cache":{{"read":0,"write":0}}}}}}}}"#,
+                    at * 1_000
+                ),
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            used_in_meter(&conyard_home, "a", now).unwrap(),
+            used(1, Some(10), Some(5))
+        );
+        assert_eq!(
+            used_in_meter(&conyard_home, "nobody", now).unwrap(),
+            used(0, Some(0), Some(0))
         );
     }
 }

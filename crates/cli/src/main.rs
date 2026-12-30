@@ -66,7 +66,10 @@ enum Command {
     },
     /// Show one approved worker and set its switch, end date and budget
     ///
-    /// Limits do not stop a worker yet; they are only recorded for now.
+    /// Limits do not stop a worker yet once a task is running, but they stop it
+    /// from starting another: an off, ended or over-budget worker leaves its
+    /// task queued with the reason and looks again after a pause. A budget counts
+    /// the use of the last 30 days.
     Worker {
         /// A worker from settings.toml
         name: String,

@@ -3,6 +3,7 @@
 use crate::{
     grades,
     intake::Contract,
+    limits,
     process::{self, Family},
     project::Project,
     publish,
@@ -82,6 +83,10 @@ const FIRST_LATER: u64 = 60;
 const MAX_LATER: u64 = 30 * 60;
 const MAX_LATER_TRIES: i64 = 8;
 
+/// A worker that is off, ended or over budget looks again after this pause,
+/// forever. The user set the limits, so this never gives up or asks for help.
+const LIMIT_PAUSE: Duration = Duration::from_secs(60);
+
 fn later_pause(tries: i64) -> Option<Duration> {
     (tries < MAX_LATER_TRIES).then(|| {
         let doubled = 2_u64.saturating_pow(tries.clamp(0, 10) as u32);
@@ -103,7 +108,7 @@ fn later_give_up(why: &str, tries: i64) -> String {
 
 fn blocked_why(blocked: Blocked) -> String {
     match blocked {
-        Blocked::Ask(why) | Blocked::Later(why, _) => why,
+        Blocked::Ask(why) | Blocked::Later(why, _) | Blocked::Limited(why, _) => why,
     }
 }
 
@@ -260,7 +265,7 @@ pub fn work(watch: bool, publish: bool, only: Option<&str>) -> Result<bool, Stri
     list_from(&queue, false)?;
     if queue.tasks()?.iter().any(|t| t.state == State::Queued) && !stopping() {
         println!(
-            "\nThe queued tasks wait, because a result in review changes the same files or a worker did not answer."
+            "\nThe queued tasks wait, because a result in review changes the same files, a worker did not answer, or its limits forbid a start."
         );
     }
     Ok(true)
@@ -299,7 +304,7 @@ fn work_loop(
                 errors.success();
             }
             // That task now waits for its time, so the ones behind it get their turn.
-            Err(Blocked::Later(_, _)) => {}
+            Err(Blocked::Later(_, _) | Blocked::Limited(_, _)) => {}
             Ok(false) if !watch => break,
             Ok(false) => {
                 thread::sleep(Duration::from_secs(2));
@@ -502,7 +507,8 @@ fn owner() -> Result<Owner, Blocked> {
 
 /// Runs the next task. False when none may run now. `only` is the worker named
 /// by `--only`: tasks that name another worker are left queued and block nothing.
-/// A silent worker's task waits in the queue and tries again after `later_pause`.
+/// A worker that does not answer waits after `later_pause`; one whose limits
+/// forbid a start waits after `LIMIT_PAUSE` and never gives up.
 fn next(
     place: &Place,
     queue: &mut Queue,
@@ -512,7 +518,7 @@ fn next(
 ) -> Result<bool, Blocked> {
     let named = named(place, only)?;
     let chosen = RefCell::new(None);
-    let silent = RefCell::new(None);
+    let waiting = RefCell::new(None);
     let claim = match queue.claim_only(
         id,
         named
@@ -535,10 +541,27 @@ fn next(
                         return Err(Blocked::Ask(later_give_up(&why, tries)));
                     };
                     let until = unix_now().saturating_add(pause.as_secs() as i64);
-                    *silent.borrow_mut() = Some((task.id, why.clone(), pause, until));
+                    *waiting.borrow_mut() = Some((task.id, why.clone(), pause, until));
                     return Err(Blocked::Later(why, until));
                 }
             };
+            let now = unix_now();
+            let limits = Queue::open_read_only(&place.conyard_home)
+                .map_err(Blocked::Ask)?
+                .limits(&worker.name)
+                .map_err(Blocked::Ask)?;
+            let used = if limits.budget_requests.is_some() || limits.budget_tokens.is_some() {
+                limits::used_in_meter(&place.conyard_home, &worker.name, now)
+                    .map_err(Blocked::Ask)?
+            } else {
+                limits::no_use()
+            };
+            if let Err(why) = limits::may_start(&limits, &used, now) {
+                let pause = LIMIT_PAUSE;
+                let until = now.saturating_add(pause.as_secs() as i64);
+                *waiting.borrow_mut() = Some((task.id, why.clone(), pause, until));
+                return Err(Blocked::Limited(why, until));
+            }
             let project = run::open_enabled(Path::new(&task.project), &place.conyard_home)?;
             let found = (worker.name.clone(), project.base_sha.clone());
             *chosen.borrow_mut() = Some((project, worker));
@@ -548,7 +571,7 @@ fn next(
         Ok(claim) => claim,
         Err(why) => return Err(Blocked::Ask(why)),
     };
-    if let Some((id, why, pause, until)) = silent.into_inner() {
+    if let Some((id, why, pause, until)) = waiting.into_inner() {
         println!("{}", later_line(id, &why, pause));
         return Err(Blocked::Later(why, until));
     }
@@ -2021,5 +2044,155 @@ mod tests {
             7,
             "the new message was printed again: {lines:?}"
         );
+    }
+
+    /// Two hosted workers: `off` can be limited, `free` never is.
+    fn limited_fixture() -> Fixture {
+        let mut f = Fixture::new();
+        f.place.settings = toml::from_str(
+            "[[workers]]\nname='off'\ncli='opencode'\nmodel='a/off'\n\
+             [[workers]]\nname='free'\ncli='opencode'\nmodel='a/free'\n",
+        )
+        .unwrap();
+        f
+    }
+
+    /// Records one past attempt of `worker` with `requests` step_finish lines.
+    fn spend(
+        f: &Fixture,
+        task: i64,
+        worker: &str,
+        requests: usize,
+        tokens_in: u64,
+        tokens_out: u64,
+    ) {
+        let now = unix_now();
+        db(f)
+            .execute(
+                "INSERT INTO attempts (task_id, n, worker, base_sha, state, lease_token, lease_until,
+                     owner_pid, owner_started, started_at, ended_at)
+                 VALUES (?1, 1, ?2, 'sha', 'ended', 't', ?3, 1, 'x', ?4, ?4)",
+                rusqlite::params![task, worker, now + 60, now - 10],
+            )
+            .unwrap();
+        let line = format!(
+            r#"{{"type":"step_finish","timestamp":{},"part":{{"tokens":{{"input":{tokens_in},"output":{tokens_out},"reasoning":0,"cache":{{"read":0,"write":0}}}}}}}}"#,
+            (now - 5) * 1_000
+        );
+        let dir = f.place.run_dir(task, 1);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("events.jsonl"), vec![line; requests].join("\n")).unwrap();
+    }
+
+    #[test]
+    fn an_off_worker_waits_and_keeps_looking_without_asking() {
+        let mut f = limited_fixture();
+        let id = f.add_for("off", Some("off"));
+        f.queue.set_off("off", "paused").unwrap();
+        let before = unix_now();
+        let blocked = next(&f.place, &mut f.queue, &test_owner(), None, Some("off")).unwrap_err();
+        let Blocked::Later(_, _) = blocked else {
+            panic!("an off worker must wait, not ask: {blocked:?}");
+        };
+        // Until the pause ends, the task is skipped; naming it rechecks its limits.
+        assert!(!next(&f.place, &mut f.queue, &test_owner(), None, Some("off")).unwrap());
+        // Past MAX_LATER_TRIES it still waits: limits never give up or need a person.
+        for _ in 0..12 {
+            let blocked =
+                next(&f.place, &mut f.queue, &test_owner(), Some(id), Some("off")).unwrap_err();
+            let Blocked::Later(why, until) = blocked else {
+                panic!("an off worker must wait, not ask: {blocked:?}");
+            };
+            assert_eq!(why, "paused");
+            assert!((before + 60..=unix_now() + 60).contains(&until), "{until}");
+            let task = f.queue.task(id).unwrap();
+            assert_eq!(task.state, State::Queued);
+            assert_eq!(task.reason.as_deref(), Some("paused"));
+            assert!(
+                f.queue.attempts(id).unwrap().is_empty(),
+                "no attempt started"
+            );
+        }
+        // Told once, and no try of a worker that does not answer is used up.
+        let events = f.queue.events(id).unwrap();
+        assert_eq!(events.iter().filter(|e| e.1 == "limited").count(), 1);
+        assert_eq!(f.queue.postponements(id).unwrap(), 0);
+    }
+
+    #[test]
+    fn an_ended_worker_waits_with_the_day_it_ended() {
+        let mut f = limited_fixture();
+        let id = f.add_for("ended", Some("off"));
+        f.queue.set_ends_at("off", unix_now() - 1).unwrap();
+        let blocked = next(&f.place, &mut f.queue, &test_owner(), None, Some("off")).unwrap_err();
+        let Blocked::Later(why, _) = blocked else {
+            panic!("an ended worker must wait: {blocked:?}");
+        };
+        assert!(why.contains("the worker ended on"), "{why}");
+        let task = f.queue.task(id).unwrap();
+        assert_eq!(task.state, State::Queued);
+        assert_eq!(task.reason.as_deref(), Some(why.as_str()));
+        assert!(f.queue.attempts(id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_worker_past_its_request_or_token_budget_waits() {
+        let mut f = limited_fixture();
+        let id = f.add_for("budget", Some("off"));
+        spend(&f, id, "off", 2, 300, 200);
+        f.queue.set_budget_requests("off", 2).unwrap();
+        let blocked = next(&f.place, &mut f.queue, &test_owner(), None, Some("off")).unwrap_err();
+        let Blocked::Later(why, _) = blocked else {
+            panic!("a worker over its request budget must wait: {blocked:?}");
+        };
+        assert_eq!(why, "the request budget of 2 is reached");
+        assert_eq!(f.queue.task(id).unwrap().state, State::Queued);
+        assert_eq!(
+            f.queue.task(id).unwrap().reason.as_deref(),
+            Some(why.as_str())
+        );
+
+        f.queue.clear_budget_requests("off").unwrap();
+        f.queue.set_budget_tokens("off", 500).unwrap();
+        let blocked =
+            next(&f.place, &mut f.queue, &test_owner(), Some(id), Some("off")).unwrap_err();
+        let Blocked::Later(why, _) = blocked else {
+            panic!("a worker over its token budget must wait: {blocked:?}");
+        };
+        assert_eq!(why, "the token budget of 500 is reached");
+        assert_eq!(f.queue.task(id).unwrap().state, State::Queued);
+        assert_eq!(
+            f.queue.attempts(id).unwrap().len(),
+            1,
+            "only the recorded spending attempt exists"
+        );
+    }
+
+    #[test]
+    fn a_limited_worker_does_not_hold_up_another_workers_task() {
+        let mut f = limited_fixture();
+        let first = f.add_for("first", Some("off"));
+        let second = f.add_for("second", Some("free"));
+        f.queue.set_off("off", "paused").unwrap();
+        let blocked = next(&f.place, &mut f.queue, &test_owner(), None, None).unwrap_err();
+        let Blocked::Later(why, _) = blocked else {
+            panic!("an off worker must wait: {blocked:?}");
+        };
+        assert_eq!(why, "paused");
+        assert_eq!(f.queue.task(first).unwrap().state, State::Queued);
+        assert!(
+            f.queue.attempts(first).unwrap().is_empty(),
+            "it never changed worker"
+        );
+
+        let claim = f
+            .queue
+            .claim_only(None, None, &test_owner(), |t| {
+                Ok((t.worker.clone().unwrap_or_default(), "sha".into()))
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(claim.task.id, second, "the task behind it still runs");
+        assert_eq!(claim.task.worker.as_deref(), Some("free"));
     }
 }
