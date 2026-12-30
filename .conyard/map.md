@@ -10,6 +10,7 @@
 - `runner.rs`: starts the agent program and reads its event lines (`Progress`). `usage.rs` and `meter.rs` count tokens from the same lines.
 - `verify.rs`, `check.rs`: proof and checks. `grades.rs`: the report card. `breaks.rs`: small breaks from a patch.
 - `overview.rs`: data for all cards. `story.rs`: data for one task. `waits.rs`: why a task waits. `reasons.rs`: why tasks stopped, `reasons/step_ins.rs`: who stepped in.
+- `agent.rs`, `agent/`: the agents. Conyard's own one is `own.rs` (loop), `talk.rs` (requests), `desk.rs` (its locked tools process) and one file for each tool; `place.rs` decides which file a tool may open. `claude.rs` starts Claude Code, with `claude_log.rs` (its event lines), `claude_lock.rs` and `check_mcp.rs` (the check as a tool). Plan: `docs/HARNESS.md`.
 - `limits.rs`: switch, end and budget of a worker. `refusal.rs`: what a provider's error means.
 - `publish.rs`: issues in, pull requests out, `sync`. `review.rs`: a model reads a pull request. `sources.rs`: boards.
 - `lock.rs`, `locks/`, `login.rs`, `secrets.rs`, `keystore.rs`, `workspace.rs`, `process.rs`, `settings.rs`: safety.
