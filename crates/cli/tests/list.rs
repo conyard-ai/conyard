@@ -248,8 +248,8 @@ fn reasons_says_nothing_stopped_on_an_empty_queue() {
     );
 }
 
-/// An enabled git project, a task file, and a local worker whose provider is missing
-/// in `opencode.json`, so it only does not answer.
+/// An enabled git project, a task file, and a local worker whose server is off,
+/// so it only does not answer.
 fn silent_setup(home: &Home) -> (PathBuf, PathBuf) {
     let root = home.0.path().join("project");
     fs::create_dir_all(root.join(".conyard")).unwrap();
@@ -285,6 +285,11 @@ fn silent_setup(home: &Home) -> (PathBuf, PathBuf) {
     fs::write(
         home.0.path().join("conyard/settings.toml"),
         "[[workers]]\nname='silent'\ncli='opencode'\nmodel='no-such-provider/m'\nlocal=true\n",
+    )
+    .unwrap();
+    fs::write(
+        home.0.path().join("opencode.json"),
+        r#"{"providers":{"no-such-provider":{"settings":{"baseURL":"http://127.0.0.1:9"}}}}"#,
     )
     .unwrap();
     home.conyard(&["enable", "--yes", "--project", root.to_str().unwrap()]);

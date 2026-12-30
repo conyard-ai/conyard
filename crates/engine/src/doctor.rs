@@ -2,7 +2,7 @@
 
 use crate::{
     lock, process,
-    runner::{LOGIN_REFUSED, LocalProvider, Reply},
+    runner::{LOGIN_REFUSED, LocalProvider, NOT_SET_UP, Reply},
     settings::{self, Cli, Settings, Worker},
 };
 use serde_json::{Value, json};
@@ -169,12 +169,13 @@ fn call_opencode(w: &Worker, home: &Path, dir: &Path) -> Result<Option<String>, 
     // The user's own config names other default models. Set ours so none of them is used.
     let mut config = json!({"model": w.model, "small_model": w.model, "permissions": deny});
     if w.local {
-        let provider = LocalProvider::read(home, &w.model)?;
+        let provider = LocalProvider::read(home, &w.model).map_err(|_| NOT_SET_UP)?;
         match provider.ask(dir) {
             Reply::Ready => {}
             Reply::Refused => return Err(format!("it {LOGIN_REFUSED}")),
             // It may be stopped on purpose, and Conyard never starts it.
             Reply::Silent => return Ok(None),
+            Reply::NotSetUp => return Err(NOT_SET_UP.into()),
         }
         config["providers"] = provider.config();
     }
@@ -329,5 +330,43 @@ mod tests {
         assert!(opencode_answer("").is_err());
         let ok = r#"{"type":"text","part":{"text":"OK"}}"#;
         assert_eq!(opencode_answer(ok), Ok("OK".into()));
+    }
+
+    #[test]
+    fn a_local_worker_that_is_not_set_up_reports_why() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("scratch");
+        fs::create_dir_all(&dir).unwrap();
+        let worker: Worker =
+            toml::from_str("name='mine'\ncli='opencode'\nmodel='mine/m'\nlocal=true\n").unwrap();
+        let settings = Settings::default();
+        let report = || match live(&worker, &settings, home.path(), &dir) {
+            Fail(why) => why,
+            _ => panic!("a worker that is not set up must fail"),
+        };
+        let config = home.path().join("opencode.json");
+
+        assert!(report().contains(NOT_SET_UP));
+        fs::write(&config, "not json").unwrap();
+        assert!(report().contains(NOT_SET_UP));
+        fs::write(&config, r#"{"providers":{"other":{}}}"#).unwrap();
+        assert!(report().contains(NOT_SET_UP));
+        fs::write(
+            &config,
+            r#"{"providers":{"mine":{"settings":{"apiKey":"made-up-key"}}}}"#,
+        )
+        .unwrap();
+        let why = report();
+        assert!(why.contains(NOT_SET_UP), "{why}");
+        assert!(!why.contains("made-up-key"), "{why}");
+        fs::write(
+            &config,
+            r#"{"providers":{"mine":{"settings":{"baseURL":"http://127.0.0.1:9"}}}}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            live(&worker, &settings, home.path(), &dir),
+            Skip(_)
+        ));
     }
 }
