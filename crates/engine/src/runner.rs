@@ -62,7 +62,16 @@ pub struct Progress {
     /// What the last error line read as in `refusal.rs`, if anything.
     pub refusal: Option<Refusal>,
     error: Option<String>,
-    recent: Vec<String>,
+    /// Recent (tool and input, short fingerprint of result) steps.
+    recent: Vec<(String, Option<u64>)>,
+}
+
+/// A short fingerprint, so a long result is compared without being kept.
+fn fingerprint(text: &str) -> u64 {
+    use std::{collections::hash_map::DefaultHasher, hash::Hasher};
+    let mut hash = DefaultHasher::new();
+    hash.write(text.as_bytes());
+    hash.finish()
 }
 
 impl Progress {
@@ -80,12 +89,18 @@ impl Progress {
             Some("text") => self.answer = part["text"].as_str().unwrap_or("").to_string(),
             Some("tool_use") => {
                 self.steps += 1;
-                let input = part["state"]["input"].to_string();
+                let state = &part["state"];
+                let input = state["input"].to_string();
                 let step = format!("{} {input}", part["tool"].as_str().unwrap_or("?"));
-                if self.recent.last() != Some(&step) {
+                let result = state["output"]
+                    .as_str()
+                    .or_else(|| state["error"].as_str())
+                    .map(fingerprint);
+                let current = (step.clone(), result);
+                if self.recent.last() != Some(&current) {
                     self.recent.clear();
                 }
-                self.recent.push(step.clone());
+                self.recent.push(current);
                 if self.recent.len() >= SAME_STEP {
                     return Some(Stop::Loop(step.chars().take(200).collect()));
                 }
@@ -583,6 +598,69 @@ mod tests {
             p.read(&a),
             Some(Stop::Loop("bash {\"command\":\"conyard-check\"}".into()))
         );
+    }
+
+    fn tool_result(tool: &str, command: &str, field: &str, result: &str) -> String {
+        json!({
+            "type": "tool_use",
+            "part": {"tool": tool, "state": {
+                "input": {"command": command},
+                field: result
+            }}
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn three_equal_steps_with_the_same_result_stop_as_a_loop() {
+        for field in ["output", "error"] {
+            let mut p = Progress::default();
+            let line = tool_result("bash", "conyard-check", field, "same result");
+            assert_eq!(p.read(&line), None);
+            assert_eq!(p.read(&line), None);
+            assert_eq!(
+                p.read(&line),
+                Some(Stop::Loop("bash {\"command\":\"conyard-check\"}".into()))
+            );
+            assert!(!format!("{:?}", p.recent).contains("same result"));
+        }
+    }
+
+    #[test]
+    fn a_different_result_in_between_resets_the_loop_count() {
+        let mut p = Progress::default();
+        let a = tool_result("bash", "conyard-check", "output", "first result");
+        let b = tool_result("bash", "conyard-check", "output", "other result");
+        assert_eq!(p.read(&a), None);
+        assert_eq!(p.read(&a), None);
+        assert_eq!(p.read(&b), None);
+        assert_eq!(p.read(&a), None);
+        assert_eq!(p.read(&a), None);
+        assert_eq!(
+            p.read(&a),
+            Some(Stop::Loop("bash {\"command\":\"conyard-check\"}".into()))
+        );
+    }
+
+    #[test]
+    fn a_missing_result_counts_as_before() {
+        let mut p = Progress::default();
+        let bare = tool_use("bash", "conyard-check");
+        assert_eq!(p.read(&bare), None);
+        assert_eq!(p.read(&bare), None);
+        assert_eq!(
+            p.read(&bare),
+            Some(Stop::Loop("bash {\"command\":\"conyard-check\"}".into()))
+        );
+
+        let mut p = Progress::default();
+        let result = tool_result("bash", "conyard-check", "output", "a result");
+        assert_eq!(p.read(&result), None);
+        assert_eq!(p.read(&bare), None);
+        assert_eq!(p.read(&bare), None);
+        assert_eq!(p.read(&result), None);
+        assert_eq!(p.read(&bare), None);
+        assert_eq!(p.read(&bare), None);
     }
 
     #[test]
