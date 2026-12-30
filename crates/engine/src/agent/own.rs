@@ -314,9 +314,10 @@ fn asked_to_wait(headers: &[(String, String)]) -> Option<Duration> {
     value.trim().parse().ok().map(Duration::from_secs)
 }
 
-/// The beginning of what failed. The first mistake is often the reason for the others.
+/// What failed is already short, and each failed check has its own part with its end. Only a
+/// project with very many checks comes over this limit.
 fn first_part(text: &str) -> String {
-    const MOST: usize = 5000;
+    const MOST: usize = 12_000;
     if text.len() <= MOST {
         return text.into();
     }
@@ -561,7 +562,7 @@ mod tests {
         }
         let long = "line ä\n".repeat(2_000);
         let part = first_part(&long);
-        assert!(part.len() < 5_100 && part.ends_with("fix these first]"));
+        assert!(part.len() < 12_100 && part.ends_with("fix these first]"));
         assert_eq!(first_part("short"), "short");
     }
 
@@ -580,6 +581,23 @@ mod tests {
         let header = |v: &str| asked_to_wait(&[("retry-after".into(), v.into())]);
         assert_eq!(header(" 7 "), Some(Duration::from_secs(7)));
         assert_eq!((header("soon"), asked_to_wait(&[])), (None, None));
+    }
+
+    #[test]
+    fn the_reason_after_a_long_list_of_tests_reaches_the_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let answers = RefCell::new(vec![says("done"), calls(CHECK, json!({}))]);
+        let asked = RefCell::default();
+        let mut agent = own(&dir, &answers, &asked);
+        agent.check = Box::new(|| {
+            let passed = "test some::name ... ok\n".repeat(300);
+            let text = format!("1 of 3 checks FAILED.\n{passed}panicked: 1 is not 2\n");
+            Ok((false, text))
+        });
+        let mut progress = Progress::default();
+        agent.start("t", &mut progress).unwrap();
+        let sent = asked.borrow()[1].to_string();
+        assert!(sent.contains("1 of 3 checks FAILED.") && sent.contains("1 is not 2"));
     }
 
     #[test]
