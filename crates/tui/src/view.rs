@@ -341,27 +341,24 @@ fn fit(text: &str, width: usize, max: usize) -> Vec<String> {
         let mut rest = word;
         loop {
             let mut take = 0;
-            let mut used = 0;
             for (i, ch) in rest.char_indices() {
                 let end = i + ch.len_utf8();
-                let w = cells(&rest[i..end]);
-                if used + w > width {
+                // Measured together, because a sign can widen the one before it.
+                if cells(&rest[..end]) > width {
                     break;
                 }
-                used += w;
                 take = end;
             }
             if take == 0 {
-                // One character is wider than the whole line: drop it to keep moving.
-                let ch = rest.chars().next().unwrap();
-                rest = &rest[ch.len_utf8()..];
-                if rest.is_empty() {
-                    break;
-                }
-                continue;
+                // One character is wider than the whole line, so the mark stands for it.
+                take = rest.chars().next().unwrap().len_utf8();
+                lines.last_mut().unwrap().push('…');
+            } else {
+                lines.last_mut().unwrap().push_str(&rest[..take]);
             }
-            lines.last_mut().unwrap().push_str(&rest[..take]);
-            rest = &rest[take..];
+            // What is left of a split sign takes no cell and needs no line of its own.
+            rest =
+                rest[take..].trim_start_matches(|c: char| cells(c.encode_utf8(&mut [0; 4])) == 0);
             if rest.is_empty() {
                 break;
             }
@@ -435,10 +432,24 @@ mod tests {
     }
 
     #[test]
-    fn fit_at_width_one_drops_a_wider_character_without_looping() {
-        assert_eq!(fit("中文a", 1, 2), vec!["a".to_string()]);
-        assert_eq!(fit("中文", 1, 2), vec![String::new()]);
-        assert!(fit("中文", 1, 3).iter().all(|l| cells(l) <= 1));
+    fn fit_marks_a_character_wider_than_the_line_without_looping() {
+        assert_eq!(fit("中a", 1, 2), vec!["…".to_string(), "a".to_string()]);
+        assert_eq!(fit("中文a", 1, 2), vec!["…".to_string(), "…".to_string()]);
+        assert_eq!(fit("中", 1, 2), vec!["…".to_string()]);
+    }
+
+    #[test]
+    fn fit_measures_a_sign_that_widens_the_one_before_it() {
+        for text in ["⚠\u{fe0f}", "🇸⚠\u{fe0f}", "a⚠\u{fe0f}b", "e\u{301}e\u{301}"] {
+            for width in 1..5 {
+                let lines = fit(text, width, 9);
+                assert!(
+                    lines.iter().all(|l| (1..=width).contains(&cells(l))),
+                    "{text:?} {width} {lines:?}"
+                );
+            }
+        }
+        assert_eq!(fit("e\u{301}e\u{301}", 1, 2), vec!["e\u{301}"; 2]);
     }
 
     #[test]
