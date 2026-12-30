@@ -87,6 +87,91 @@ pub fn words(reason: &Reason) -> Option<String> {
     }
 }
 
+/// Why no waiting task can start, from the tasks and their reasons alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Idle {
+    /// A queued task is held by a result in review; `n` results wait for review.
+    Reviews(usize),
+    /// Nothing is queued.
+    NoTask,
+    /// All queued tasks wait for this kind of thing; `n` of them.
+    Waits(Kind, usize),
+    /// `n` queued tasks could start, but no worker took them.
+    Unknown(usize),
+}
+
+/// The kind of wait shared by every queued task when none can start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// Postponed until this Unix second (the earliest of them).
+    Until(i64),
+    /// Waiting for an unmerged issue.
+    After,
+    /// Waiting for files another task changes.
+    Held,
+}
+
+/// Say why nothing in the queue can start, from `tasks` and the `reasons` of its
+/// queued tasks, in the order: reviews, no task, known waits, unknown.
+pub fn idle(tasks: &[queue::Task], reasons: &[(i64, Reason)]) -> Idle {
+    let review = tasks.iter().filter(|t| t.state == State::Review).count();
+    if reasons.iter().any(|(_, reason)| {
+        matches!(reason, Reason::Held(holder, _) if tasks.iter().any(|t| t.id == *holder && t.state == State::Review))
+    }) {
+        return Idle::Reviews(review);
+    }
+    if reasons.is_empty() {
+        return Idle::NoTask;
+    }
+
+    let mut until = (0usize, i64::MAX);
+    let mut after = 0usize;
+    let mut held = 0usize;
+    let mut free = 0usize;
+    for (_, reason) in reasons {
+        match reason {
+            Reason::Until(at) => {
+                until.0 += 1;
+                until.1 = until.1.min(*at);
+            }
+            Reason::After(_) => after += 1,
+            Reason::Held(_, _) => held += 1,
+            Reason::FreeWorker => free += 1,
+        }
+    }
+    if free == 0 {
+        let mut best = (0usize, Kind::After);
+        for (n, kind) in [
+            (until.0, Kind::Until(until.1)),
+            (after, Kind::After),
+            (held, Kind::Held),
+        ] {
+            if n > best.0 {
+                best = (n, kind);
+            }
+        }
+        return Idle::Waits(best.1, best.0);
+    }
+    Idle::Unknown(free)
+}
+
+/// One plain line why no waiting task can start, singular when there is one.
+pub fn idle_words(idle: &Idle) -> String {
+    match idle {
+        Idle::Reviews(1) => "1 result waits for your review".into(),
+        Idle::Reviews(n) => format!("{n} results wait for your review"),
+        Idle::NoTask => "No task is ready to start".into(),
+        Idle::Waits(Kind::Until(_), 1) => "1 task waits for a limit".into(),
+        Idle::Waits(Kind::Until(_), n) => format!("{n} tasks wait for a limit"),
+        Idle::Waits(Kind::After, 1) => "1 task waits for an earlier issue".into(),
+        Idle::Waits(Kind::After, n) => format!("{n} tasks wait for an earlier issue"),
+        Idle::Waits(Kind::Held, 1) => "1 task waits for files that another task changes".into(),
+        Idle::Waits(Kind::Held, n) => format!("{n} tasks wait for files that another task changes"),
+        Idle::Unknown(1) => "1 task could start, but no worker took it".into(),
+        Idle::Unknown(n) => format!("{n} tasks could start, but no worker took it"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,5 +330,127 @@ mod tests {
             Some("waits for a free worker")
         );
         assert_eq!(words(&Reason::Until(120)), None);
+    }
+
+    fn idle_of(tasks: &[queue::Task]) -> Idle {
+        let r = reasons(tasks, &[], 100);
+        idle(tasks, &r)
+    }
+
+    #[test]
+    fn a_review_holding_a_queued_task_waits_for_your_review() {
+        let tasks = [
+            queued(1, &["a.rs"]),
+            task(2, "/p", State::Review, &["a.rs"]),
+            task(3, "/p", State::Review, &["other.rs"]),
+        ];
+        assert_eq!(idle_of(&tasks), Idle::Reviews(2));
+        assert_eq!(
+            idle_words(&idle_of(&tasks)),
+            "2 results wait for your review"
+        );
+        assert_eq!(
+            idle_words(&Idle::Reviews(1)),
+            "1 result waits for your review"
+        );
+    }
+
+    #[test]
+    fn no_task_is_ready_to_start() {
+        let tasks = [
+            task(1, "/p", State::Review, &["a.rs"]),
+            task(2, "/p", State::Merged, &["b.rs"]),
+        ];
+        assert_eq!(idle_of(&tasks), Idle::NoTask);
+        assert_eq!(idle_words(&Idle::NoTask), "No task is ready to start");
+    }
+
+    #[test]
+    fn until_tasks_wait_for_a_limit() {
+        let tasks = [
+            until(queued(1, &["a.rs"]), 120),
+            until(queued(2, &["b.rs"]), 105),
+        ];
+        assert_eq!(idle_of(&tasks), Idle::Waits(Kind::Until(105), 2));
+        assert_eq!(idle_words(&idle_of(&tasks)), "2 tasks wait for a limit");
+        assert_eq!(
+            idle_words(&Idle::Waits(Kind::Until(105), 1)),
+            "1 task waits for a limit"
+        );
+    }
+
+    #[test]
+    fn after_tasks_wait_for_an_earlier_issue() {
+        let tasks = [
+            after(queued(1, &["a.rs"]), &[10]),
+            after(queued(2, &["b.rs"]), &[11]),
+        ];
+        assert_eq!(idle_of(&tasks), Idle::Waits(Kind::After, 2));
+        assert_eq!(
+            idle_words(&idle_of(&tasks)),
+            "2 tasks wait for an earlier issue"
+        );
+        assert_eq!(
+            idle_words(&Idle::Waits(Kind::After, 1)),
+            "1 task waits for an earlier issue"
+        );
+    }
+
+    #[test]
+    fn held_tasks_wait_for_files_another_task_changes() {
+        let tasks = [
+            queued(1, &["a.rs"]),
+            queued(2, &["b.rs"]),
+            task(3, "/p", State::Running, &["a.rs"]),
+            task(4, "/p", State::Checking, &["b.rs"]),
+        ];
+        assert_eq!(idle_of(&tasks), Idle::Waits(Kind::Held, 2));
+        assert_eq!(
+            idle_words(&idle_of(&tasks)),
+            "2 tasks wait for files that another task changes"
+        );
+        assert_eq!(
+            idle_words(&Idle::Waits(Kind::Held, 1)),
+            "1 task waits for files that another task changes"
+        );
+    }
+
+    #[test]
+    fn a_tie_picks_the_first_kind_in_order() {
+        let all = [
+            until(queued(1, &["a.rs"]), 120),
+            after(queued(2, &["b.rs"]), &[10]),
+            queued(3, &["c.rs"]),
+            task(4, "/p", State::Running, &["c.rs"]),
+        ];
+        assert_eq!(idle_of(&all), Idle::Waits(Kind::Until(120), 1));
+
+        let after_and_held = [
+            after(queued(1, &["a.rs"]), &[10]),
+            after(queued(2, &["b.rs"]), &[11]),
+            queued(3, &["c.rs"]),
+            queued(4, &["d.rs"]),
+            task(5, "/p", State::Running, &["c.rs"]),
+            task(6, "/p", State::Checking, &["d.rs"]),
+        ];
+        assert_eq!(idle_of(&after_and_held), Idle::Waits(Kind::After, 2));
+    }
+
+    #[test]
+    fn free_workers_are_unknown() {
+        let tasks = [
+            queued(1, &["a.rs"]),
+            queued(2, &["b.rs"]),
+            until(queued(3, &["c.rs"]), 120),
+        ];
+        assert_eq!(idle_of(&tasks), Idle::Unknown(2));
+        assert_eq!(
+            idle_words(&idle_of(&tasks)),
+            "2 tasks could start, but no worker took it"
+        );
+        assert_eq!(
+            idle_words(&Idle::Unknown(1)),
+            "1 task could start, but no worker took it"
+        );
     }
 }
