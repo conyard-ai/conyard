@@ -427,12 +427,18 @@ pub fn sync_changes(queue: &mut Queue) -> Result<SyncChanges, String> {
         if task.state != State::Review {
             continue;
         }
-        // One of GitHub or of a project belongs to this task only.
-        let Some(url) = queue.publication(task.id)?.and_then(|p| p.url) else {
-            continue;
+        // An error of our own database is serious and ends it, but what went through is told.
+        let url = match queue.publication(task.id) {
+            Ok(place) => place.and_then(|p| p.url),
+            Err(why) => {
+                errors.push((task.id, why));
+                break;
+            }
         };
+        let Some(url) = url else { continue };
         let (view, to) = match look_at(&url, Path::new(&task.project)) {
             Ok(found) => found,
+            // An error of GitHub or of a project belongs to this task only.
             Err(why) => {
                 errors.push((task.id, why));
                 continue;
@@ -447,7 +453,6 @@ pub fn sync_changes(queue: &mut Queue) -> Result<SyncChanges, String> {
                 changes.push((task.id, to));
             }
         }
-        // An error of our own database is serious and ends it, but what went through is told.
         if let Err(why) = saved {
             errors.push((task.id, why));
             break;
