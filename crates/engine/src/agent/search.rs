@@ -40,11 +40,13 @@ pub fn search(root: &Path, text: &str, folder: Option<&str>) -> Result<String, S
         prefix.push('/');
     }
     let mut names = Vec::new();
-    if !start
-        .file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| SKIP_DIRS.contains(&n))
-    {
+    // Only for a folder that was asked for: the project itself may have any name.
+    let skipped = !prefix.is_empty()
+        && start
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| SKIP_DIRS.contains(&n));
+    if !skipped {
         walk(&start, &prefix, &mut names);
     }
     names.sort();
@@ -61,8 +63,7 @@ pub fn search(root: &Path, text: &str, folder: Option<&str>) -> Result<String, S
         for (at, line) in body.lines().enumerate() {
             if line.contains(text) {
                 if out.len() < MAX_HITS {
-                    let line: String = line.trim().chars().take(MAX_LINE).collect();
-                    out.push(format!("{name}:{}: {line}", at + 1));
+                    out.push(format!("{name}:{}: {}", at + 1, around(line.trim(), text)));
                 } else {
                     rest += 1;
                     has_rest = true;
@@ -84,6 +85,20 @@ pub fn search(root: &Path, text: &str, folder: Option<&str>) -> Result<String, S
         out.push(format!("... and {rest} more hits in {rest_files} files"));
     }
     Ok(out.join("\n"))
+}
+
+/// At most `MAX_LINE` characters of a line, with the found text in them.
+fn around(line: &str, text: &str) -> String {
+    let before = line
+        .find(text.trim())
+        .map_or(0, |at| line[..at].chars().count());
+    // A hit near the front needs nothing left out. Otherwise a little of what is before it.
+    let from = if before + text.chars().count() <= MAX_LINE {
+        0
+    } else {
+        before - before.min(40)
+    };
+    line.chars().skip(from).take(MAX_LINE).collect()
 }
 
 /// Collects relative paths of plain files, skipping links and excluded folders.
@@ -222,5 +237,28 @@ mod tests {
             assert_eq!(found, "a.txt:1: word", "{folder:?}");
         }
         assert!(search(dir.path(), "word", Some("..")).is_err());
+    }
+
+    #[test]
+    fn a_project_may_have_the_name_of_a_skipped_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("target");
+        std::fs::create_dir_all(root.join("target")).unwrap();
+        std::fs::write(root.join("a.txt"), "word").unwrap();
+        std::fs::write(root.join("target/b.txt"), "word").unwrap();
+        assert_eq!(search(&root, "word", None).unwrap(), "a.txt:1: word");
+        assert!(
+            search(&root, "word", Some("target"))
+                .unwrap()
+                .contains("no hits")
+        );
+    }
+
+    #[test]
+    fn a_hit_far_behind_in_a_line_is_shown() {
+        let line = format!("{}needle{}", "ä".repeat(900), "b".repeat(900));
+        let shown = around(&line, "needle");
+        assert!(shown.contains("needle") && shown.chars().count() == MAX_LINE);
+        assert!(around("needle at the front", "needle").starts_with("needle"));
     }
 }
