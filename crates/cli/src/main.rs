@@ -6,6 +6,7 @@ mod worker;
 
 use clap::{Parser, Subcommand};
 use conyard_engine::{
+    agent::desk,
     check, doctor,
     ideas::IdeaState,
     keycmd, project,
@@ -234,8 +235,15 @@ enum Command {
 fn main() -> ExitCode {
     quiet_closed_pipe();
     let name = std::env::args_os().next().map(PathBuf::from);
-    if name.is_some_and(|n| n.file_name() == Some(check::NAME.as_ref())) {
+    let is = |other: &str| {
+        name.as_ref()
+            .is_some_and(|n| n.file_name() == Some(other.as_ref()))
+    };
+    if is(check::NAME) {
         return ExitCode::from(check::client().clamp(0, 255) as u8);
+    }
+    if is(desk::NAME) {
+        return ExitCode::from(desk::main().clamp(0, 255) as u8);
     }
     let result = match Cli::parse().command {
         Command::Doctor { offline, worker } => doctor::run(offline, worker.as_deref()),
