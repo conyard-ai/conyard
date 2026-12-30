@@ -2135,6 +2135,8 @@ mod tests {
         fs::write(root.join("crates/x/src/lib.rs"), "pub fn foo_bar() {}\n").unwrap();
         fs::write(root.join("crates/x/tests/y.rs"), "use x::foo_bar;\n").unwrap();
         fs::write(root.join("crates/x/assets/blob.bin"), b"foo_bar\0\xff\xfe").unwrap();
+        // Readable as text, but a file with this sign is none.
+        fs::write(root.join("crates/x/assets/zero.bin"), b"foo_bar\0").unwrap();
         at(&["add", "-A"]);
         at(&["commit", "-q", "-m", "base"]);
 
