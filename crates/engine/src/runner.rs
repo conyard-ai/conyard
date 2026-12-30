@@ -79,8 +79,15 @@ fn fingerprint(text: &str) -> u64 {
 }
 
 impl Progress {
+    /// Forgets what belongs to one turn only.
+    pub(crate) fn begin(&mut self) {
+        self.recent.clear();
+        self.error = None;
+        self.refusal = None;
+    }
+
     /// Reads one line of `opencode run --format json`. Unknown lines are counted, not fatal.
-    fn read(&mut self, line: &str) -> Option<Stop> {
+    pub(crate) fn read(&mut self, line: &str) -> Option<Stop> {
         let Ok(event) = serde_json::from_str::<Value>(line) else {
             self.unknown_events += 1;
             return None;
@@ -146,7 +153,7 @@ pub struct OpenCode<'a> {
 }
 
 /// Whether the agent used up its time. Waiting for a place to run the checks is not its fault.
-fn is_over(passed: Duration, waited: Duration, limit: Duration) -> bool {
+pub(crate) fn is_over(passed: Duration, waited: Duration, limit: Duration) -> bool {
     passed.saturating_sub(waited) > limit
 }
 
@@ -195,9 +202,7 @@ impl OpenCode<'_> {
 
 impl OpenCode<'_> {
     fn run(&self, more: &[&str], prompt: &str, progress: &mut Progress) -> Result<Stop, String> {
-        progress.recent.clear();
-        progress.error = None;
-        progress.refusal = None;
+        progress.begin();
         let program = self.program.display().to_string();
         let mut command = vec![program.as_str(), "run", "--standalone", "--format", "json"];
         command.extend(["-m", &self.model]);

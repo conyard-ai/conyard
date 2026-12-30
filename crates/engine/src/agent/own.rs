@@ -1,0 +1,532 @@
+//! Conyard's own agent: asks a model, runs the tools it asks for, and goes on until it is done
+//! (docs/HARNESS.md, sections 2 and 4). Model, tools and checks are given from outside, so
+//! this file holds no key, opens no file of the project and starts no program.
+
+use super::{
+    Agent,
+    desk::{self, Desk},
+    talk::{self, Call, Message, Tool},
+};
+use crate::{
+    direct::Failure,
+    refusal::Refusal,
+    runner::{Progress, Stop, is_over},
+    secrets::Secrets,
+};
+use serde_json::{Value, json};
+use std::{
+    cell::RefCell,
+    fs::OpenOptions,
+    io::Write,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+/// Who the model is. What the task is stands in the first message, as for every agent.
+const WHO: &str = "\
+You change code in a project, with the tools you are given and nothing else. Work in small steps: \
+search, look at the few lines that matter, change them, run the check. A tool that refuses says \
+why; do what it says instead of trying the same again. When the check passes and the task is \
+done, answer without a tool: what you changed, and anything that is not certain.";
+
+/// The tool that runs the project's checks. It is not at the desk, because only Conyard may
+/// start them.
+const CHECK: &str = "check";
+/// How often an answer that cannot be used is asked for again, in a row.
+const BAD_ANSWERS: usize = 3;
+/// Pauses before a request is sent again to a provider that is down or too fast for.
+pub const PAUSES: [Duration; 3] = [
+    Duration::from_secs(3),
+    Duration::from_secs(10),
+    Duration::from_secs(30),
+];
+/// This many of the newest messages are never shortened.
+const FRESH: usize = 8;
+const LEFT_OUT: &str = "[left out to save room; use the tool again if you need it]";
+
+/// Whoever runs the tools: the desk, or a made-up one in tests.
+pub trait Tools {
+    fn ask(&mut self, tool: &str, arguments: &Value) -> Result<Result<String, String>, String>;
+}
+
+impl Tools for Desk {
+    fn ask(&mut self, tool: &str, arguments: &Value) -> Result<Result<String, String>, String> {
+        Desk::ask(self, tool, arguments)
+    }
+}
+
+type AskModel<'a> = Box<dyn Fn(&Value, Duration) -> Result<Value, Failure> + 'a>;
+/// True and a text when the checks pass, false and what failed when not.
+type Check<'a> = Box<dyn Fn() -> Result<(bool, String), String> + 'a>;
+
+pub struct Own<'a> {
+    /// Its name as the provider knows it.
+    pub model: String,
+    pub ask_model: AskModel<'a>,
+    pub tools: RefCell<Box<dyn Tools + 'a>>,
+    pub check: Check<'a>,
+    pub time_limit: Duration,
+    /// The longest wait for one answer.
+    pub silence: Duration,
+    /// Usually `PAUSES`.
+    pub pauses: Vec<Duration>,
+    /// Letters of the conversation at which old results of tools are left out.
+    pub room: usize,
+    /// Longest answer in tokens.
+    pub answer_tokens: u32,
+    pub log_dir: PathBuf,
+    pub secrets: Secrets,
+    pub told_to_stop: &'a (dyn Fn() -> bool + Sync),
+    /// Milliseconds the checks waited for a place. They are no time of the agent.
+    pub waited: Arc<AtomicU64>,
+    /// The conversation so far, kept for the next turn.
+    pub talk: RefCell<Vec<Message>>,
+}
+
+impl Agent for Own<'_> {
+    fn start(&self, prompt: &str, progress: &mut Progress) -> Result<Stop, String> {
+        *self.talk.borrow_mut() = vec![Message::System(WHO.into())];
+        self.resume(prompt, progress)
+    }
+
+    fn resume(&self, prompt: &str, progress: &mut Progress) -> Result<Stop, String> {
+        progress.begin();
+        self.talk.borrow_mut().push(Message::User(prompt.into()));
+        self.go(progress)
+    }
+}
+
+impl Own<'_> {
+    fn go(&self, progress: &mut Progress) -> Result<Stop, String> {
+        let waited = || Duration::from_millis(self.waited.load(Ordering::Relaxed));
+        let (start, waited_before) = (Instant::now(), waited());
+        let left = || {
+            let passed = start.elapsed().saturating_sub(waited() - waited_before);
+            self.time_limit.saturating_sub(passed)
+        };
+        let tools = offered();
+        let mut bad = 0;
+        loop {
+            if (self.told_to_stop)() {
+                return Ok(Stop::Told);
+            }
+            if is_over(start.elapsed(), waited() - waited_before, self.time_limit) {
+                return Ok(Stop::Time);
+            }
+            shorten(&mut self.talk.borrow_mut(), self.room);
+            let body = talk::request(&self.model, &self.talk.borrow(), &tools, self.answer_tokens);
+            let answer = match self.ask_patiently(&body, &left, progress)? {
+                Ok(answer) => answer,
+                Err(stop) => return Ok(stop),
+            };
+            let reply = match talk::reply(&answer) {
+                Ok(reply) => reply,
+                Err(why) => {
+                    bad += 1;
+                    if bad >= BAD_ANSWERS {
+                        return Ok(Stop::Crash(format!(
+                            "the model gave no usable answer: {why}"
+                        )));
+                    }
+                    self.say(format!("Your last answer could not be used: {why}"));
+                    continue;
+                }
+            };
+            let cached = reply.tokens_read_again.unwrap_or(0);
+            let tokens = json!({
+                "input": reply.tokens_in.unwrap_or(0).saturating_sub(cached),
+                "output": reply.tokens_out.unwrap_or(0),
+                "reasoning": 0,
+                "cache": {"read": cached, "write": 0},
+            });
+            if !reply.text.trim().is_empty() {
+                self.log("text", json!({"text": reply.text}), progress)?;
+            }
+            if let Some(stop) = self.log("step_finish", json!({"tokens": tokens}), progress)? {
+                return Ok(stop);
+            }
+            let calls = reply.calls.clone();
+            self.talk.borrow_mut().push(Message::Assistant {
+                text: reply.text,
+                calls: reply.calls,
+            });
+            if calls.is_empty() {
+                if !reply.cut {
+                    return Ok(Stop::Finished);
+                }
+                bad += 1;
+                if bad >= BAD_ANSWERS {
+                    return Ok(Stop::Crash("the answers of the model are too long".into()));
+                }
+                self.say(
+                    "Your answer was cut because it was too long. Go on in smaller steps.".into(),
+                );
+                continue;
+            }
+            bad = 0;
+            for call in calls {
+                if let Some(stop) = self.run(call, progress)? {
+                    return Ok(stop);
+                }
+            }
+        }
+    }
+
+    fn say(&self, text: String) {
+        self.talk.borrow_mut().push(Message::User(text));
+    }
+
+    /// One request. A provider that is down or asks to slow down is asked again a few times.
+    fn ask_patiently(
+        &self,
+        body: &Value,
+        left: &dyn Fn() -> Duration,
+        progress: &mut Progress,
+    ) -> Result<Result<Value, Stop>, String> {
+        let mut pauses = self.pauses.iter();
+        loop {
+            // At least a moment, so that the limit itself is told and not a lost connection.
+            let limit = self.silence.min(left()).max(Duration::from_secs(1));
+            let failure = match (self.ask_model)(body, limit) {
+                Ok(answer) => return Ok(Ok(answer)),
+                Err(failure) => failure,
+            };
+            let again = matches!(failure.refusal, Refusal::TooFast | Refusal::ProviderDown);
+            let pause = pauses.next().filter(|p| again && **p < left());
+            let Some(pause) = pause else {
+                progress.refusal = Some(failure.refusal);
+                return Ok(Err(Stop::Crash(self.secrets.hide(&failure.why))));
+            };
+            let start = Instant::now();
+            while start.elapsed() < *pause {
+                if (self.told_to_stop)() {
+                    return Ok(Err(Stop::Told));
+                }
+                thread::sleep(Duration::from_millis(100).min(*pause));
+            }
+        }
+    }
+
+    /// Runs one call and puts its result into the conversation.
+    fn run(&self, call: Call, progress: &mut Progress) -> Result<Option<Stop>, String> {
+        let result = if call.name == CHECK {
+            let (passed, text) = (self.check)()?;
+            Ok(if passed {
+                "All checks pass.".into()
+            } else {
+                first_part(&text)
+            })
+        } else {
+            self.tools.borrow_mut().ask(&call.name, &call.arguments)?
+        };
+        // The names that the board and the history know from other agents.
+        let (tool, input) = match call.name.as_str() {
+            CHECK => ("shell", json!({"command": crate::check::NAME})),
+            "search" => (
+                "grep",
+                json!({"pattern": call.arguments["text"], "path": call.arguments["folder"]}),
+            ),
+            name => (name, call.arguments.clone()),
+        };
+        let (status, field, text) = match &result {
+            Ok(text) => ("completed", "output", text.clone()),
+            Err(why) => ("error", "error", why.clone()),
+        };
+        let state = json!({"status": status, "input": input, field: text});
+        let stop = self.log("tool_use", json!({"tool": tool, "state": state}), progress)?;
+        self.talk.borrow_mut().push(Message::Tool {
+            id: call.id,
+            result: result.unwrap_or_else(|why| format!("Refused: {why}")),
+        });
+        Ok(stop)
+    }
+
+    /// Writes one event in the form that the board, the history and the usage read already.
+    fn log(
+        &self,
+        kind: &str,
+        part: Value,
+        progress: &mut Progress,
+    ) -> Result<Option<Stop>, String> {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        let at = now.map_or(0, |d| d.as_millis() as u64);
+        let event = json!({"type": kind, "timestamp": at, "sessionID": "own", "part": part});
+        let line = self.secrets.hide(&event.to_string());
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.log_dir.join("events.jsonl"))
+            .and_then(|mut file| writeln!(file, "{line}"))
+            .map_err(|e| format!("cannot write what the agent does: {e}"))?;
+        Ok(progress.read(&line))
+    }
+}
+
+/// The tools of the desk and the check.
+fn offered() -> Vec<Tool> {
+    let mut tools = desk::tools();
+    tools.push(Tool {
+        name: CHECK.into(),
+        description: "Runs all checks of the project on your changes. It takes a while, so run it \
+                      once your changes are complete."
+            .into(),
+        schema: json!({"type": "object", "properties": {}}),
+    });
+    tools
+}
+
+/// The beginning of what failed. The first mistake is often the reason for the others.
+fn first_part(text: &str) -> String {
+    const MOST: usize = 5000;
+    if text.len() <= MOST {
+        return text.into();
+    }
+    let cut = &text[..text.floor_char_boundary(MOST)];
+    let cut = cut.rsplit_once('\n').map_or(cut, |(whole, _)| whole);
+    format!("{cut}\n[more left out; fix these first]")
+}
+
+/// Leaves out old results of tools once the conversation is longer than `room`. All at once
+/// and seldom, because the provider has to read everything again after each change.
+fn shorten(talk: &mut [Message], room: usize) {
+    let size = |m: &Message| match m {
+        Message::System(text) | Message::User(text) => text.len(),
+        Message::Assistant { text, calls } => {
+            text.len()
+                + calls
+                    .iter()
+                    .map(|c| c.arguments.to_string().len())
+                    .sum::<usize>()
+        }
+        Message::Tool { result, .. } => result.len(),
+    };
+    if talk.iter().map(size).sum::<usize>() <= room {
+        return;
+    }
+    let old = talk.len().saturating_sub(FRESH);
+    for message in &mut talk[..old] {
+        if let Message::Tool { result, .. } = message
+            && result.len() > LEFT_OUT.len()
+        {
+            *result = LEFT_OUT.into();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NEVER: &(dyn Fn() -> bool + Sync) = &|| false;
+
+    struct Fake;
+    impl Tools for Fake {
+        fn ask(&mut self, tool: &str, given: &Value) -> Result<Result<String, String>, String> {
+            match given["path"].as_str() {
+                Some("gone") => Err("the tools stopped".into()),
+                Some("no") => Ok(Err("no is protected".into())),
+                path => Ok(Ok(format!("{tool} {}", path.unwrap_or("-")))),
+            }
+        }
+    }
+
+    fn says(text: &str) -> Result<Value, Failure> {
+        Ok(
+            json!({"choices": [{"message": {"content": text}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 100, "completion_tokens": 7,
+                "prompt_tokens_details": {"cached_tokens": 60}}}),
+        )
+    }
+
+    fn calls(name: &str, given: Value) -> Result<Value, Failure> {
+        let call = json!({"id": "c", "function": {"name": name, "arguments": given.to_string()}});
+        Ok(json!({"choices": [{"message": {"content": null, "tool_calls": [call]}}]}))
+    }
+
+    fn fails(refusal: Refusal) -> Result<Value, Failure> {
+        Err(Failure {
+            refusal,
+            why: "refused with made-up-key".into(),
+            headers: vec![],
+        })
+    }
+
+    /// An agent whose model gives these answers, last one first, and keeps what it was asked.
+    fn own<'a>(
+        dir: &tempfile::TempDir,
+        answers: &'a RefCell<Vec<Result<Value, Failure>>>,
+        asked: &'a RefCell<Vec<Value>>,
+    ) -> Own<'a> {
+        Own {
+            model: "made-up".into(),
+            ask_model: Box::new(|body, _| {
+                asked.borrow_mut().push(body.clone());
+                answers.borrow_mut().pop().expect("no more answers")
+            }),
+            tools: RefCell::new(Box::new(Fake)),
+            check: Box::new(|| Ok((true, "long output".into()))),
+            time_limit: Duration::from_secs(60),
+            silence: Duration::from_secs(9),
+            pauses: vec![Duration::from_millis(1); 2],
+            room: 100_000,
+            answer_tokens: 500,
+            log_dir: dir.path().into(),
+            secrets: Secrets::new(Some("made-up-key".into())),
+            told_to_stop: NEVER,
+            waited: Arc::default(),
+            talk: RefCell::default(),
+        }
+    }
+
+    fn run(answers: Vec<Result<Value, Failure>>) -> (Stop, Progress, Vec<Value>, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let (answers, asked) = (
+            RefCell::new(answers.into_iter().rev().collect()),
+            RefCell::default(),
+        );
+        let mut progress = Progress::default();
+        let stop = own(&dir, &answers, &asked)
+            .start("the task", &mut progress)
+            .unwrap();
+        assert!(answers.borrow().is_empty(), "answers are left: {answers:?}");
+        let log = std::fs::read_to_string(dir.path().join("events.jsonl")).unwrap_or_default();
+        (stop, progress, asked.take(), log)
+    }
+
+    #[test]
+    fn it_works_until_the_model_answers_without_a_tool() {
+        let (stop, progress, asked, log) = run(vec![
+            calls("read", json!({"path": "a"})),
+            calls("edit", json!({"path": "no"})),
+            calls("check", json!({})),
+            says("all done"),
+        ]);
+        assert_eq!(stop, Stop::Finished);
+        assert_eq!((progress.steps, progress.answer.as_str()), (3, "all done"));
+        assert_eq!((progress.tokens_in, progress.tokens_out), (40, 7));
+        assert_eq!(progress.unknown_events, 0);
+        assert!(progress.session.is_some());
+        let last = asked.last().unwrap()["messages"].as_array().unwrap();
+        let roles: Vec<_> = last.iter().map(|m| m["role"].as_str().unwrap()).collect();
+        let step = ["assistant", "tool"];
+        assert_eq!(
+            roles,
+            [&["system", "user"][..], &step, &step, &step].concat()
+        );
+        assert_eq!(last[1]["content"], "the task");
+        assert_eq!(last[3]["content"], "read a");
+        assert_eq!(last[5]["content"], "Refused: no is protected");
+        assert_eq!(last[7]["content"], "All checks pass.");
+        assert_eq!(asked[0]["tools"].as_array().unwrap().len(), 6);
+        // The board finds the check under the name it knows.
+        assert!(log.contains(r#""command":"conyard-check""#), "{log}");
+        assert_eq!(log.lines().count(), 8);
+    }
+
+    #[test]
+    fn the_next_turn_goes_on_in_the_same_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let answers = RefCell::new(vec![says("second"), says("first")]);
+        let asked = RefCell::default();
+        let agent = own(&dir, &answers, &asked);
+        let mut progress = Progress::default();
+        agent.start("task", &mut progress).unwrap();
+        agent.resume("rejected: x", &mut progress).unwrap();
+        let talk: Vec<Value> = asked.borrow()[1]["messages"].as_array().unwrap().clone();
+        let said: Vec<_> = talk[1..].iter().map(|m| &m["content"]).collect();
+        assert_eq!(said, ["task", "first", "rejected: x"]);
+    }
+
+    #[test]
+    fn the_same_step_with_the_same_result_three_times_ends_it() {
+        let again = || calls("edit", json!({"path": "no"}));
+        let (stop, ..) = run(vec![again(), again(), again()]);
+        assert!(matches!(stop, Stop::Loop(_)), "{stop:?}");
+    }
+
+    #[test]
+    fn a_provider_that_is_down_is_asked_again_and_a_wrong_key_is_not() {
+        let (stop, _, asked, _) = run(vec![
+            fails(Refusal::ProviderDown),
+            fails(Refusal::TooFast),
+            says("done"),
+        ]);
+        assert_eq!((stop, asked.len()), (Stop::Finished, 3));
+        let (stop, progress, asked, _) = run(vec![fails(Refusal::WrongKey)]);
+        assert_eq!(asked.len(), 1);
+        assert_eq!(progress.refusal, Some(Refusal::WrongKey));
+        let Stop::Crash(why) = stop else {
+            panic!("{stop:?}")
+        };
+        assert!(!why.contains("made-up-key"), "{why}");
+        // After the last pause the reason is kept, so that the task can wait for later.
+        let (stop, progress, ..) = run((0..3).map(|_| fails(Refusal::TooFast)).collect());
+        assert!(matches!(stop, Stop::Crash(_)));
+        assert_eq!(progress.refusal, Some(Refusal::TooFast));
+    }
+
+    #[test]
+    fn unusable_answers_are_told_and_end_it_when_they_repeat() {
+        let (stop, _, asked, _) = run(vec![says(""), says("fine")]);
+        assert_eq!(stop, Stop::Finished);
+        let last = asked[1]["messages"].as_array().unwrap().last().unwrap();
+        assert!(
+            last["content"]
+                .as_str()
+                .unwrap()
+                .contains("could not be used")
+        );
+        let (stop, ..) = run(vec![says(""), says(""), says("")]);
+        assert!(matches!(stop, Stop::Crash(_)));
+        let cut =
+            || Ok(json!({"choices": [{"message": {"content": "and"}, "finish_reason": "length"}]}));
+        let (stop, ..) = run(vec![cut(), says("done")]);
+        assert_eq!(stop, Stop::Finished);
+        let (stop, ..) = run(vec![cut(), cut(), cut()]);
+        assert!(matches!(stop, Stop::Crash(_)));
+    }
+
+    #[test]
+    fn it_stops_when_told_when_time_is_over_and_when_the_desk_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut progress = Progress::default();
+        let (none, asked) = (RefCell::default(), RefCell::default());
+        let mut agent = own(&dir, &none, &asked);
+        agent.told_to_stop = &|| true;
+        assert_eq!(agent.start("t", &mut progress), Ok(Stop::Told));
+        let mut agent = own(&dir, &none, &asked);
+        agent.time_limit = Duration::ZERO;
+        assert_eq!(agent.start("t", &mut progress), Ok(Stop::Time));
+        let one = RefCell::new(vec![calls("read", json!({"path": "gone"}))]);
+        let agent = own(&dir, &one, &asked);
+        assert!(agent.start("t", &mut progress).is_err());
+    }
+
+    #[test]
+    fn old_results_are_left_out_only_when_there_is_no_room() {
+        let tool = |n: usize| Message::Tool {
+            id: n.to_string(),
+            result: "x".repeat(100),
+        };
+        let mut talk = vec![Message::System("s".into()), Message::User("t".into())];
+        talk.extend((0..12).map(tool));
+        let before = talk.clone();
+        shorten(&mut talk, 2_000);
+        assert_eq!(talk, before);
+        shorten(&mut talk, 1_000);
+        assert_eq!(talk[..2], before[..2]);
+        assert_eq!(talk[6..], before[6..]);
+        for message in &talk[2..6] {
+            assert!(matches!(message, Message::Tool { result, .. } if result == LEFT_OUT));
+        }
+        let long = "line ä\n".repeat(2_000);
+        let part = first_part(&long);
+        assert!(part.len() < 5_100 && part.ends_with("fix these first]"));
+        assert_eq!(first_part("short"), "short");
+    }
+}
