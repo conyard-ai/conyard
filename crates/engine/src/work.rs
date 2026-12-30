@@ -255,6 +255,20 @@ pub fn add(file: &Path, dir: &Path, worker: Option<&str>, priority: i64) -> Resu
     Ok(())
 }
 
+/// The line `conyard add --issue` prints for the issue's task.
+/// Pure: no files, no state.
+fn issue_line(number: u64, task: i64, priority: i64, new: bool, updated: bool) -> String {
+    if new {
+        return format!("Issue {number} is now task {task}, with priority P{priority}.");
+    }
+    let end = if updated {
+        "and was updated"
+    } else {
+        "and is unchanged"
+    };
+    format!("Issue {number} is already task {task}, with priority P{priority}, {end}.")
+}
+
 /// `conyard add --issue`
 pub fn add_issue(number: u64, dir: &Path, worker: Option<&str>) -> Result<(), String> {
     let place = Place::find()?;
@@ -262,6 +276,12 @@ pub fn add_issue(number: u64, dir: &Path, worker: Option<&str>) -> Result<(), St
     let project = run::open_enabled(dir, &place.conyard_home)?;
     let issue = publish::read_issue(&project.root, number)?;
     let mut queue = Queue::open(&place.conyard_home)?;
+    // The second this call adds at. An `updated` event at or after it came from
+    // this very call, so the task changed; older events mean it did not.
+    let second = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
     let (id, new) = queue.add(&New {
         project: &project.root,
         source: "github",
@@ -271,11 +291,12 @@ pub fn add_issue(number: u64, dir: &Path, worker: Option<&str>) -> Result<(), St
         priority: issue.priority,
     })?;
     queue.set_labels(id, &issue.labels)?;
-    let how = if new { "is now" } else { "is already" };
-    println!(
-        "Issue {number} {how} task {id}, with priority P{}.",
-        issue.priority
-    );
+    let updated = !new
+        && queue
+            .events(id)?
+            .last()
+            .is_some_and(|(at, kind, _)| kind == "updated" && *at >= second);
+    println!("{}", issue_line(number, id, issue.priority, new, updated));
     if waiting && new {
         println!("{WAITING}");
     }
@@ -1198,6 +1219,22 @@ mod tests {
             pid: 1,
             started: "x".into(),
         }
+    }
+
+    #[test]
+    fn issue_line_says_new_updated_and_unchanged() {
+        assert_eq!(
+            issue_line(7, 3, 2, true, false),
+            "Issue 7 is now task 3, with priority P2."
+        );
+        assert_eq!(
+            issue_line(7, 3, 2, false, true),
+            "Issue 7 is already task 3, with priority P2, and was updated."
+        );
+        assert_eq!(
+            issue_line(7, 3, 2, false, false),
+            "Issue 7 is already task 3, with priority P2, and is unchanged."
+        );
     }
 
     #[test]
