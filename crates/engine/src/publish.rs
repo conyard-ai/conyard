@@ -158,6 +158,9 @@ pub fn publish(place: &Place, queue: &mut Queue, id: i64) -> Result<Published, S
         branch,
         "--state",
         "all",
+        // Otherwise only the newest thirty would be seen.
+        "--limit",
+        "200",
         "--json",
         "state,headRefOid,url",
     ];
