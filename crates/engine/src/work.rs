@@ -7,7 +7,7 @@ use crate::{
     process::{self, Family},
     project::Project,
     publish,
-    queue::{Blocked, Claim, Ending, New, Owner, Queue, RENEW, State, Task},
+    queue::{Blocked, Claim, Ending, New, Owner, Queue, RENEW, State, Task, Unfinished},
     run::{self, Halt, Place},
     runner,
     workspace::{Workspace, git},
@@ -19,7 +19,10 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::atomic::{AtomicBool, AtomicU32, Ordering},
+    sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicU32, Ordering},
+    },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -110,6 +113,82 @@ fn blocked_why(blocked: Blocked) -> String {
     match blocked {
         Blocked::Ask(why) | Blocked::Later(why, _) | Blocked::Limited(why, _) => why,
     }
+}
+
+/// How many times to try saving an ending when the database cannot be written.
+const SAVE_TRIES: u32 = 4;
+
+/// Growing pause between tries to save an ending: 100 ms, 200 ms, 400 ms, ... Pure.
+fn save_pause(try_n: u32) -> Duration {
+    Duration::from_millis(100_u64.saturating_mul(2_u64.saturating_pow(try_n.min(4))))
+}
+
+/// A database error rather than a cancelled or taken-over task. The queue marks
+/// every database failure with this prefix, and other refusals say why in plain words.
+/// Pure: no files, no state.
+fn cannot_save(why: &str) -> bool {
+    why.starts_with("the task database failed:")
+}
+
+/// Saves an ending, trying again with a growing pause while the database cannot be
+/// written. A cancelled or taken-over task is never tried again. Pure when `wait`
+/// does not touch the clock; the worker passes `thread::sleep`.
+fn save_with_retry(
+    queue: &mut Queue,
+    mut save: impl FnMut(&mut Queue) -> Result<(), String>,
+    mut wait: impl FnMut(&mut Queue, Duration),
+) -> Result<(), String> {
+    let mut try_n = 0;
+    loop {
+        match save(queue) {
+            Ok(()) => return Ok(()),
+            Err(why) if cannot_save(&why) && try_n + 1 < SAVE_TRIES => {
+                wait(queue, save_pause(try_n));
+                try_n += 1;
+            }
+            Err(why) => return Err(why),
+        }
+    }
+}
+
+/// Attempts this process is executing now. Recovery never touches them.
+static EXECUTING: OnceLock<Mutex<HashSet<i64>>> = OnceLock::new();
+
+fn executing() -> &'static Mutex<HashSet<i64>> {
+    EXECUTING.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+/// Marks an attempt as being executed until this guard is dropped.
+struct Executing(i64);
+
+impl Executing {
+    fn start(attempt: i64) -> Self {
+        executing()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(attempt);
+        Executing(attempt)
+    }
+}
+
+impl Drop for Executing {
+    fn drop(&mut self) {
+        executing()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.0);
+    }
+}
+
+/// Whether recovery may take over an unfinished attempt. `alive` is whether the
+/// recorded owner still runs, `pid` is this process, and `active` are the attempts
+/// this process is executing right now. Pure: no files, no state.
+fn should_recover(u: &Unfinished, alive: bool, pid: u32, active: &HashSet<i64>) -> bool {
+    let mine = u.owner.pid == pid;
+    if mine && active.contains(&u.attempt) {
+        return false;
+    }
+    u.marked || mine || !alive || u.lease_over
 }
 
 fn unix_now() -> i64 {
@@ -579,6 +658,7 @@ fn next(
         return Ok(false);
     };
     let _awake = Awake::start();
+    let _executing = Executing::start(claim.attempt);
 
     let (lost, done) = (&AtomicBool::new(false), &AtomicBool::new(false));
     let told = move || stopping() || lost.load(Ordering::Relaxed);
@@ -613,6 +693,18 @@ fn end_attempt(
     result: Result<run::Done, String>,
     patch: Option<&str>,
 ) -> Result<bool, Blocked> {
+    end_attempt_with(queue, claim, result, patch, |_, pause| thread::sleep(pause))
+}
+
+/// The same ending with an injected pause, so a failed save can be tested
+/// without sleeping or a real database lock.
+fn end_attempt_with(
+    queue: &mut Queue,
+    claim: &Claim,
+    result: Result<run::Done, String>,
+    patch: Option<&str>,
+    wait: impl FnMut(&mut Queue, Duration),
+) -> Result<bool, Blocked> {
     let updated = result.is_err() && queue.from_newer().map_err(Blocked::Ask)?;
     // A task that stopped only because of the connection keeps its worker and gets another try.
     let later = match &result {
@@ -642,37 +734,51 @@ fn end_attempt(
         },
         Err(why) => (State::NeedsYou, Some(why.as_str()), None),
     };
-    let ended = queue.renew(claim).and_then(|()| {
-        let tokens_in = progress.map(|p| p.tokens_in);
-        let tokens_out = progress.map(|p| p.tokens_out);
-        let session = progress.and_then(|p| p.session.as_deref());
-        if updated {
-            return queue.postpone(claim, UPDATED, unix_now(), tokens_in, tokens_out, session);
-        }
-        if let (Some((why, _)), Some(pause)) = (later, pause) {
-            return queue.postpone(
-                claim,
-                why,
-                unix_now().saturating_add(pause.as_secs() as i64),
-                tokens_in,
-                tokens_out,
-                session,
-            );
-        }
-        queue.finish(
-            claim,
-            &Ending {
-                state,
-                reason,
-                session,
-                patch,
-                tokens_in: tokens_in.unwrap_or(0),
-                tokens_out: tokens_out.unwrap_or(0),
-            },
-        )
-    });
+    let ended = save_with_retry(
+        queue,
+        |queue| {
+            queue.renew(claim).and_then(|()| {
+                let tokens_in = progress.map(|p| p.tokens_in);
+                let tokens_out = progress.map(|p| p.tokens_out);
+                let session = progress.and_then(|p| p.session.as_deref());
+                if updated {
+                    return queue.postpone(
+                        claim,
+                        UPDATED,
+                        unix_now(),
+                        tokens_in,
+                        tokens_out,
+                        session,
+                    );
+                }
+                if let (Some((why, _)), Some(pause)) = (later, pause) {
+                    return queue.postpone(
+                        claim,
+                        why,
+                        unix_now().saturating_add(pause.as_secs() as i64),
+                        tokens_in,
+                        tokens_out,
+                        session,
+                    );
+                }
+                queue.finish(
+                    claim,
+                    &Ending {
+                        state,
+                        reason,
+                        session,
+                        patch,
+                        tokens_in: tokens_in.unwrap_or(0),
+                        tokens_out: tokens_out.unwrap_or(0),
+                    },
+                )
+            })
+        },
+        wait,
+    );
     if let Err(why) = ended {
         // Cancelled, or taken over after a long sleep. The database already knows better.
+        // An ending that still could not be saved is left for recovery to interrupt.
         println!("The result is dropped: {why}.");
         return Ok(false);
     }
@@ -712,11 +818,22 @@ fn keep_alive(place: &Place, claim: &Claim, lost: &AtomicBool, done: &AtomicBool
     }
 }
 
-/// Finds attempts whose Conyard is gone, and makes their tasks ready to run again.
+/// Finds attempts whose Conyard is gone, or whose result this process could not
+/// save, and makes their tasks ready to run again.
 fn recover(place: &Place, queue: &mut Queue) -> Result<(), String> {
+    recover_with(place, queue, process::started)
+}
+
+/// The same recovery with an injected way to read a process start time.
+fn recover_with(
+    place: &Place,
+    queue: &mut Queue,
+    started: impl Fn(u32) -> Option<String>,
+) -> Result<(), String> {
+    let active = executing().lock().unwrap_or_else(|e| e.into_inner());
     for u in queue.unfinished()? {
-        let alive = process::started(u.owner.pid).as_ref() == Some(&u.owner.started);
-        if !u.marked && alive && !(u.lease_over && u.owner.pid != std::process::id()) {
+        let alive = started(u.owner.pid).as_ref() == Some(&u.owner.started);
+        if !should_recover(&u, alive, std::process::id(), &active) {
             continue;
         }
         // First the database, so that a late result cannot count any more.
@@ -2194,5 +2311,197 @@ mod tests {
             .unwrap();
         assert_eq!(claim.task.id, second, "the task behind it still runs");
         assert_eq!(claim.task.worker.as_deref(), Some("free"));
+    }
+
+    /// This process as an owner, with a live recorded start time.
+    fn own_owner() -> Owner {
+        Owner {
+            pid: std::process::id(),
+            started: "x".into(),
+        }
+    }
+
+    /// Says that this process is live, without asking the system for its start time.
+    fn live_own(_pid: u32) -> Option<String> {
+        Some("x".into())
+    }
+
+    fn query_only(queue: &mut Queue, on: bool) {
+        let sql = if on {
+            "PRAGMA query_only = true"
+        } else {
+            "PRAGMA query_only = false"
+        };
+        queue.db.execute_batch(sql).unwrap();
+    }
+
+    fn attempt_state(f: &Fixture, task: i64, n: i64) -> String {
+        db(f)
+            .query_row(
+                "SELECT state FROM attempts WHERE task_id = ?1 AND n = ?2",
+                rusqlite::params![task, n],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn a_save_that_fails_once_is_tried_again_with_a_growing_pause() {
+        assert_eq!(save_pause(0), Duration::from_millis(100));
+        assert_eq!(save_pause(1), Duration::from_millis(200));
+        let mut f = Fixture::new();
+        let id = f.add("once");
+        let c = f.claim(id);
+        query_only(&mut f.queue, true);
+        let mut pauses = Vec::new();
+        let blocked = end_attempt_with(
+            &mut f.queue,
+            &c,
+            Err("the agent failed".into()),
+            None,
+            |queue, pause| {
+                pauses.push(pause);
+                query_only(queue, false);
+            },
+        )
+        .unwrap_err();
+        assert_eq!(blocked, Blocked::Ask("NEEDS YOU: the agent failed".into()));
+        assert_eq!(pauses, vec![save_pause(0)]);
+        assert_eq!(f.queue.task(id).unwrap().state, State::NeedsYou);
+        assert_eq!(attempt_state(&f, id, 1), "ended");
+
+        // A postpone is saved the same way.
+        let id = f.add("later");
+        let c = f.claim(id);
+        query_only(&mut f.queue, true);
+        let lost = run::Done {
+            outcome: Err(Halt::Later("the connection was lost".into())),
+            progress: runner::Progress::default(),
+        };
+        assert!(
+            !end_attempt_with(&mut f.queue, &c, Ok(lost), None, |queue, pause| {
+                assert_eq!(pause, save_pause(0));
+                query_only(queue, false);
+            },)
+            .unwrap()
+        );
+        assert_eq!(f.queue.task(id).unwrap().state, State::Queued);
+        assert_eq!(attempt_state(&f, id, 1), "ended");
+    }
+
+    #[test]
+    fn an_unsaved_ending_of_an_idle_own_attempt_is_freed_by_recovery() {
+        let mut f = Fixture::new();
+        let id = f.add("unsaved");
+        let owner = own_owner();
+        let c = f
+            .queue
+            .claim(Some(id), &owner, |_| Ok(("w".into(), "sha".into())))
+            .unwrap()
+            .unwrap();
+        query_only(&mut f.queue, true);
+        let mut pauses = Vec::new();
+        assert!(
+            !end_attempt_with(
+                &mut f.queue,
+                &c,
+                Err("the agent failed".into()),
+                None,
+                |_, pause| pauses.push(pause),
+            )
+            .unwrap()
+        );
+        assert_eq!(
+            pauses,
+            (0..SAVE_TRIES - 1).map(save_pause).collect::<Vec<_>>()
+        );
+        assert_eq!(f.queue.task(id).unwrap().state, State::Running);
+        assert_eq!(attempt_state(&f, id, 1), "running");
+
+        // While this process executes the attempt, recovery leaves it alone.
+        let active = Executing::start(c.attempt);
+        recover_with(&f.place, &mut f.queue, live_own).unwrap();
+        assert_eq!(f.queue.task(id).unwrap().state, State::Running);
+        assert_eq!(attempt_state(&f, id, 1), "running");
+        drop(active);
+
+        // Once it is not executing, recovery interrupts it and the task runs again.
+        query_only(&mut f.queue, false);
+        recover_with(&f.place, &mut f.queue, live_own).unwrap();
+        assert_eq!(f.queue.task(id).unwrap().state, State::Queued);
+        assert_eq!(attempt_state(&f, id, 1), "interrupted");
+        let again = f
+            .queue
+            .claim(Some(id), &owner, |_| Ok(("w".into(), "sha".into())))
+            .unwrap()
+            .unwrap();
+        assert_eq!(again.n, 2, "the task runs again");
+    }
+
+    #[test]
+    fn a_cancelled_task_is_dropped_without_retrying_the_save() {
+        let mut f = Fixture::new();
+        let id = f.add("cancelled");
+        let owner = own_owner();
+        let c = f
+            .queue
+            .claim(Some(id), &owner, |_| Ok(("w".into(), "sha".into())))
+            .unwrap()
+            .unwrap();
+        f.queue.decide(id, State::Cancelled, None).unwrap();
+        let mut pauses = Vec::new();
+        assert!(
+            !end_attempt_with(
+                &mut f.queue,
+                &c,
+                Err("the agent failed".into()),
+                None,
+                |_, pause| pauses.push(pause),
+            )
+            .unwrap()
+        );
+        assert!(pauses.is_empty(), "cancelled is not a failed save");
+        assert_eq!(f.queue.task(id).unwrap().state, State::Cancelled);
+        recover_with(&f.place, &mut f.queue, live_own).unwrap();
+        assert_eq!(f.queue.task(id).unwrap().state, State::Cancelled);
+        assert!(
+            f.queue
+                .claim(Some(id), &owner, |_| unreachable!())
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn recovery_leaves_executing_and_live_other_attempts_alone() {
+        let pid = std::process::id();
+        let own = own_owner();
+        let other = Owner {
+            pid: 1,
+            started: "x".into(),
+        };
+        let active: HashSet<i64> = [7].into_iter().collect();
+        let none = HashSet::new();
+        for (owner, alive, lease_over, marked, busy, want) in [
+            (&own, true, false, false, &active, false),
+            (&own, true, true, true, &active, false),
+            (&own, true, false, false, &none, true),
+            (&other, true, false, false, &none, false),
+            (&other, true, true, false, &none, true),
+            (&other, false, false, false, &none, true),
+        ] {
+            let u = Unfinished {
+                task: 1,
+                attempt: 7,
+                n: 1,
+                base_sha: "sha".into(),
+                owner: owner.clone(),
+                lease_over,
+                marked,
+            };
+            assert_eq!(should_recover(&u, alive, pid, busy), want);
+        }
+        assert!(!cannot_save("attempt 1 of task 2 no longer counts"));
+        assert!(cannot_save("the task database failed: database is locked"));
     }
 }
