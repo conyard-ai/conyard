@@ -1,7 +1,7 @@
 #!/bin/bash
 # Runs what CI runs, from any folder.
 #
-#   scripts/check.sh          fmt, clippy, all tests and the live test
+#   scripts/check.sh          fmt, the syntax of the scripts, clippy, all tests and the live test
 #   scripts/check.sh --quick  skip tests that start a lock
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -22,6 +22,7 @@ case $# in
 esac
 
 cargo fmt --check
+scripts/check-js.sh
 cargo clippy --all-targets --locked -- -D warnings
 if [ "$quick" = true ]; then
     cargo test --locked -- --skip needs_lock
