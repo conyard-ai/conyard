@@ -400,6 +400,22 @@ fn parse_pr_view(json: &str) -> Result<PrView, String> {
     })
 }
 
+/// What GitHub says about one pull request, and the state that follows from it.
+fn look_at(url: &str, root: &Path) -> Result<(PrView, Option<State>), String> {
+    let fields = "state,reviewDecision,latestReviews";
+    let view = parse_pr_view(&tool("gh", &["pr", "view", url, "--json", fields], root)?)?;
+    let to = match view.state.as_str() {
+        "MERGED" => Some(State::Merged),
+        "CLOSED" => Some(State::Rejected),
+        _ => None,
+    };
+    if to == Some(State::Merged) {
+        // The next task must start from the merged code.
+        tool("git", &["fetch", "-q", "origin"], root)?;
+    }
+    Ok((view, to))
+}
+
 /// The changes that went through and the errors kept with their task numbers.
 pub type SyncChanges = (Vec<(i64, State)>, Vec<(i64, String)>);
 
@@ -408,45 +424,27 @@ pub fn sync_changes(queue: &mut Queue) -> Result<SyncChanges, String> {
     let mut changes = Vec::new();
     let mut errors = Vec::new();
     for task in queue.tasks()? {
-        let result = (|| {
-            let Some(url) = queue.publication(task.id)?.and_then(|p| p.url) else {
-                return Ok(None);
-            };
-            if task.state != State::Review {
-                return Ok(None);
+        if task.state != State::Review {
+            continue;
+        }
+        // An error of our own database is serious and ends it. One of GitHub or of a
+        // project belongs to this task only.
+        let Some(url) = queue.publication(task.id)?.and_then(|p| p.url) else {
+            continue;
+        };
+        let (view, to) = match look_at(&url, Path::new(&task.project)) {
+            Ok(found) => found,
+            Err(why) => {
+                errors.push((task.id, why));
+                continue;
             }
-            let root = Path::new(&task.project);
-            let text = tool(
-                "gh",
-                &[
-                    "pr",
-                    "view",
-                    &url,
-                    "--json",
-                    "state,reviewDecision,latestReviews",
-                ],
-                root,
-            )?;
-            let view = parse_pr_view(&text)?;
-            // Approval is a fact about the pull request; the task stays in review.
-            queue.record_review(task.id, view.review, &view.reviewers)?;
-            // The user decided on GitHub; this only records it.
-            let to = match view.state.as_str() {
-                "MERGED" => State::Merged,
-                "CLOSED" => State::Rejected,
-                _ => return Ok(None),
-            };
-            if to == State::Merged {
-                // The next task must start from the merged code.
-                tool("git", &["fetch", "-q", "origin"], root)?;
-            }
+        };
+        // Approval is a fact about the pull request; the task stays in review.
+        queue.record_review(task.id, view.review, &view.reviewers)?;
+        // The user decided on GitHub; this only records it.
+        if let Some(to) = to {
             queue.decide(task.id, to, Some(&url))?;
-            Ok(Some((task.id, to)))
-        })();
-        match result {
-            Ok(Some(change)) => changes.push(change),
-            Ok(None) => {}
-            Err(why) => errors.push((task.id, why)),
+            changes.push((task.id, to));
         }
     }
     Ok((changes, errors))
@@ -458,16 +456,14 @@ pub fn sync(queue: &mut Queue) -> Result<(), String> {
     for (id, to) in changes {
         println!("Task {id} is now {}.", to.name());
     }
-    for (id, why) in &errors {
-        println!("Task {id} could not be read: {why}");
-    }
+    // One message for all, so that a loop can say it once.
+    let errors: Vec<String> = (errors.iter())
+        .map(|(id, why)| format!("Task {id} could not be read: {why}"))
+        .collect();
     if errors.is_empty() {
         Ok(())
     } else {
-        Err(format!(
-            "{} pull request(s) could not be read",
-            errors.len()
-        ))
+        Err(errors.join("\n"))
     }
 }
 
