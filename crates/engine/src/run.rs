@@ -627,6 +627,9 @@ fn later_reason(stop: &Stop, progress: &Progress) -> Option<String> {
 /// Both logs are kept. Never more than one extra run. The inner error is for a person.
 fn baseline(job: &Job) -> Result<Result<(Report, Vec<String>), String>, String> {
     let first = baseline_run(job, "check-baseline.log")?;
+    if (job.told_to_stop)() {
+        return Err("it was stopped".into());
+    }
     let again = if first.passed || first.tests.is_empty() {
         None
     } else {

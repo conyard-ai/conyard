@@ -640,7 +640,7 @@ mod needs_lock {
         let result = fs::read_to_string(run.join("result.json")).unwrap();
         let name = "test_once (tests.test_calc.CalcTests.test_once)";
         assert!(
-            result.contains(&format!("\"shaky\": [\n      \"{name}\"")),
+            result.contains(&format!("\"shaky\": [\n    \"{name}\"")),
             "{result}"
         );
         assert!(
