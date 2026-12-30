@@ -23,7 +23,7 @@ struct StepsView {
 }
 
 /// One fixture per known event kind, in the order of `steps::KNOWN_KINDS`.
-const FIXTURES: [(&str, &str); 13] = [
+const FIXTURES: [(&str, &str); 14] = [
     ("added", "issue #124"),
     ("proposed", "suggested from an open issue"),
     ("queued", "waiting for a slot"),
@@ -37,6 +37,7 @@ const FIXTURES: [(&str, &str); 13] = [
     ("publishing", "branch conyard/311"),
     ("pull_request", "pull request #404 opened"),
     ("reviewed", "changes asked by bob"),
+    ("updated", "github"),
 ];
 
 const UNKNOWN_KIND: &str = "future_event";
@@ -136,6 +137,24 @@ fn every_known_event_kind_and_an_unknown_kind_renders_one_ordered_row() {
     );
     assert!(!html.contains("<b>raw</b>"), "{html}");
     assert!(!html.contains('\u{1b}'), "{html}");
+}
+
+#[test]
+fn an_updated_event_renders_its_row_with_text() {
+    let html = StepsView {
+        rows: steps::from_events(&[(100, "updated".into(), "github".into())]),
+    }
+    .render()
+    .unwrap();
+    let lis = items(&html);
+    assert_eq!(lis.len(), 1, "{html}");
+    let li = lis[0];
+    assert!(li.contains("data-kind=\"updated\""), "{li}");
+    assert!(
+        li.contains("<span class=\"step__k\">Updated</span>"),
+        "{li}"
+    );
+    assert!(li.contains("<span class=\"step__x\">github</span>"), "{li}");
 }
 
 #[test]
