@@ -1,7 +1,8 @@
 //! What the user decides about each worker: that it is off, when it ends, and its budget
-//! (PLAN section 6). Nothing here chooses a worker; these are only values to read later.
+//! (PLAN section 6). Nothing here chooses a worker; one pure function only says whether
+//! a worker may start a task now.
 
-use crate::queue::Queue;
+use crate::{queue::Queue, usage::Total};
 use rusqlite::{OptionalExtension, Row, params, types::Value};
 
 /// The limits of one worker. Each value stands on its own; `None` means no limit.
@@ -15,6 +16,53 @@ pub struct Limits {
     pub budget_requests: Option<u64>,
     /// Most tokens it may use, when set.
     pub budget_tokens: Option<u64>,
+}
+
+/// Whether a worker may start a task now, from its limits, its counted use and
+/// the time now. Pure: no database and no clock. The first broken limit wins,
+/// in the order off, end, requests, tokens. Unknown tokens allow the start,
+/// because unknown is not used up.
+pub fn may_start(limits: &Limits, used: &Total, now: i64) -> Result<(), String> {
+    if let Some(why) = &limits.off_why {
+        if why.trim().is_empty() {
+            return Err("it is switched off".into());
+        }
+        return Err(why.clone());
+    }
+    if let Some(end) = limits.ends_at
+        && now >= end
+    {
+        return Err(format!("the worker ended on {}", day(end)));
+    }
+    if let Some(budget) = limits.budget_requests
+        && used.requests >= budget
+    {
+        return Err(format!("the request budget of {budget} is reached"));
+    }
+    if let (Some(budget), Some(tokens)) = (
+        limits.budget_tokens,
+        used.tokens_in
+            .zip(used.tokens_out)
+            .map(|(a, b)| a.saturating_add(b)),
+    ) && tokens >= budget
+    {
+        return Err(format!("the token budget of {budget} is reached"));
+    }
+    Ok(())
+}
+
+/// The UTC day of a Unix second, as `YYYY-MM-DD` (Howard Hinnant's method).
+fn day(at: i64) -> String {
+    let z = at.div_euclid(86_400) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 3_6524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    format!("{:04}-{:02}-{:02}", y + i64::from(m <= 2), m, d)
 }
 
 fn text(e: rusqlite::Error) -> String {
@@ -243,5 +291,116 @@ mod tests {
         q.clear_budget_requests("nobody").unwrap();
         q.clear_budget_tokens("nobody").unwrap();
         assert!(q.all_limits().unwrap().is_empty());
+    }
+
+    fn used(requests: u64, tokens_in: Option<u64>, tokens_out: Option<u64>) -> Total {
+        Total {
+            requests,
+            refused: 0,
+            tokens_in,
+            tokens_out,
+        }
+    }
+
+    #[test]
+    fn no_limits_allows_the_start() {
+        assert!(may_start(&Limits::default(), &used(0, None, None), 1_000).is_ok());
+    }
+
+    #[test]
+    fn an_off_worker_gives_its_reason_or_a_plain_one() {
+        let off = Limits {
+            off_why: Some("cooling down".into()),
+            ..Limits::default()
+        };
+        assert_eq!(
+            may_start(&off, &used(0, None, None), 1_000).unwrap_err(),
+            "cooling down"
+        );
+        let blank = Limits {
+            off_why: Some(String::new()),
+            ..Limits::default()
+        };
+        assert_eq!(
+            may_start(&blank, &used(0, None, None), 1_000).unwrap_err(),
+            "it is switched off"
+        );
+    }
+
+    #[test]
+    fn after_the_end_the_reason_names_the_day() {
+        let limits = Limits {
+            ends_at: Some(1_704_067_200),
+            ..Limits::default()
+        };
+        assert!(may_start(&limits, &used(0, None, None), 1_704_067_199).is_ok());
+        assert_eq!(
+            may_start(&limits, &used(0, None, None), 1_704_067_200).unwrap_err(),
+            "the worker ended on 2024-01-01"
+        );
+    }
+
+    #[test]
+    fn a_reached_budget_names_it_requests_before_tokens() {
+        let limits = Limits {
+            budget_requests: Some(10),
+            budget_tokens: Some(500),
+            ..Limits::default()
+        };
+        assert_eq!(
+            may_start(&limits, &used(10, Some(0), Some(0)), 1_000).unwrap_err(),
+            "the request budget of 10 is reached"
+        );
+        assert!(may_start(&limits, &used(9, Some(0), Some(0)), 1_000).is_ok());
+        assert_eq!(
+            may_start(&limits, &used(9, Some(300), Some(200)), 1_000).unwrap_err(),
+            "the token budget of 500 is reached"
+        );
+        assert!(may_start(&limits, &used(9, Some(299), Some(200)), 1_000).is_ok());
+    }
+
+    #[test]
+    fn unknown_tokens_allow_the_start() {
+        let limits = Limits {
+            budget_tokens: Some(500),
+            ..Limits::default()
+        };
+        assert!(may_start(&limits, &used(0, None, Some(10)), 1_000).is_ok());
+        assert!(may_start(&limits, &used(0, Some(10), None), 1_000).is_ok());
+        assert!(may_start(&limits, &used(0, None, None), 1_000).is_ok());
+    }
+
+    #[test]
+    fn the_order_is_off_end_requests_tokens() {
+        let all = Limits {
+            off_why: Some("paused".into()),
+            ends_at: Some(1_000),
+            budget_requests: Some(1),
+            budget_tokens: Some(1),
+        };
+        let heavy = used(1, Some(1), Some(1));
+        assert_eq!(
+            may_start(&all, &heavy, 1_000).unwrap_err(),
+            "paused",
+            "off wins over everything"
+        );
+        let mut limits = all.clone();
+        limits.off_why = None;
+        assert_eq!(
+            may_start(&limits, &heavy, 1_000).unwrap_err(),
+            "the worker ended on 1970-01-01",
+            "end wins over budgets"
+        );
+        limits.ends_at = None;
+        assert_eq!(
+            may_start(&limits, &heavy, 1_000).unwrap_err(),
+            "the request budget of 1 is reached",
+            "requests before tokens"
+        );
+        limits.budget_requests = None;
+        assert_eq!(
+            may_start(&limits, &heavy, 1_000).unwrap_err(),
+            "the token budget of 1 is reached"
+        );
     }
 }
