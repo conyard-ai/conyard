@@ -143,6 +143,7 @@ impl Endpoint {
         let headers = headers(&out.stderr, &secrets);
         if out.code != Some(0) {
             let why = match out.code {
+                None if out.too_much => "the answer of the model was too large",
                 Some(28) | None => "the model did not answer in time",
                 _ => "the model cannot be reached",
             };

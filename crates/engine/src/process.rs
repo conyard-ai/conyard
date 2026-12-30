@@ -173,7 +173,7 @@ struct Collected {
 
 struct Text {
     bytes: Vec<u8>,
-    /// How many more bytes are read. The thread ends at 0 and closes its end of the pipe.
+    /// How many more bytes are kept. With one more the thread ends and closes the pipe.
     left: usize,
     /// The program reached `MAX_OUTPUT` by itself, not after its end was decided.
     full: bool,
@@ -229,10 +229,12 @@ fn collect(mut from: impl Read + Send + 'static) -> Collected {
                 Err(_) => return,
             };
             let mut to = to.lock().unwrap_or_else(PoisonError::into_inner);
+            // Only a byte more than allowed is too much: the exact amount may be all there is.
+            let more = n > to.left;
             let n = n.min(to.left);
             to.bytes.extend_from_slice(&part[..n]);
             to.left -= n;
-            if to.left == 0 {
+            if more {
                 to.full = !to.ending;
                 return;
             }
@@ -574,11 +576,17 @@ mod tests {
     }
 
     #[test]
-    fn a_large_output_below_the_limit_is_complete() {
-        let script = "head -c 20000000 /dev/zero | tr '\\0' x; exit 3";
+    fn a_large_output_up_to_the_limit_is_complete() {
         let limit = Duration::from_secs(60);
-        let out = run("/bin/sh", &["-c", script], Path::new("/"), limit).unwrap();
-        assert_eq!((out.code, out.too_much), (Some(3), false));
-        assert_eq!(out.stdout.len(), 20_000_000);
+        for (size, code, too_much) in [
+            (20_000_000, Some(3), false),
+            (MAX_OUTPUT, Some(3), false),
+            (MAX_OUTPUT + 1, None, true),
+        ] {
+            let script = format!("head -c {size} /dev/zero | tr '\\0' x; exit 3");
+            let out = run("/bin/sh", &["-c", &script], Path::new("/"), limit).unwrap();
+            assert_eq!((out.code, out.too_much), (code, too_much), "{size}");
+            assert_eq!(out.stdout.len(), size.min(MAX_OUTPUT));
+        }
     }
 }

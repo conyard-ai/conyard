@@ -75,6 +75,9 @@ pub fn run(named: &[String]) -> Result<(), String> {
 fn models(home: &Path) -> Result<Vec<String>, String> {
     let out = process::run("opencode", &["models"], home, Duration::from_secs(60))
         .map_err(|_| "OpenCode is not installed. Get it from https://opencode.ai, then sign in")?;
+    if out.too_much {
+        return Err("`opencode models` failed: it wrote too much".into());
+    }
     if out.code != Some(0) {
         return Err(format!("`opencode models` failed: {}", out.stderr.trim()));
     }
