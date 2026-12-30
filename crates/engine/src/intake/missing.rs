@@ -32,6 +32,10 @@ where
     let mut rows: Vec<(String, Vec<usize>)> = Vec::new();
     for (path, text) in files {
         let path = path.as_ref();
+        // Only files outside the contract count, also for how common a name is.
+        if allowed.is_match(path) {
+            continue;
+        }
         let text = text.as_ref();
         let hits: Vec<usize> = names
             .iter()
@@ -42,7 +46,7 @@ where
         for &i in &hits {
             *found.entry(names[i].clone()).or_default() += 1;
         }
-        if !hits.is_empty() && !allowed.is_match(path) {
+        if !hits.is_empty() {
             rows.push((path.to_owned(), hits));
         }
     }
@@ -252,5 +256,16 @@ mod tests {
         let got = find("Use foo_bar.", "", &["allowed"], iter);
         assert_eq!(got.len(), 5);
         assert!(got.iter().all(|(_, name)| name == "foo_bar"));
+    }
+
+    #[test]
+    fn files_of_the_contract_do_not_make_a_name_common() {
+        let mut files: Vec<(String, String)> = (0..20)
+            .map(|i| (format!("src/f{i}.rs"), "foo_bar".to_string()))
+            .collect();
+        files.push(("tests/forgotten.rs".into(), "foo_bar".into()));
+        let iter = files.iter().map(|(p, t)| (p.as_str(), t.as_str()));
+        let got = find("Use foo_bar.", "", &["src/**"], iter);
+        assert_eq!(got, want(&[("tests/forgotten.rs", "foo_bar")]));
     }
 }
