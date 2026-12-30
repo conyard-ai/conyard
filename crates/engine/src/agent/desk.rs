@@ -72,7 +72,12 @@ pub fn tools() -> Vec<Tool> {
             "Finds a plain text in all files, with path and line number. Start here.",
             &[
                 ("text", "string", "The exact text, not a pattern", true),
-                ("folder", "string", "Only below this folder", false),
+                (
+                    "folder",
+                    "string",
+                    "Only below this folder, or in one file",
+                    false,
+                ),
             ],
         ),
         tool(

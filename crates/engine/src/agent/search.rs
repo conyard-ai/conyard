@@ -9,7 +9,8 @@ const MAX_HITS: usize = 50;
 const MAX_LINE: usize = 200;
 const SKIP_DIRS: [&str; 3] = [".git", "target", "node_modules"];
 
-/// Finds `text` as plain text in all text files below `root`, or below `folder` in `root`.
+/// Finds `text` as plain text in all text files below `root`, below `folder` in `root`,
+/// or in `folder` when it names one plain text file.
 /// Every hit is one line: path relative to `root`, line number, and the trimmed line cut at
 /// 200 characters. At most 50 hits are returned, plus one line for the rest.
 /// Errors are for the model and say what to do instead.
@@ -19,35 +20,50 @@ pub fn search(root: &Path, text: &str, folder: Option<&str>) -> Result<String, S
     }
     // Models often name the project itself this way.
     let folder = folder.filter(|f| !matches!(f.trim(), "" | "." | "./" | "/"));
-    let start = match folder {
+    let (start, prefix, file) = match folder {
         Some(folder) => {
             let place = inside(root, folder)?;
-            if !fs::symlink_metadata(&place).is_ok_and(|m| m.is_dir()) {
-                return Err(format!(
-                    "{folder} is not a folder; give a folder path such as src"
-                ));
+            let about = fs::symlink_metadata(&place).map_err(|_| {
+                format!("{folder} does not exist; look for the right name with search")
+            })?;
+            if about.is_dir() {
+                let mut prefix = rel(root, &place);
+                if !prefix.is_empty() {
+                    prefix.push('/');
+                }
+                (place, prefix, false)
+            } else {
+                if !about.is_file() {
+                    return Err(format!("{folder} is no ordinary file, so it is not opened"));
+                }
+                if about.len() > MAX_FILE {
+                    return Err(format!(
+                        "{folder} is too large to search; give a smaller file"
+                    ));
+                }
+                if read_text(&place).is_none() {
+                    return Err(format!("{folder} is no text file; use another file"));
+                }
+                let name = rel(root, &place);
+                (place, name, true)
             }
-            place
         }
-        None => root.to_path_buf(),
+        None => (root.to_path_buf(), String::new(), false),
     };
-    let mut prefix = start
-        .strip_prefix(root)
-        .unwrap_or(&start)
-        .display()
-        .to_string();
-    if !prefix.is_empty() {
-        prefix.push('/');
-    }
     let mut names = Vec::new();
     // Only for a folder that was asked for: the project itself may have any name.
-    let skipped = !prefix.is_empty()
+    let skipped = !file
+        && !prefix.is_empty()
         && start
             .file_name()
             .and_then(|n| n.to_str())
             .is_some_and(|n| SKIP_DIRS.contains(&n));
     if !skipped {
-        walk(&start, &prefix, &mut names);
+        if file {
+            names.push(prefix);
+        } else {
+            walk(&start, &prefix, &mut names);
+        }
     }
     names.sort();
 
@@ -85,6 +101,15 @@ pub fn search(root: &Path, text: &str, folder: Option<&str>) -> Result<String, S
         out.push(format!("... and {rest} more hits in {rest_files} files"));
     }
     Ok(out.join("\n"))
+}
+
+/// The path of `place` under `root`, as the model names it in a hit.
+fn rel(root: &Path, place: &Path) -> String {
+    place
+        .strip_prefix(root)
+        .unwrap_or(place)
+        .display()
+        .to_string()
 }
 
 /// At most `MAX_LINE` characters of a line, with the found text in them.
@@ -197,6 +222,75 @@ mod tests {
         );
         assert!(search(&root, "needle", Some("../secret")).is_err());
         assert!(search(&root, "needle", Some("link.txt")).is_err());
+    }
+
+    #[test]
+    fn one_file_finds_hits_only_in_that_file_in_the_usual_form() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join("a.txt"), "needle\n").unwrap();
+        fs::write(
+            root.join("src/a.txt"),
+            "  needle in src  \nother\nNeedle\nNeedle\n",
+        )
+        .unwrap();
+        fs::write(root.join("many.txt"), "needle\n".repeat(62)).unwrap();
+        assert_eq!(
+            search(&root, "needle", Some("src/a.txt")).unwrap(),
+            "src/a.txt:1: needle in src"
+        );
+        assert_eq!(
+            search(&root, "needle", Some("a.txt")).unwrap(),
+            "a.txt:1: needle"
+        );
+        assert_eq!(
+            search(&root, "absent", Some("a.txt")).unwrap(),
+            "no hits for \"absent\"; it stands in no other case either"
+        );
+        assert_eq!(
+            search(&root, "nEedle", Some("src/a.txt")).unwrap(),
+            "no hits for \"nEedle\"; it stands 3 times in another case"
+        );
+        let got = search(&root, "needle", Some("many.txt")).unwrap();
+        let lines: Vec<_> = got.lines().collect();
+        assert_eq!(lines.len(), 51, "{got}");
+        assert_eq!(lines[0], "many.txt:1: needle");
+        assert_eq!(lines[49], "many.txt:50: needle");
+        assert_eq!(lines[50], "... and 12 more hits in 1 files");
+    }
+
+    #[test]
+    fn a_file_that_is_no_text_or_too_large_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("bin.dat"), b"needle\0\xff\n").unwrap();
+        fs::write(
+            root.join("big.txt"),
+            format!("needle{}", "x".repeat(MAX_FILE as usize)),
+        )
+        .unwrap();
+        let why = search(&root, "needle", Some("bin.dat")).unwrap_err();
+        assert!(
+            why.contains("no text") && why.contains("another file"),
+            "{why}"
+        );
+        let why = search(&root, "needle", Some("big.txt")).unwrap_err();
+        assert!(why.contains("too large"), "{why}");
+    }
+
+    #[test]
+    fn a_file_link_or_a_path_outside_the_project_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(dir.path().join("secret"), "needle\n").unwrap();
+        symlink(dir.path().join("secret"), root.join("link.txt")).unwrap();
+        let why = search(&root, "needle", Some("link.txt")).unwrap_err();
+        assert!(why.contains("link"), "{why}");
+        let why = search(&root, "needle", Some("../secret")).unwrap_err();
+        assert!(why.contains("leaves the project"), "{why}");
     }
 
     #[test]
