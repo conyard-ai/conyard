@@ -1,6 +1,7 @@
 //! Runs a project's checks in the offline lock, and answers `conyard-check`.
 
 use crate::{
+    check_mcp,
     lock::{self, Lock},
     process,
     project::{Config, TestFormat},
@@ -494,29 +495,49 @@ pub fn serve<T>(
     }))
 }
 
-/// The agent's side: the one command it may run.
+/// The agent's side: the one command it may run. With `check_mcp::ARGUMENT` it is a small
+/// server with the check as its one tool, for programs that then need no shell.
 pub fn client() -> i32 {
-    if std::env::args().count() > 1 {
+    let given: Vec<String> = std::env::args().skip(1).collect();
+    if given == [check_mcp::ARGUMENT] {
+        let ask = || {
+            let (code, text) = ask_conyard()?;
+            // Everything but 0 and 1 means that the checks did not run.
+            match code {
+                0 | 1 => Ok((code == 0, text)),
+                _ => Err(text),
+            }
+        };
+        let done = check_mcp::serve(io::stdin().lock(), io::stdout().lock(), ask);
+        return if done.is_ok() { 0 } else { 2 };
+    }
+    if !given.is_empty() {
         eprintln!("{NAME} takes no arguments");
         return 2;
     }
+    match ask_conyard() {
+        Ok((code, output)) => {
+            print!("{output}");
+            code
+        }
+        Err(why) => {
+            eprintln!("{why}");
+            2
+        }
+    }
+}
+
+/// Lets Conyard run the checks. The number is 0 when they passed and 1 when not.
+fn ask_conyard() -> Result<(i32, String), String> {
     let ask = || -> io::Result<String> {
         let path = std::env::var_os(SOCKET).ok_or(io::ErrorKind::NotFound)?;
         let mut text = String::new();
         UnixStream::connect(path)?.read_to_string(&mut text)?;
         Ok(text)
     };
-    match ask() {
-        Ok(text) => {
-            let (code, output) = text.split_once('\n').unwrap_or(("2", ""));
-            print!("{output}");
-            code.parse().unwrap_or(2)
-        }
-        Err(e) => {
-            eprintln!("cannot reach Conyard: {e}");
-            2
-        }
-    }
+    let text = ask().map_err(|e| format!("cannot reach Conyard: {e}"))?;
+    let (code, output) = text.split_once('\n').unwrap_or(("2", ""));
+    Ok((code.parse().unwrap_or(2), output.into()))
 }
 
 pub fn socket_env(socket: &Path) -> (&'static str, PathBuf) {
