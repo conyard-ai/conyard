@@ -136,3 +136,65 @@ A queued card shows one quiet line for its wait:
 
 None of these lines needs a fix by itself. A postponed task shows its own line
 with the time and the reason instead of these words.
+
+## The checks wait until others on this computer are done.
+
+Every Conyard program on this computer shares a few places for running checks.
+When all places are taken, the task waits and prints this line once. The
+waiting time does not count as the agent's time limit. The number of places is
+`checks_at_once` under `[work]` in `~/.conyard/settings.toml`; its default is a
+quarter of the processors, at least 1.
+
+- Nothing is wrong; the task starts when a place is free.
+- Raise `checks_at_once` when the computer stays idle while checks wait; lower
+  it when several checks at once make the computer too busy.
+
+## Files of the project changed while the checks ran
+
+The project's check command wrote files inside the project that the baseline
+run did not write. Conyard refuses the result, names the files, and gives the
+agent one more turn. Files the checks only update as lock files are allowed
+and only flagged.
+
+- Make the check command write its output into the temp folder it runs with,
+  not into the project tree.
+- Fix `checks` in `.conyard/project.toml`, then `conyard enable`.
+- `conyard retry <id>` runs the task again.
+
+## A worker may not start: switched off, ended or over budget
+
+A limit on a worker stops it from starting a task. The reason reads
+`it is switched off` (or the reason given with `--off`), `the worker ended on
+YYYY-MM-DD`, `the request budget of N is reached` or `the token budget of N is
+reached`. The task stays queued with the reason, Conyard prints `Task N tries
+again in 1 min because <reason>.`, and it looks again after the pause, never
+giving up. Limits do not stop a task already running; a budget counts the use
+of the last 30 days.
+
+- `conyard worker NAME` shows the switch, end date and budget of one worker.
+- Switch it on with `conyard worker NAME --on`; set new limits with `--until`,
+  `--requests` or `--tokens`; remove all limits with `--clear`.
+- While a limit stands, the queued task tries again by itself after the pause.
+
+## The provider asked to slow down
+
+The provider refused the call because it was asked too fast. Conyard puts the
+task back in the queue and tries again by itself: 1 minute, doubling to at most
+30 minutes, printing `Task N tries again in M min because the provider asked to
+slow down.` After 8 tries in a row it stops with `NEEDS YOU: the provider asked
+to slow down; tried 8 times in a row, so check the connection and retry`.
+
+- Nothing at first; the task retries by itself while a worker runs.
+- With `conyard work --watch` running it starts by itself; otherwise run
+  `conyard work` again after the wait.
+- After the give-up line: `conyard doctor`, then `conyard retry <id>`.
+
+## A path in `paths` is not a valid pattern
+
+Adding the task failed with ``the path "…" in `paths` cannot match a file of
+the project: it is not a valid pattern``. The entry has broken pattern syntax.
+A pattern is a plain relative path, `*` inside one folder, `**` across folders,
+or `dir/` for all of a folder.
+
+- Fix the entry in `paths` in the task file.
+- Add the task again with `conyard add task.toml`.
