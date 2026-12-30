@@ -23,13 +23,13 @@
 .worker-state--muted { color: var(--muted); }
 .worker-tile__now { margin: 0; font: 500 11px/1.35 var(--sans); color: var(--muted);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-/* One closed line counts the others by state; opening it shows the two origin groups. */
+/* One closed line counts the others by state; opening it shows the three origin groups. */
 .worker-fold { min-width: 0; }
 .worker-fold > summary { display: inline-block; cursor: pointer; padding: 3px 8px;
   background: var(--surface-2); border: 1px solid var(--line); border-radius: 5px;
   font: 600 11px/1.35 var(--sans); color: var(--muted); }
 .worker-fold[open] > summary { margin-bottom: 6px; }
-.worker-strip__groups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+.worker-strip__groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
   gap: 10px; }
 .worker-strip__group { min-width: 0; display: flex; flex-direction: column; gap: 6px;
   padding: 8px 10px; background: var(--surface-2); border: 1px solid var(--line);
