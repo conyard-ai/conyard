@@ -1054,6 +1054,27 @@ impl Queue {
         tx.commit().map_err(text)
     }
 
+    /// Writes something worth knowing about a running attempt into the history. It changes no
+    /// state, and only the owner of the attempt may do it.
+    pub fn note(&mut self, claim: &Claim, kind: &str, data: &str) -> Result<(), String> {
+        let tx = self.write()?;
+        owned(&tx, claim, now())?;
+        event(&tx, claim.task.id, Some(claim.attempt), kind, data)?;
+        tx.commit().map_err(text)
+    }
+
+    /// Whether this task needed a person before for exactly this reason.
+    pub fn was_asked(&self, id: i64, why: &str) -> Result<bool, String> {
+        self.db
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM events
+                 WHERE task_id = ?1 AND kind = 'needs_you' AND data = ?2)",
+                params![id, why],
+                |r| r.get(0),
+            )
+            .map_err(text)
+    }
+
     /// How often a task was postponed since it was last added, retried or proven.
     pub fn postponements(&self, id: i64) -> Result<i64, String> {
         self.db

@@ -175,7 +175,10 @@ pub fn publish(place: &Place, queue: &mut Queue, id: i64) -> Result<Published, S
                     branch: Some(branch),
                     commit: Some(&place_kept.commit),
                 };
-                if let Some(question) = ask_needed(root, number, &own)? {
+                // Not when a person was asked this before the start and said yes.
+                if let Some(question) = ask_needed(root, number, &own)?
+                    && !queue.was_asked(id, &question)?
+                {
                     return Err(question);
                 }
             }

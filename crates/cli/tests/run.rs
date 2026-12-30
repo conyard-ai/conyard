@@ -920,6 +920,65 @@ esac
     }
 
     #[test]
+    fn a_closed_issue_is_asked_about_before_the_agent_starts_and_only_once() {
+        let s = Setup::new("fix");
+        s.enable();
+        s.write("bin/gh", FAKE_GH);
+        let bin = s.dir.path().join("bin");
+        fs::set_permissions(bin.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
+        let body = format!("```toml\n{BUG}```\n");
+        let issue = |number: u8| {
+            let text = body.replace("add adds", &format!("add adds {number}"));
+            format!(r#"{{"author":{{"login":"me"}},"state":"OPEN","body":{text:?},"labels":[]}}"#)
+        };
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        let conyard = |args: &[&str]| {
+            text(
+                &Command::new(env!("CARGO_BIN_EXE_conyard"))
+                    .args(args)
+                    .current_dir(s.dir.path().join("project"))
+                    .env("CONYARD_HOME", s.dir.path().join("home"))
+                    .env("PATH", &path)
+                    .output()
+                    .unwrap(),
+            )
+        };
+        let events = |id: i64| -> Vec<String> {
+            let queue =
+                conyard_engine::queue::Queue::open_read_only(&s.dir.path().join("home")).unwrap();
+            let events = queue.events(id).unwrap();
+            events.into_iter().map(|e| e.1).collect()
+        };
+
+        s.write("bin/issue.json", &issue(7));
+        conyard(&["add", "--issue", "7"]);
+        s.write(
+            "bin/ask.json",
+            r#"{"state":"CLOSED","url":"https://example.test/issues/7"}"#,
+        );
+        conyard(&["work"]);
+        let shown = conyard(&["show", "1"]);
+        assert!(shown.contains("Is this work still needed?"), "{shown}");
+        assert_eq!(events(1), ["added", "running", "needs_you"]);
+        assert!(!s.dir.path().join("home/runs/1/1/events.jsonl").exists());
+
+        // Started again by a person: that is the answer, so nobody is asked a second time.
+        conyard(&["retry", "1"]);
+        conyard(&["work"]);
+        assert_eq!(events(1).last().unwrap(), "review");
+        conyard(&["reject", "1"]);
+
+        // Without an answer the work goes on, and the history says it once.
+        s.write("bin/ask.json", "broken");
+        s.write("bin/issue.json", &issue(8));
+        conyard(&["add", "--issue", "8"]);
+        conyard(&["work"]);
+        let kinds = events(2);
+        assert_eq!(kinds.last().unwrap(), "review", "{kinds:?}");
+        assert_eq!(kinds.iter().filter(|k| *k == "not_asked").count(), 1);
+    }
+
+    #[test]
     fn a_local_model_that_is_off_is_skipped_unless_named() {
         let s = Setup::new("fix");
         s.enable();
