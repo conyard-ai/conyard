@@ -6,6 +6,9 @@
   border-radius: 7px; }
 .worker-chip { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap;
   min-width: 0; }
+.worker-chip__mark { flex: none; font: 650 12px/1.35 var(--sans); }
+.worker-chip__mark--own { color: var(--work); }
+.worker-chip__mark--other { color: var(--muted); }
 .worker-chip__name { font: 650 12px/1.35 var(--mono); color: var(--text); }
 .worker-chip__tier { padding: 1px 4px; border: 1px solid var(--line);
   border-radius: 3px; font: 500 10px/1.35 var(--sans); color: var(--muted); }
@@ -18,3 +21,5 @@
 .worker-state--muted { color: var(--muted); }
 .worker-tile__now { margin: 0; font: 500 11px/1.35 var(--sans); color: var(--muted);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.worker-strip__legend { margin: -4px 0 10px; font: 500 11px/1.35 var(--sans);
+  color: var(--muted); }

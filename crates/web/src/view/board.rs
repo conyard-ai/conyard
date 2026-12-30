@@ -244,7 +244,7 @@ fn strip_of<'a>(data: &'a overview::Overview, current: &'a [String]) -> Strip<'a
     let tiles = data.workers.iter().zip(current);
     worker::strip(
         tiles
-            .map(|(w, now)| worker::worker(&w.name, w.local, state(w), now))
+            .map(|(w, now)| worker::worker(&w.name, w.local, w.own_agent, state(w), now))
             .collect(),
     )
 }
