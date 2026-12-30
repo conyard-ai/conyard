@@ -1479,8 +1479,9 @@ mod tests {
         assert!(step(&one));
         assert!(!step(&one));
         assert!(step(&other));
+        // The same error as before the success is news again.
         assert!(!step(&Ok(())));
-        assert!(step(&one));
+        assert!(step(&other));
     }
 
     struct Fixture {
