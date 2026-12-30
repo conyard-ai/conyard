@@ -1299,6 +1299,9 @@ fn migrate(db: &mut Connection, steps: &[&str], home: &Path) -> Result<(), Strin
     if at > steps.len() {
         return Err("the task database was made by a newer Conyard".into());
     }
+    if at == steps.len() {
+        return Ok(());
+    }
     if at > 0 && at < steps.len() {
         let copy = home.join(format!("conyard-backup-v{at}-{}.db", now()));
         db.execute("VACUUM INTO ?1", [copy.display().to_string()])
@@ -1557,6 +1560,7 @@ pub(crate) fn overlap(a: &[String], b: &[String]) -> bool {
 mod tests {
     use super::*;
     use std::cell::{Cell, RefCell};
+    use std::time::Instant;
 
     fn contract(paths: &str) -> Contract {
         let text = format!("goal='g'\ndone_when='d'\nkind='code'\npaths=[{paths}]");
@@ -2549,6 +2553,36 @@ mod tests {
         db.pragma_update(None, "user_version", MIGRATIONS.len() as i64 + 1)
             .unwrap();
         assert!(q.from_newer().unwrap(), "a newer version was not seen");
+    }
+
+    #[test]
+    fn opening_an_up_to_date_database_does_not_wait_for_a_writer() {
+        let (home, mut q) = open();
+        add(&mut q, "k", "'a'", 0);
+        drop(q);
+
+        let blocker = Connection::open(home.path().join("conyard.db")).unwrap();
+        blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+        let start = Instant::now();
+        let mut q = Queue::open(home.path()).unwrap();
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "opening waited for the writer"
+        );
+        assert!(!q.from_newer().unwrap());
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "reading the version waited for the writer"
+        );
+
+        blocker.execute_batch("ROLLBACK").unwrap();
+        let start = Instant::now();
+        assert_eq!(claim(&mut q).unwrap().task.id, 1);
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "claiming waited after the writer finished"
+        );
     }
 
     #[test]
