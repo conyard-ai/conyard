@@ -295,7 +295,11 @@ fn clean(s: &str) -> String {
 }
 
 /// Wraps cleaned text to at most `max` lines of `width` cells, marking a cut with `…`.
+/// Width 0 fits nothing, so it returns no lines instead of looping forever.
 fn fit(text: &str, width: usize, max: usize) -> Vec<String> {
+    if width == 0 {
+        return Vec::new();
+    }
     let cut = |lines: &mut Vec<String>, width: usize| {
         let last = lines.last_mut().unwrap();
         while last.chars().count() >= width {
@@ -349,4 +353,43 @@ fn fit(text: &str, width: usize, max: usize) -> Vec<String> {
         }
     }
     lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fit;
+
+    #[test]
+    fn fit_at_width_zero_returns_no_lines() {
+        for text in ["wonderful", "one two three", ""] {
+            assert!(fit(text, 0, 2).is_empty(), "{text:?}");
+            assert!(fit(text, 0, 3).is_empty(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn fit_at_width_one_keeps_one_cell_and_cuts_to_only_the_sign() {
+        assert_eq!(
+            fit("wonderful", 1, 2),
+            vec!["w".to_string(), "…".to_string()]
+        );
+        assert_eq!(
+            fit("one two three", 1, 2),
+            vec!["o".to_string(), "…".to_string()]
+        );
+        assert_eq!(fit("", 1, 2), vec![String::new()]);
+    }
+
+    #[test]
+    fn fit_at_width_two_wraps_and_marks_the_cut() {
+        assert_eq!(
+            fit("wonderful", 2, 2),
+            vec!["wo".to_string(), "n…".to_string()]
+        );
+        assert_eq!(
+            fit("one two three", 2, 2),
+            vec!["on".to_string(), "e…".to_string()]
+        );
+        assert_eq!(fit("", 2, 2), vec![String::new()]);
+    }
 }
