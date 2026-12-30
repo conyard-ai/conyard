@@ -6,7 +6,7 @@ use conyard_engine::{
     waits,
 };
 use conyard_tui::view::draw;
-use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, style::Color};
+use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, style::Color, text::Span};
 
 const TITLES: [&str; 6] = [
     "Proposed",
@@ -342,4 +342,41 @@ fn board_ends_at_widths_one_two_three_and_ten() {
         );
     }
     assert!(screen(10, 5, &data, Some(7)).contains("Queued (1)"));
+}
+
+#[test]
+fn wide_goal_text_stays_inside_its_column() {
+    let data = Overview {
+        cards: vec![card(
+            7,
+            State::Queued,
+            "中文测试 中文测试 中文测试 中文测试",
+        )],
+        workers: Vec::new(),
+    };
+    let mut t = Terminal::new(TestBackend::new(160, 12)).unwrap();
+    t.draw(|f| draw(f, &data, Some(7))).unwrap();
+    let b = t.backend().buffer();
+    // A wide symbol occupies its cell and the next one (a blank placeholder).
+    fn row_cells(b: &Buffer, y: u16, x0: u16, x1: u16) -> usize {
+        let mut cells = 0;
+        let mut x = x0;
+        while x < x1 {
+            let w = Span::raw(b[(x, y)].symbol()).width();
+            cells += w;
+            x += w.max(1) as u16;
+        }
+        cells
+    }
+    let base = 160 / TITLES.len() as u16;
+    assert!(screen(160, 12, &data, Some(7)).contains('中'));
+    for y in 2..12 {
+        for i in 0..TITLES.len() {
+            let x0 = i as u16 * base;
+            assert!(
+                row_cells(b, y, x0, x0 + base) <= base as usize,
+                "row {y} column {i}"
+            );
+        }
+    }
 }
