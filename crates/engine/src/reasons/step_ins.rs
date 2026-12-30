@@ -40,7 +40,10 @@ pub fn of_task<K: AsRef<str>, D: AsRef<str>>(events: &[(i64, K, D)]) -> Vec<(i64
         if let Some(step_in) = step_in {
             out.push((*at, step_in));
         }
-        before = kind;
+        // A changed contract leaves the task where it was, so the state before it still counts.
+        if kind != "updated" {
+            before = kind;
+        }
     }
     out
 }
@@ -106,6 +109,16 @@ mod tests {
                 (60, StoppedByPerson)
             ]
         );
+    }
+
+    #[test]
+    fn a_changed_contract_does_not_hide_the_start_after_it() {
+        let history = events(&[
+            (1, "needs_you", "too large"),
+            (2, "updated", "github"),
+            (3, "queued", ""),
+        ]);
+        assert_eq!(of_task(&history), [(2, ContractChanged), (3, StartedAgain)]);
     }
 
     #[test]
