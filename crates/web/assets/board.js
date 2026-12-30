@@ -147,10 +147,15 @@ function apply(html) {
   const old = before();
   const tpl = document.createElement('template');
   tpl.innerHTML = html;
+  // Restore before anything that can fail, so focus, scroll and open details
+  // survive an error in applyArea() or paintTimes(). restore() needs neither
+  // their hidden flags nor painted times: before() saw the same area filter,
+  // so applyArea() re-hides the same cards right after, and times do not take
+  // part in focus or scroll. animate() still follows applyArea() for layout.
   live.replaceChildren(tpl.content);
+  restore(old, live);
   applyArea();
   paintTimes();
-  restore(old, live);
   animate(old, live);
   highlight(old, live);
   loadedAt = Date.now();
