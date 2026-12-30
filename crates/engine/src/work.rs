@@ -108,7 +108,7 @@ fn later_give_up(why: &str, tries: i64) -> String {
 
 fn blocked_why(blocked: Blocked) -> String {
     match blocked {
-        Blocked::Ask(why) | Blocked::Later(why, _) => why,
+        Blocked::Ask(why) | Blocked::Later(why, _) | Blocked::Limited(why, _) => why,
     }
 }
 
@@ -304,7 +304,7 @@ fn work_loop(
                 errors.success();
             }
             // That task now waits for its time, so the ones behind it get their turn.
-            Err(Blocked::Later(_, _)) => {}
+            Err(Blocked::Later(_, _) | Blocked::Limited(_, _)) => {}
             Ok(false) if !watch => break,
             Ok(false) => {
                 thread::sleep(Duration::from_secs(2));
@@ -560,7 +560,7 @@ fn next(
                 let pause = LIMIT_PAUSE;
                 let until = now.saturating_add(pause.as_secs() as i64);
                 *waiting.borrow_mut() = Some((task.id, why.clone(), pause, until));
-                return Err(Blocked::Later(why, until));
+                return Err(Blocked::Limited(why, until));
             }
             let project = run::open_enabled(Path::new(&task.project), &place.conyard_home)?;
             let found = (worker.name.clone(), project.base_sha.clone());
@@ -2113,6 +2113,10 @@ mod tests {
                 "no attempt started"
             );
         }
+        // Told once, and no try of a worker that does not answer is used up.
+        let events = f.queue.events(id).unwrap();
+        assert_eq!(events.iter().filter(|e| e.1 == "limited").count(), 1);
+        assert_eq!(f.queue.postponements(id).unwrap(), 0);
     }
 
     #[test]

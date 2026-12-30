@@ -228,6 +228,9 @@ pub struct New<'a> {
 pub enum Blocked {
     Ask(String),
     Later(String, i64),
+    /// Its worker may not start, because of what the user decided. Looked at again after this
+    /// time, as often as needed: it counts as no failed try and is told once in the history.
+    Limited(String, i64),
 }
 
 impl From<String> for Blocked {
@@ -881,6 +884,18 @@ impl Queue {
                 )
                 .map_err(text)?;
                 event(&tx, task.id, None, "postponed", &why)?;
+                tx.commit().map_err(text)?;
+                return Ok(None);
+            }
+            Err(Blocked::Limited(why, until)) => {
+                tx.execute(
+                    "UPDATE tasks SET reason = ?1, not_before = ?2 WHERE id = ?3",
+                    params![why, until, task.id],
+                )
+                .map_err(text)?;
+                if task.reason.as_ref() != Some(&why) {
+                    event(&tx, task.id, None, "limited", &why)?;
+                }
                 tx.commit().map_err(text)?;
                 return Ok(None);
             }

@@ -39,6 +39,7 @@ const FIXTURES: [(&str, &str); 15] = [
     ("reviewed", "changes asked by bob"),
     ("updated", "github"),
     ("postponed", "no worker answers"),
+    ("limited", "the token budget of 500 is reached"),
 ];
 
 const UNKNOWN_KIND: &str = "future_event";
