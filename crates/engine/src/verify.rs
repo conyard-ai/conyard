@@ -36,6 +36,44 @@ pub struct Accepted {
     pub changes: Vec<Change>,
     pub report: Report,
     pub flags: Vec<String>,
+    /// What the new tests do on the old code. None when nobody asked, as for documents.
+    pub without_change: Option<WithoutChange>,
+}
+
+/// What happens to the new tests when the change is taken back and they stay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WithoutChange {
+    NoNewTest,
+    /// At least one ran and failed, so it checks what the change does.
+    Fail,
+    /// They cannot even run, for example because a new function is missing.
+    CannotRun,
+    Pass,
+}
+
+impl WithoutChange {
+    /// The word kept in `result.json`.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::NoNewTest => "no new test",
+            Self::Fail => "fail",
+            Self::CannotRun => "cannot run",
+            Self::Pass => "pass",
+        }
+    }
+
+    fn of(report: &Report, new_tests: &[&String]) -> Self {
+        let results: Vec<_> = new_tests.iter().map(|t| report.tests.get(*t)).collect();
+        if results.is_empty() {
+            Self::NoNewTest
+        } else if results.contains(&Some(&Status::Fail)) {
+            Self::Fail
+        } else if results.iter().all(|r| *r == Some(&Status::Pass)) {
+            Self::Pass
+        } else {
+            Self::CannotRun
+        }
+    }
 }
 
 fn no(reason: impl Into<String>) -> Result<Verdict, String> {
@@ -105,6 +143,19 @@ impl Verifier<'_> {
         {
             return no(reason);
         }
+        // Names are needed to tell the new tests apart. For a bug fix it is proven above.
+        let mut without_change = None;
+        if self.contract.kind == TaskKind::Code && !self.baseline.tests.is_empty() {
+            let found = if self.contract.bug {
+                WithoutChange::Fail
+            } else {
+                self.without_change(&changes, &new_tests)?
+            };
+            if found == WithoutChange::Pass {
+                flags.push("the new tests also pass without the change".into());
+            }
+            without_change = Some(found);
+        }
         if self.contract.kind == TaskKind::Tests {
             if new_tests.is_empty() {
                 return no("no new test ran and passed");
@@ -125,6 +176,7 @@ impl Verifier<'_> {
             changes,
             report,
             flags,
+            without_change,
         }))
     }
 
@@ -280,6 +332,47 @@ impl Verifier<'_> {
         }))
     }
 
+    /// Runs the new tests on the old code. Unlike for a bug fix, tests that stand in the
+    /// same file as the code are kept too.
+    fn without_change(
+        &self,
+        changes: &[Change],
+        new_tests: &[&String],
+    ) -> Result<WithoutChange, String> {
+        if new_tests.is_empty() {
+            return Ok(WithoutChange::NoNewTest);
+        }
+        let tests = globs(&self.config.tests)?;
+        let old = self.ws.fresh(None)?;
+        for c in changes {
+            if matches!(c.new_mode.as_str(), "000000" | "120000" | "160000") {
+                continue;
+            }
+            let to = old.join(&c.path);
+            let text = self.ws.blob(&c.new_blob)?;
+            let text = if tests.is_match(&c.path) {
+                text
+            } else if c.path.ends_with(".rs")
+                && let Ok(before) = fs::read_to_string(&to)
+                && let Some(text) = old_code_new_tests(&before, &text)
+            {
+                text
+            } else {
+                continue;
+            };
+            let folder = to.parent().unwrap_or(&old);
+            fs::create_dir_all(folder).map_err(|e| format!("cannot copy {}: {e}", c.path))?;
+            // A link in the project could lead the write out of the copy.
+            let inside = |p: &Path| p.canonicalize().is_ok_and(|p| p.starts_with(&old));
+            if !inside(folder) || to.exists() && !inside(&to) {
+                return Err(format!("{} leads out of the project", c.path));
+            }
+            fs::write(&to, text).map_err(|e| format!("cannot copy {}: {e}", c.path))?;
+        }
+        let report = self.check(&old, "without-change")?;
+        Ok(WithoutChange::of(&report, new_tests))
+    }
+
     /// The new tests must fail when the named behaviour is broken.
     fn break_not_caught(&self, new_tests: &[&String]) -> Result<Option<String>, String> {
         let Some(b) = &self.contract.break_with else {
@@ -355,6 +448,26 @@ impl Verifier<'_> {
     }
 }
 
+/// The code of the old Rust file with the test module of the new one, or None when the new
+/// one has no test module.
+fn old_code_new_tests(old: &str, new: &str) -> Option<String> {
+    let tests_at = |text: &str| {
+        let mut at = 0;
+        let mut lines = text.split_inclusive('\n').peekable();
+        while let Some(line) = lines.next() {
+            let module = |l: &&str| l.starts_with("mod ") && l.trim_end().ends_with('{');
+            if line.trim_end() == "#[cfg(test)]" && lines.peek().is_some_and(module) {
+                return Some(at);
+            }
+            at += line.len();
+        }
+        None
+    };
+    let tests = &new[tests_at(new)?..];
+    let code = &old[..tests_at(old).unwrap_or(old.len())];
+    Some(format!("{code}\n{tests}"))
+}
+
 /// The folder of a pattern such as `tests/**`.
 fn test_folder(pattern: &str) -> Option<&str> {
     let folder = pattern.strip_suffix("/**").or(pattern.strip_suffix('/'))?;
@@ -426,6 +539,43 @@ fn plain_scripts(patch: &str) -> Vec<String> {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn new_tests_without_the_change_fail_pass_or_cannot_run() {
+        let (a, b) = ("a".to_string(), "b".to_string());
+        let of = |tests: &[(&str, Status)]| WithoutChange::of(&report(false, tests), &[&a, &b]);
+        assert_eq!(
+            of(&[("a", Status::Pass), ("b", Status::Fail)]),
+            WithoutChange::Fail
+        );
+        assert_eq!(
+            of(&[("a", Status::Pass), ("b", Status::Pass)]),
+            WithoutChange::Pass
+        );
+        // One that is missing or shows no result proves nothing in either direction.
+        assert_eq!(of(&[("a", Status::Pass)]), WithoutChange::CannotRun);
+        assert_eq!(of(&[]), WithoutChange::CannotRun);
+        assert_eq!(
+            WithoutChange::of(&report(true, &[]), &[]),
+            WithoutChange::NoNewTest
+        );
+    }
+
+    #[test]
+    fn the_old_code_gets_only_the_test_module_of_the_new_file() {
+        let old = "fn a() -> i32 { 1 }\n#[cfg(test)]\nuse x::y;\n\n#[cfg(test)]\nmod tests {\n    old\n}\n";
+        let new = "fn a() -> i32 { 2 }\n\n#[cfg(test)]\nmod tests {\n    new\n}\n";
+        assert_eq!(
+            old_code_new_tests(old, new).unwrap(),
+            "fn a() -> i32 { 1 }\n#[cfg(test)]\nuse x::y;\n\n\n#[cfg(test)]\nmod tests {\n    new\n}\n"
+        );
+        assert_eq!(
+            old_code_new_tests("fn a() {}\n", new).unwrap(),
+            "fn a() {}\n\n#[cfg(test)]\nmod tests {\n    new\n}\n"
+        );
+        assert_eq!(old_code_new_tests(old, "fn a() {}\n"), None);
+        assert_eq!(old_code_new_tests(old, "#[cfg(test)]\nmod tests;\n"), None);
+    }
 
     fn report(passed: bool, tests: &[(&str, Status)]) -> Report {
         Report {

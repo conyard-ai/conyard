@@ -299,6 +299,7 @@ pub fn execute(
         "verified": reason.is_none(),
         "reason": reason,
         "flags": outcome.as_ref().map(|a| a.flags.clone()).unwrap_or_default(),
+        "without_change": outcome.as_ref().ok().and_then(|a| a.without_change).map(|w| w.word()),
         "tokens_in": progress.tokens_in,
         "tokens_out": progress.tokens_out,
         "unknown_events": progress.unknown_events,
