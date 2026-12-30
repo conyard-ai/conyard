@@ -122,24 +122,27 @@ pub fn worker<'a>(
     }
 }
 
-/// One group of workers in the strip: working tiles, then small chips.
+/// One group of folded workers: its heading and small chips.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Group<'a> {
     pub key: &'static str,
     pub heading: &'a str,
-    pub tiles: Vec<Worker<'a>>,
     pub chips: Vec<Chip<'a>>,
 }
 
-/// A strip above the board groups all workers and says what each does now (docs/UI.md).
+/// A strip above the board: working tiles in one row, the rest in one closed fold (docs/UI.md).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Strip<'a> {
     pub label: &'a str,
-    /// The two headed groups, leaving out an empty one.
+    /// Working workers as tiles, without headings.
+    pub tiles: Vec<Worker<'a>>,
+    /// Counts of the others by state, leaving out zeros, for the fold's summary.
+    pub summary: String,
+    /// The two headed groups of other workers, leaving out an empty one.
     pub groups: Vec<Group<'a>>,
 }
 
-/// Group order of the strip: working first, then idle, cooling down and off.
+/// Group order of the chips inside the fold: idle, cooling down, then off.
 fn strip_rank(chip: Chip<'_>) -> u8 {
     match chip.key {
         "working" => 0,
@@ -150,37 +153,52 @@ fn strip_rank(chip: Chip<'_>) -> u8 {
     }
 }
 
-/// Split sorted workers into the two headed groups, omitting an empty group.
-/// Working workers become tiles; every other worker becomes a small chip.
+/// Count the other workers by state, leaving out zeros: `8 idle, 1 cooling down, 1 off`.
+fn summary(workers: &[Worker<'_>]) -> String {
+    [State::Idle, State::CoolingDown, State::Off]
+        .iter()
+        .filter_map(|state| {
+            let n = workers.iter().filter(|w| w.chip.key == state.key()).count();
+            (n > 0).then(|| format!("{n} {}", state.word()))
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Split the non-working workers into the two headed groups, omitting an empty group.
 fn groups<'a>(workers: &[Worker<'a>]) -> Vec<Group<'a>> {
     let mut out = Vec::new();
     for (key, heading, own) in [("own", OWN_HEADING, true), ("other", OTHER_HEADING, false)] {
-        let mut list: Vec<Worker<'a>> = workers
+        let mut chips: Vec<Chip<'a>> = workers
             .iter()
-            .copied()
-            .filter(|w| (w.chip.mark.key == "own") == own)
+            .filter(|w| w.chip.key != "working" && (w.chip.mark.key == "own") == own)
+            .map(|w| w.chip)
             .collect();
-        if list.is_empty() {
+        if chips.is_empty() {
             continue;
         }
-        list.sort_by_key(|w| strip_rank(w.chip));
-        let split = list.partition_point(|w| w.chip.key == "working");
-        let chips = list.split_off(split).into_iter().map(|w| w.chip).collect();
+        chips.sort_by_key(|c| strip_rank(*c));
         out.push(Group {
             key,
             heading,
-            tiles: list,
             chips,
         });
     }
     out
 }
 
-/// Working workers first, then idle, cooling down and off.
-/// The given order is kept inside each group (stable sort).
+/// Working workers as tiles first, then the others counted and grouped for the fold.
+/// The given order is kept inside each state (stable sort).
 pub fn strip<'a>(workers: Vec<Worker<'a>>) -> Strip<'a> {
+    let tiles = workers
+        .iter()
+        .copied()
+        .filter(|w| w.chip.key == "working")
+        .collect();
     Strip {
         label: STRIP_LABEL,
+        tiles,
+        summary: summary(&workers),
         groups: groups(&workers),
     }
 }
@@ -253,30 +271,29 @@ mod tests {
         ]);
         assert_eq!(s.label, STRIP_LABEL);
         assert_eq!(
+            s.tiles
+                .iter()
+                .map(|w| (w.chip.name, w.current))
+                .collect::<Vec<_>>(),
+            [
+                ("own-coder", "Task #311 running"),
+                ("fast-hosted", "Task #313 checking")
+            ]
+        );
+        assert_eq!(s.summary, "2 idle, 1 cooling down, 1 off");
+        assert_eq!(
             s.groups
                 .iter()
                 .map(|g| (g.key, g.heading))
                 .collect::<Vec<_>>(),
             [("own", OWN_HEADING), ("other", OTHER_HEADING)]
         );
-        let own = &s.groups[0];
         assert_eq!(
-            own.tiles.iter().map(|w| w.chip.name).collect::<Vec<_>>(),
-            ["own-coder"]
-        );
-        assert_eq!(own.tiles[0].current, "Task #311 running");
-        assert_eq!(
-            own.chips.iter().map(|c| c.name).collect::<Vec<_>>(),
+            s.groups[0].chips.iter().map(|c| c.name).collect::<Vec<_>>(),
             ["idle-local", "spare-local"]
         );
-        let other = &s.groups[1];
         assert_eq!(
-            other.tiles.iter().map(|w| w.chip.name).collect::<Vec<_>>(),
-            ["fast-hosted"]
-        );
-        assert_eq!(other.tiles[0].current, "Task #313 checking");
-        assert_eq!(
-            other.chips.iter().map(|c| c.name).collect::<Vec<_>>(),
+            s.groups[1].chips.iter().map(|c| c.name).collect::<Vec<_>>(),
             ["idle-hosted", "strong-hosted"]
         );
     }
@@ -285,16 +302,25 @@ mod tests {
     fn strip_leaves_out_an_empty_group_and_keeps_idle_workers_as_chips() {
         let own = || worker("own-w", true, true, State::Idle, "No task");
         let other = || worker("other-w", false, false, State::CoolingDown, "52% window");
-        for (list, want) in [
-            (vec![own(), own()], vec!["own"]),
-            (vec![other()], vec!["other"]),
-            (Vec::new(), Vec::new()),
-            (vec![own(), other()], vec!["own", "other"]),
+        for (list, want, sum) in [
+            (vec![own(), own()], vec!["own"], "2 idle"),
+            (vec![other()], vec!["other"], "1 cooling down"),
+            (Vec::new(), Vec::new(), ""),
+            (
+                vec![own(), other()],
+                vec!["own", "other"],
+                "1 idle, 1 cooling down",
+            ),
+            (
+                vec![worker("w", true, true, State::Working, "Task #1")],
+                Vec::new(),
+                "",
+            ),
         ] {
             let s = strip(list);
             assert_eq!(s.groups.iter().map(|g| g.key).collect::<Vec<_>>(), want);
+            assert_eq!(s.summary, sum);
             for group in &s.groups {
-                assert!(group.tiles.is_empty(), "{group:?}");
                 assert!(!group.chips.is_empty(), "{group:?}");
             }
         }

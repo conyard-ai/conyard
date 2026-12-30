@@ -1,13 +1,9 @@
-/* Headed worker groups above the board (docs/UI.md). Colours only from tokens.css. */
-.worker-strip { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px; margin: 0 0 10px; }
-.worker-strip__group { min-width: 0; display: flex; flex-direction: column; gap: 6px;
-  padding: 8px 10px; background: var(--surface-2); border: 1px solid var(--line);
-  border-radius: 7px; }
-.worker-strip__heading { margin: 0; font: 700 11px/1.35 var(--sans); color: var(--text); }
-.worker-strip__items { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px;
-  min-width: 0; }
-.worker-tile { flex: 1 1 130px; display: flex; flex-direction: column; gap: 4px; min-width: 0;
+/* Working workers in one wrapping row; all others in one closed fold (docs/UI.md).
+   Colours only from tokens.css. */
+.worker-strip { display: flex; flex-direction: column; gap: 8px; margin: 0 0 10px; }
+.worker-strip__quiet { margin: 0; font: 500 11px/1.35 var(--sans); color: var(--muted); }
+.worker-strip__tiles { display: flex; flex-wrap: wrap; align-items: stretch; gap: 6px; min-width: 0; }
+.worker-tile { flex: 1 1 220px; display: flex; flex-direction: column; gap: 4px; min-width: 0;
   padding: 8px 10px; background: var(--surface); border: 1px solid var(--line);
   border-radius: 7px; box-shadow: var(--shadow); }
 .worker-chip { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap;
@@ -27,7 +23,18 @@
 .worker-state--muted { color: var(--muted); }
 .worker-tile__now { margin: 0; font: 500 11px/1.35 var(--sans); color: var(--muted);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-/* All non-working workers stand after the tiles in one line of small chips. */
+/* One closed line counts the others by state; opening it shows the two origin groups. */
+.worker-fold { min-width: 0; }
+.worker-fold > summary { display: inline-block; cursor: pointer; padding: 3px 8px;
+  background: var(--surface-2); border: 1px solid var(--line); border-radius: 5px;
+  font: 600 11px/1.35 var(--sans); color: var(--muted); }
+.worker-fold[open] > summary { margin-bottom: 6px; }
+.worker-strip__groups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px; }
+.worker-strip__group { min-width: 0; display: flex; flex-direction: column; gap: 6px;
+  padding: 8px 10px; background: var(--surface-2); border: 1px solid var(--line);
+  border-radius: 7px; }
+.worker-strip__heading { margin: 0; font: 700 11px/1.35 var(--sans); color: var(--text); }
 .worker-strip__chips { display: flex; flex-wrap: wrap; align-items: center;
   gap: 4px 10px; margin: 0; padding: 0; list-style: none; min-width: 0; }
 .worker-strip__chip { display: inline-flex; align-items: center; min-width: 0; }
@@ -36,5 +43,5 @@
 .worker-strip__chip .worker-chip__tier { font-size: 9px; }
 .worker-strip__chip .worker-state { font-size: 10px; }
 @media (max-width: 640px) {
-  .worker-strip { grid-template-columns: 1fr; }
+  .worker-strip__groups { grid-template-columns: 1fr; }
 }

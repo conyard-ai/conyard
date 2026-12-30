@@ -1,23 +1,32 @@
 <section class="worker-strip" aria-label="{{ strip.label }}">
-{% for group in strip.groups %}
-  <div class="worker-strip__group" data-group="{{ group.key }}">
-    <h2 class="worker-strip__heading">{{ group.heading }}</h2>
-    <div class="worker-strip__items">
-    {% for worker in group.tiles %}
-      <div class="worker-tile">
-        {% let chip = worker.chip %}
-        {% include "parts/worker.html" %}
-        <p class="worker-tile__now">{{ worker.current }}</p>
+{% if strip.tiles.is_empty() %}
+  <p class="worker-strip__quiet">No worker is working</p>
+{% else %}
+  <div class="worker-strip__tiles">
+  {% for worker in strip.tiles %}
+    <div class="worker-tile">
+      {% let chip = worker.chip %}
+      {% include "parts/worker.html" %}
+      <p class="worker-tile__now">{{ worker.current }}</p>
+    </div>
+  {% endfor %}
+  </div>
+{% endif %}
+{% if !strip.summary.is_empty() %}
+  <details class="worker-fold">
+    <summary>{{ strip.summary }}</summary>
+    <div class="worker-strip__groups">
+    {% for group in strip.groups %}
+      <div class="worker-strip__group" data-group="{{ group.key }}">
+        <h2 class="worker-strip__heading">{{ group.heading }}</h2>
+        <ul class="worker-strip__chips">
+        {% for chip in group.chips %}
+          <li class="worker-strip__chip">{% include "parts/worker.html" %}</li>
+        {% endfor %}
+        </ul>
       </div>
     {% endfor %}
-    {% if !group.chips.is_empty() %}
-      <ul class="worker-strip__chips">
-      {% for chip in group.chips %}
-        <li class="worker-strip__chip">{% include "parts/worker.html" %}</li>
-      {% endfor %}
-      </ul>
-    {% endif %}
     </div>
-  </div>
-{% endfor %}
+  </details>
+{% endif %}
 </section>

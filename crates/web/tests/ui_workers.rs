@@ -73,7 +73,7 @@ fn tiles(html: &str) -> Vec<&str> {
         .collect()
 }
 
-/// Slice of one group, from its heading to the next group or the end.
+/// Slice of one group inside the fold, from its heading to the next group or the end.
 fn group_html<'a>(html: &'a str, key: &str) -> &'a str {
     let start = html.find(&format!("data-group=\"{key}\"")).unwrap();
     let end = html[start + 1..]
@@ -83,14 +83,20 @@ fn group_html<'a>(html: &'a str, key: &str) -> &'a str {
     &html[start..end]
 }
 
+fn fold(html: &str) -> &str {
+    let start = html.find("<details class=\"worker-fold\">").unwrap();
+    &html[start..html[start..].find("</details>").unwrap() + start]
+}
+
 #[test]
 fn both_groups_have_their_symbol_in_the_heading_and_no_legend() {
     let html = strip_html(workers());
     let own = "<h2 class=\"worker-strip__heading\">◆ Conyard&#39;s own harness</h2>";
     let other = "<h2 class=\"worker-strip__heading\">↗ Through other programs</h2>";
-    assert!(html.contains(own) && html.find(own).unwrap() < html.find(other).unwrap());
-    assert!(html.contains(other) && !html.contains("worker-strip__legend"));
-    assert!(!html.contains("◆ Conyard&#39;s own agent · ↗ through another program"));
+    let folded = fold(&html);
+    assert!(folded.contains(own) && folded.find(own).unwrap() < folded.find(other).unwrap());
+    assert!(folded.contains(other) && !folded.contains("worker-strip__legend"));
+    assert!(!folded.contains("◆ Conyard&#39;s own agent · ↗ through another program"));
 }
 
 #[test]
@@ -118,19 +124,24 @@ fn working_workers_are_tiles_with_their_task_before_name_and_state_chips() {
             "{tile}"
         );
     }
-    for key in ["own", "other"] {
-        let group = group_html(&html, key);
-        assert!(
-            group.find("<div class=\"worker-tile\">").unwrap()
-                < group.find("<ul class=\"worker-strip__chips\">").unwrap(),
-            "{group}"
-        );
-        assert_eq!(group.matches("<div class=\"worker-tile\">").count(), 1);
-        assert!(!group.contains("No task"), "{group}");
-    }
-    assert!(group_html(&html, "own").contains("data-worker=\"local-2\""));
-    assert!(group_html(&html, "own").contains("<span class=\"worker-state__word\">off</span>"));
-    let other = group_html(&html, "other");
+    assert!(
+        html.find("<div class=\"worker-strip__tiles\">").unwrap()
+            < html.find("<details class=\"worker-fold\">").unwrap()
+    );
+    assert!(
+        !html
+            .split("<details")
+            .next()
+            .unwrap()
+            .contains("worker-strip__heading"),
+        "{html}"
+    );
+    let folded = fold(&html);
+    assert_eq!(folded.matches("<div class=\"worker-tile\">").count(), 0);
+    assert!(!folded.contains("No task"), "{folded}");
+    assert!(group_html(folded, "own").contains("data-worker=\"local-2\""));
+    assert!(group_html(folded, "own").contains("<span class=\"worker-state__word\">off</span>"));
+    let other = group_html(folded, "other");
     let chips: Vec<_> = other
         .split("<li class=\"worker-strip__chip\">")
         .skip(1)
@@ -184,6 +195,7 @@ fn only_idle_workers_stand_as_chips_without_any_tile() {
         !html.contains("<div class=\"worker-tile\">") && !html.contains("No task"),
         "{html}"
     );
+    assert!(html.contains("No worker is working"), "{html}");
     assert_eq!(html.matches("<li class=\"worker-strip__chip\">").count(), 2);
     assert!(
         html.contains("<span class=\"worker-state__word\">idle</span>")
@@ -233,16 +245,59 @@ fn strip_orders_groups_and_states_with_working_first() {
             .map(|s| s.split_once('"').unwrap().0.to_string())
             .collect()
     };
+    assert_eq!(names(&tiles(&html).join("")), ["work-other", "work-own"]);
+    let folded = fold(&html);
+    assert_eq!(names(group_html(folded, "own")), ["idle-own", "off-own"]);
     assert_eq!(
-        names(group_html(&html, "own")),
-        ["work-own", "idle-own", "off-own"]
+        names(group_html(folded, "other")),
+        ["idle-other", "cool-other"]
     );
     assert_eq!(
-        names(group_html(&html, "other")),
-        ["work-other", "idle-other", "cool-other"]
+        folded.matches("<li class=\"worker-strip__chip\">").count(),
+        4
     );
-    assert_eq!(tiles(&html).len(), 2);
-    assert_eq!(html.matches("<li class=\"worker-strip__chip\">").count(), 4);
+}
+
+#[test]
+fn the_fold_is_closed_and_counts_each_state_omitting_zeros() {
+    fn w(name: &'static str, state: worker::State) -> worker::Worker<'static> {
+        worker::worker(name, true, true, state, "No task")
+    }
+    let html = strip_html(vec![
+        w("a", worker::State::Idle),
+        w("b", worker::State::Idle),
+        w("c", worker::State::CoolingDown),
+        w("d", worker::State::Off),
+        worker::worker("work", true, true, worker::State::Working, "Task #1"),
+    ]);
+    assert!(
+        html.contains(
+            "<details class=\"worker-fold\">\n    <summary>2 idle, 1 cooling down, 1 off</summary>"
+        ),
+        "{html}"
+    );
+    for (state, summary) in [
+        (worker::State::Idle, "1 idle"),
+        (worker::State::CoolingDown, "1 cooling down"),
+        (worker::State::Off, "1 off"),
+    ] {
+        let one = strip_html(vec![w("a", state)]);
+        assert!(
+            one.contains(&format!("<summary>{summary}</summary>")),
+            "{one}"
+        );
+        assert!(one.contains("No worker is working"), "{one}");
+    }
+    let working = strip_html(vec![worker::worker(
+        "work",
+        true,
+        true,
+        worker::State::Working,
+        "Task #1",
+    )]);
+    assert!(!working.contains("<details"), "{working}");
+    assert!(!working.contains("No worker is working"), "{working}");
+    assert_eq!(strip_html(Vec::new()).matches("<details").count(), 0);
 }
 
 #[test]
@@ -263,7 +318,10 @@ fn strip_styles_use_only_theme_tokens() {
     assert!(rule(".worker-chip__mark--own").contains("var(--work)"));
     assert!(rule(".worker-chip__mark--other").contains("var(--muted)"));
     let narrow = strip.split("@media (max-width: 640px)").nth(1).unwrap();
-    assert!(narrow.contains(".worker-strip") && narrow.contains("grid-template-columns: 1fr"));
+    assert!(
+        narrow.contains(".worker-strip__groups") && narrow.contains("grid-template-columns: 1fr")
+    );
+    assert!(rule(".worker-strip__tiles").contains("flex-wrap: wrap"));
     assert!(rule(".worker-strip__chip .worker-chip").contains("white-space: nowrap"));
 }
 
