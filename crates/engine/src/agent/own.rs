@@ -146,12 +146,16 @@ impl Own<'_> {
             let tokens_out = reply
                 .tokens_out
                 .unwrap_or_else(|| about(&answer.to_string()));
+            let thought = reply.tokens_thinking.unwrap_or(0).min(tokens_out);
             let tokens = json!({
                 "input": tokens_in.saturating_sub(cached),
-                "output": tokens_out,
-                "reasoning": 0,
+                "output": tokens_out - thought,
+                "reasoning": thought,
                 "cache": {"read": cached, "write": 0},
             });
+            if let Some(thinking) = &reply.thinking {
+                self.log("reasoning", json!({"text": thinking.text}), progress)?;
+            }
             if !reply.text.trim().is_empty() {
                 self.log("text", json!({"text": reply.text}), progress)?;
             }
@@ -162,6 +166,7 @@ impl Own<'_> {
             self.talk.borrow_mut().push(Message::Assistant {
                 text: reply.text,
                 calls: reply.calls,
+                thinking: reply.thinking,
             });
             if calls.is_empty() {
                 if !reply.cut {
@@ -209,6 +214,10 @@ impl Own<'_> {
                 Ok(answer) => return Ok(Ok(answer)),
                 Err(failure) => failure,
             };
+            // A request that got only the last seconds failed because the time is over.
+            if left() <= Duration::from_secs(1) {
+                return Ok(Err(Stop::Time));
+            }
             let again = matches!(failure.refusal, Refusal::TooFast | Refusal::ProviderDown);
             // The provider's own word counts more. But nobody waits longer than a minute here,
             // or than half of the time that is left, because the answer needs some too.
@@ -320,8 +329,13 @@ fn asked_to_wait(headers: &[(String, String)]) -> Option<Duration> {
 fn shorten(talk: &mut [Message], room: usize) {
     let size = |m: &Message| match m {
         Message::System(text) | Message::User(text) => text.len(),
-        Message::Assistant { text, calls } => {
+        Message::Assistant {
+            text,
+            calls,
+            thinking,
+        } => {
             text.len()
+                + thinking.as_ref().map_or(0, |t| t.text.len())
                 + calls
                     .iter()
                     .map(|c| c.arguments.to_string().len())
@@ -334,10 +348,12 @@ fn shorten(talk: &mut [Message], room: usize) {
     }
     let old = talk.len().saturating_sub(FRESH);
     for message in &mut talk[..old] {
-        if let Message::Tool { result, .. } = message
-            && result.len() > LEFT_OUT.len()
-        {
-            *result = LEFT_OUT.into();
+        match message {
+            Message::Tool { result, .. } if result.len() > LEFT_OUT.len() => {
+                *result = LEFT_OUT.into();
+            }
+            Message::Assistant { thinking, .. } => *thinking = None,
+            _ => {}
         }
     }
 }
@@ -602,5 +618,55 @@ mod tests {
         let mut progress = Progress::default();
         assert_eq!(agent.start("t", &mut progress), Ok(Stop::Told));
         assert!(!dir.path().join("events.jsonl").exists());
+    }
+
+    #[test]
+    fn a_request_that_uses_up_the_last_of_the_time_ends_as_out_of_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let (none, asked) = (RefCell::default(), RefCell::default());
+        let mut agent = own(&dir, &none, &asked);
+        agent.time_limit = Duration::from_millis(1_200);
+        agent.ask_model = Box::new(|_, limit, _| {
+            assert_eq!(limit.as_secs(), 1);
+            thread::sleep(Duration::from_millis(300));
+            fails(Refusal::ProviderDown)
+        });
+        let mut progress = Progress::default();
+        assert_eq!(agent.start("t", &mut progress), Ok(Stop::Time));
+        // Otherwise the task would be postponed and start again from nothing.
+        assert_eq!(progress.refusal, None);
+    }
+
+    #[test]
+    fn the_thinking_of_the_model_is_logged_and_sent_back_until_there_is_no_room() {
+        let mut first = calls("read", json!({"path": "a"})).unwrap();
+        first["choices"][0]["message"]["reasoning_content"] = json!("then b, with made-up-key");
+        let (_, _, asked, log) = run(vec![Ok(first), says("done")]);
+        let sent = &asked[1]["messages"][2];
+        assert_eq!(sent["reasoning_content"], "then b, with made-up-key");
+        assert!(
+            log.contains("then b") && !log.contains("made-up-key"),
+            "{log}"
+        );
+        let mut talk = vec![Message::System("s".into())];
+        let reply = talk::reply(&json!({"choices": [{"message":
+            {"content": "x", "reasoning": "y".repeat(500)}}]}));
+        let reply = reply.unwrap();
+        talk.push(Message::Assistant {
+            text: reply.text,
+            calls: reply.calls,
+            thinking: reply.thinking,
+        });
+        talk.extend((0..FRESH).map(|_| Message::User("u".into())));
+        shorten(&mut talk, 600);
+        assert!(matches!(
+            &talk[1],
+            Message::Assistant {
+                thinking: Some(_),
+                ..
+            }
+        ));
+        shorten(&mut talk, 400);
+        assert!(matches!(&talk[1], Message::Assistant { thinking: None, text, .. } if text == "x"));
     }
 }

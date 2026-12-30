@@ -12,6 +12,7 @@ pub enum Message {
     Assistant {
         text: String,
         calls: Vec<Call>,
+        thinking: Option<Thinking>,
     },
     /// The result of one call, sent back under the id of that call.
     Tool {
@@ -19,6 +20,18 @@ pub enum Message {
         result: String,
     },
 }
+
+/// What a model thought before its answer. It goes back to the model, because without it a
+/// model forgets its plan between two calls.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Thinking {
+    /// The field in which the provider gave it, and wants it back.
+    field: &'static str,
+    pub text: String,
+}
+
+/// The fields in which providers give the thinking as text.
+const THINKING: [&str; 2] = ["reasoning_content", "reasoning"];
 
 /// One tool call asked for by the model.
 #[derive(Debug, Clone, PartialEq)]
@@ -42,11 +55,14 @@ pub struct Tool {
 pub struct Reply {
     pub text: String,
     pub calls: Vec<Call>,
+    pub thinking: Option<Thinking>,
     /// The model stopped because it reached `max_tokens`.
     pub cut: bool,
     /// None when the provider did not say, which is not the same as zero.
     pub tokens_in: Option<u64>,
     pub tokens_out: Option<u64>,
+    /// How many of the answer's tokens were thinking.
+    pub tokens_thinking: Option<u64>,
     /// Tokens of the conversation the provider read again instead of recomputing.
     pub tokens_read_again: Option<u64>,
 }
@@ -66,12 +82,19 @@ fn message(m: &Message) -> Value {
     match m {
         Message::System(text) => json!({"role": "system", "content": text}),
         Message::User(text) => json!({"role": "user", "content": text}),
-        Message::Assistant { text, calls } => {
+        Message::Assistant {
+            text,
+            calls,
+            thinking,
+        } => {
             // Null instead of leaving it out, because some servers want the field.
             let said = (!text.is_empty() || calls.is_empty()).then_some(text);
             let mut out = json!({"role": "assistant", "content": said});
             if !calls.is_empty() {
                 out["tool_calls"] = calls.iter().map(call).collect();
+            }
+            if let Some(thinking) = thinking {
+                out[thinking.field] = json!(thinking.text);
             }
             out
         }
@@ -120,13 +143,20 @@ pub fn reply(body: &Value) -> Result<Reply, String> {
     if text.trim().is_empty() && calls.is_empty() && !cut {
         return Err("the answer has no text or tool calls; tell the model to answer or call one of its tools".into());
     }
+    let thinking = THINKING.iter().find_map(|&field| {
+        let text = choice["message"][field].as_str()?;
+        let text = text.to_string();
+        (!text.trim().is_empty()).then_some(Thinking { field, text })
+    });
     let usage = &body["usage"];
     Ok(Reply {
         text,
         calls,
+        thinking,
         cut,
         tokens_in: usage["prompt_tokens"].as_u64(),
         tokens_out: usage["completion_tokens"].as_u64(),
+        tokens_thinking: usage["completion_tokens_details"]["reasoning_tokens"].as_u64(),
         tokens_read_again: usage["prompt_tokens_details"]["cached_tokens"].as_u64(),
     })
 }
@@ -199,6 +229,7 @@ mod tests {
                         name: "read".into(),
                         arguments: json!({"path": "src/main.rs"}),
                     }],
+                    thinking: None,
                 },
                 Message::Tool {
                     id: "conyard-call-0".into(),
@@ -236,6 +267,32 @@ mod tests {
                 "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}
             }})
         );
+    }
+
+    #[test]
+    fn thinking_goes_back_in_the_field_it_came_in() {
+        for field in THINKING {
+            let mut said = json!({"content": "x"});
+            said[field] = json!("first a, then b");
+            let usage = json!({"completion_tokens_details": {"reasoning_tokens": 5}});
+            let got = reply(&json!({"choices": [{"message": said}], "usage": usage})).unwrap();
+            assert_eq!(got.tokens_thinking, Some(5));
+            assert_eq!(got.thinking.as_ref().unwrap().text, "first a, then b");
+            let back = Message::Assistant {
+                text: got.text,
+                calls: got.calls,
+                thinking: got.thinking,
+            };
+            let body = request("m", &[back], &[], 9);
+            let sent = body["messages"][0].as_object().unwrap();
+            assert_eq!(sent[field], "first a, then b");
+            assert_eq!(sent.len(), 3, "{sent:?}");
+        }
+        // Nothing, an empty text, or a form we do not know: the request stays as it was.
+        for odd in [json!(null), json!(" "), json!([{"text": "x"}])] {
+            let body = json!({"choices": [{"message": {"content": "x", "reasoning": odd}}]});
+            assert_eq!(reply(&body).unwrap().thinking, None);
+        }
     }
 
     #[test]
@@ -373,7 +430,17 @@ mod tests {
         };
         let turn = |text: &str, calls: Vec<Call>| {
             let text = text.to_string();
-            request("m", &[Message::Assistant { text, calls }], &[], 9)["messages"][0].clone()
+            request(
+                "m",
+                &[Message::Assistant {
+                    text,
+                    calls,
+                    thinking: None,
+                }],
+                &[],
+                9,
+            )["messages"][0]
+                .clone()
         };
         assert_eq!(turn("", vec![call]).get("content"), Some(&Value::Null));
         assert_eq!(turn("", vec![])["content"], "");
