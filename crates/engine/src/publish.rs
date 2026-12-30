@@ -136,6 +136,9 @@ pub fn publish(place: &Place, queue: &mut Queue, id: i64) -> Result<Published, S
     let place_kept = match known {
         Some(p) => p,
         None => {
+            // No commit before there is room for its pull request. `reserve` asks again
+            // in its transaction, which makes the final decision.
+            queue.has_room()?;
             let commit = commit(place, queue, id, root, &title)?;
             queue.reserve(id, &branch(queue, id, &title)?, &commit)?
         }
@@ -877,6 +880,112 @@ mod tests {
         }
     }
 
+    /// Every object in the repository, so a new commit cannot go unnoticed.
+    fn objects(root: &Path) -> Vec<String> {
+        let mut out: Vec<String> = git(root, &["cat-file", "--batch-all-objects", "--batch-check"])
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        out.sort();
+        out
+    }
+
+    fn proven_in(root: &Path, base: &str, q: &mut Queue, key: &str, patch: Option<&str>) -> i64 {
+        let contract =
+            Contract::parse("goal='Fix it'\ndone_when='d'\npaths=['a']\nkind='code'").unwrap();
+        let id = q
+            .add(&New {
+                project: root,
+                source: "test",
+                source_key: key,
+                contract: &contract,
+                worker: None,
+                priority: 0,
+            })
+            .unwrap()
+            .0;
+        let c = q
+            .claim(
+                Some(id),
+                &Owner {
+                    pid: 1,
+                    started: "x".into(),
+                },
+                |_| Ok(("w".into(), base.into())),
+            )
+            .unwrap()
+            .unwrap();
+        q.step(&c, State::Checking).unwrap();
+        q.finish(
+            &c,
+            &Ending {
+                state: State::Review,
+                reason: None,
+                session: None,
+                patch,
+                tokens_in: 0,
+                tokens_out: 0,
+            },
+        )
+        .unwrap();
+        id
+    }
+
+    /// A repository whose objects are made without user settings, so it works in the check lock.
+    fn clean_repo() -> (tempfile::TempDir, PathBuf, Place, String) {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("repo");
+        fs::create_dir(&root).unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["config", "user.name", "t"],
+            &["config", "user.email", "t@localhost"],
+        ] {
+            git(&root, args).unwrap();
+        }
+        let place = Place {
+            home: home.path().into(),
+            conyard_home: home.path().join("conyard"),
+            settings: Settings::load(home.path()).unwrap(),
+        };
+        fs::create_dir_all(&place.conyard_home).unwrap();
+        let index = place.conyard_home.join("base.idx");
+        git_index(&root, &["read-tree", EMPTY_TREE], &index).unwrap();
+        let tree = git_index(&root, &["write-tree"], &index).unwrap();
+        let base = git(&root, &["commit-tree", tree.trim(), "-m", "base"]).unwrap();
+        (home, root, place, base.trim().into())
+    }
+
+    #[test]
+    fn no_room_says_so_and_makes_no_commit() {
+        let (_home, root, place, base) = clean_repo();
+        let mut q = Queue::open(&place.conyard_home).unwrap();
+        for n in 0..5 {
+            let key = format!("t{n}");
+            let id = proven_in(&root, &base, &mut q, &key, None);
+            q.reserve(id, "b", "c").unwrap();
+        }
+        let patch = place.conyard_home.join("changes.patch");
+        fs::write(&patch, "a patch that is never applied\n").unwrap();
+        let sixth = proven_in(
+            &root,
+            &base,
+            &mut q,
+            "t5",
+            Some(&patch.display().to_string()),
+        );
+        let before = objects(&root);
+
+        let why = publish(&place, &mut q, sixth).unwrap_err();
+        assert!(
+            why.contains("5 pull requests already wait for review"),
+            "{why}"
+        );
+        assert_eq!(objects(&root), before, "git made an object without room");
+        assert!(q.publication(sixth).unwrap().is_none());
+    }
+
     /// These commit with the settings of the user, which the lock of the checks hides.
     /// Conyard leaves them out there, and CI runs them.
     mod needs_lock {
@@ -934,6 +1043,36 @@ mod tests {
                     "{what}: {why}"
                 );
             }
+        }
+
+        #[test]
+        fn no_room_makes_no_commit_and_room_again_lets_publish_go_on() {
+            let r = Repo::new(&[("a", "1\n")], &[("a", "2\n")]);
+            let mut q = Queue::open(&r.place.conyard_home).unwrap();
+            let mut waiting = Vec::new();
+            for n in 0..5 {
+                let key = format!("t{n}");
+                let id = proven_in(&r.root, &r.base, &mut q, &key, None);
+                q.reserve(id, "b", "c").unwrap();
+                waiting.push(id);
+            }
+            let sixth = proven_in(&r.root, &r.base, &mut q, "t5", Some(&r.patch));
+            let before = objects(&r.root);
+
+            let why = publish(&r.place, &mut q, sixth).unwrap_err();
+            assert!(
+                why.contains("5 pull requests already wait for review"),
+                "{why}"
+            );
+            assert_eq!(objects(&r.root), before, "git made an object without room");
+            assert!(q.publication(sixth).unwrap().is_none());
+
+            q.decide(waiting[0], State::Merged, None).unwrap();
+            // Room again: the commit is made and reserved, before the missing remote stops push.
+            let err = publish(&r.place, &mut q, sixth).unwrap_err();
+            assert!(err.contains("git push"), "{err}");
+            assert_ne!(objects(&r.root), before, "no commit was made with room");
+            assert!(q.publication(sixth).unwrap().is_some());
         }
     }
 }

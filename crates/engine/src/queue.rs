@@ -1109,6 +1109,12 @@ impl Queue {
         tx.commit().map_err(text)
     }
 
+    /// Whether one more pull request may wait for review. `publish` asks before it
+    /// commits, and `reserve` asks again in its transaction before taking the place.
+    pub fn has_room(&self) -> Result<(), String> {
+        has_room(&self.db)
+    }
+
     /// Reserves a place for one more pull request. The same task gets its own place back,
     /// so a step that was cut off can be repeated.
     pub fn reserve(&mut self, id: i64, branch: &str, commit: &str) -> Result<Publication, String> {
@@ -1121,19 +1127,7 @@ impl Queue {
         if let Some(known) = publication(&tx, id)? {
             return Ok(known);
         }
-        let waiting: i64 = tx
-            .query_row(
-                "SELECT COUNT(*) FROM publications p JOIN tasks t ON t.id = p.task_id
-                 WHERE t.state = 'review'",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(text)?;
-        if waiting >= MAX_WAITING {
-            return Err(format!(
-                "{waiting} pull requests already wait for review. Merge or close one first"
-            ));
-        }
+        has_room(&tx)?;
         tx.execute(
             "INSERT INTO publications (task_id, branch, commit_sha) VALUES (?1, ?2, ?3)",
             params![id, branch, commit],
@@ -1299,6 +1293,24 @@ fn select(db: &Connection, rest: &str, with: impl rusqlite::Params) -> Result<Ve
         });
     }
     Ok(tasks)
+}
+
+/// The one place where the limit on waiting pull requests is checked.
+fn has_room(db: &Connection) -> Result<(), String> {
+    let waiting: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM publications p JOIN tasks t ON t.id = p.task_id
+             WHERE t.state = 'review'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(text)?;
+    if waiting >= MAX_WAITING {
+        return Err(format!(
+            "{waiting} pull requests already wait for review. Merge or close one first"
+        ));
+    }
+    Ok(())
 }
 
 fn publication(db: &Connection, id: i64) -> Result<Option<Publication>, String> {
@@ -1981,6 +1993,30 @@ mod tests {
         assert_eq!(q.reserve(ids[0], "other", "other").unwrap().branch, "b");
         q.decide(ids[0], Merged, None).unwrap();
         q.reserve(ids[5], "b", "c").unwrap();
+    }
+
+    #[test]
+    fn the_room_question_and_reserve_use_the_same_limit() {
+        let (_home, mut q) = open();
+        let mut ids = Vec::new();
+        for n in 0..6 {
+            let key = format!("t{n}");
+            ids.push(add(&mut q, &key, &format!("'{key}'"), 2));
+            let c = claim(&mut q).unwrap();
+            q.step(&c, Checking).unwrap();
+            q.finish(&c, &ending(Review)).unwrap();
+        }
+        for id in &ids[..5] {
+            q.reserve(*id, "b", "c").unwrap();
+        }
+        assert_eq!(
+            q.has_room().unwrap_err(),
+            q.reserve(ids[5], "b", "c").unwrap_err()
+        );
+        q.decide(ids[0], Merged, None).unwrap();
+        assert!(q.has_room().is_ok());
+        q.reserve(ids[5], "b", "c").unwrap();
+        assert!(q.has_room().is_err());
     }
 
     #[test]
