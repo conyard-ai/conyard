@@ -85,8 +85,10 @@ pub fn edit(root: &Path, rules: &Rules, path: &str, old: &str, new: &str) -> Res
         return Err("`old` is empty; give the exact text to replace once".into());
     }
     let (place, text) = text(root, path)?;
-    // The model writes plain line ends, also for a file that has the ones of Windows.
-    let windows = text.contains("\r\n") && !old.contains('\r');
+    // The model writes plain line ends, also for a file that has only the ones of Windows.
+    // In a file with both kinds nothing is adapted, so there the text must fit exactly.
+    let windows =
+        text.contains("\r\n") && text.matches('\n').count() == text.matches("\r\n").count();
     let adapt = |part: &str| match windows {
         true => part.replace("\r\n", "\n").replace('\n', "\r\n"),
         false => part.to_string(),
@@ -262,5 +264,13 @@ mod tests {
         edit(dir.path(), &rules, "a.txt", "one\ntwo", "1\n2\nnew").unwrap();
         let text = fs::read_to_string(&file).unwrap();
         assert_eq!(text, "1\r\n2\r\nnew\r\nthree\r\n");
+        // Each side by itself, whatever kind the model used for the other.
+        edit(dir.path(), &rules, "a.txt", "1\r\n", "one\nx\n").unwrap();
+        let text = fs::read_to_string(&file).unwrap();
+        assert_eq!(text, "one\r\nx\r\n2\r\nnew\r\nthree\r\n");
+        // A file with both kinds is left as it is around the change.
+        fs::write(&file, "a\r\nb\nc\r\n").unwrap();
+        edit(dir.path(), &rules, "a.txt", "b\n", "B\n").unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "a\r\nB\nc\r\n");
     }
 }
