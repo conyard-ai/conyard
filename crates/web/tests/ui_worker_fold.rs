@@ -18,6 +18,7 @@ fn the_script_remembers_the_rendered_worker_fold_and_its_summary_focus() {
         "idle-own",
         true,
         true,
+        false,
         worker::State::Idle,
         "No task",
     )];
