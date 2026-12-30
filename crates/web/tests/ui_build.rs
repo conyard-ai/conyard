@@ -61,9 +61,12 @@ fn board_js_compares_the_build_before_it_changes_anything() {
         "{apply}"
     );
     assert!(apply[check..].contains("return;"), "{apply}");
-    assert!(apply.contains(
-        "shouldReload(buildValue(document), incoming, document.activeElement, sessionStorage)"
-    ));
+    assert!(
+        apply.contains("shouldReload(pageBuild, buildValue(tpl.content), document.activeElement)")
+    );
+    // Read once: an update that was shown while somebody typed must not count as this page.
+    assert_eq!(JS.matches("buildValue(document)").count(), 1);
+    assert!(JS.contains("\nconst pageBuild = buildValue(document);\n"));
 }
 
 #[test]
@@ -81,15 +84,13 @@ fn board_js_reloads_once_for_a_new_build_outside_a_field() {
         "{rules}"
     );
     assert!(rules.contains("['INPUT', 'TEXTAREA', 'SELECT']"), "{rules}");
-    assert!(rules.contains("store.getItem(BUILD_KEY)"), "{rules}");
-    assert!(rules.contains("seen === incoming"), "{rules}");
+    // Also asking for the storage can fail, so every use of it stands inside the `try`.
+    let (before, inside) = rules.split_once("  try {").unwrap();
+    assert!(!before.contains("sessionStorage"), "{rules}");
     assert!(
-        rules.contains("store.setItem(BUILD_KEY, incoming)"),
-        "{rules}"
-    );
-    assert_eq!(
-        rules.matches("catch (_) { return false; }").count(),
-        2,
+        inside.contains("if (sessionStorage.getItem(BUILD_KEY) === incoming) return false;")
+            && inside.contains("sessionStorage.setItem(BUILD_KEY, incoming);")
+            && inside.contains("catch (_) { return false; }"),
         "{rules}"
     );
 }

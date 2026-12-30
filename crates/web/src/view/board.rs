@@ -288,56 +288,30 @@ fn strip_of<'a>(data: &'a overview::Overview, current: &'a [String]) -> Strip<'a
     strip
 }
 
-/// The template carries the build tag first; put it inside `.view-head` so the
-/// rendered fragment still starts with its head, on the page and in an update.
-fn head_first(html: String) -> String {
-    const TAG: &str = "<span id=\"build\" hidden data-build=\"";
-    const HEAD: &str = "<div class=\"view-head\">";
-    let Some(start) = html.find(TAG) else {
-        return html;
-    };
-    let Some(end) = html[start..]
-        .find("</span>")
-        .map(|rel| start + rel + "</span>".len())
-    else {
-        return html;
-    };
-    let tag = html[start..end].to_string();
-    let mut out = String::with_capacity(html.len());
-    out.push_str(&html[..start]);
-    out.push_str(html[end..].strip_prefix('\n').unwrap_or(&html[end..]));
-    if let Some(at) = out.find(HEAD) {
-        out.insert_str(at + HEAD.len(), &tag);
-    }
-    out
-}
-
 /// The whole board page, for a normal browser load.
 pub fn page(data: &overview::Overview) -> Result<String, String> {
     let (board, now) = (&board(data), current(data));
     let strip = &strip_of(data, &now);
-    let html = Page {
+    Page {
         board,
         strip,
         build: build::build(),
     }
     .render()
-    .map_err(|e| format!("cannot render the board: {e}"))?;
-    Ok(head_first(html))
+    .map_err(|e| format!("cannot render the board: {e}"))
 }
 
 /// The head counts, strip and columns inside `#live`, for a live update.
 pub fn live(data: &overview::Overview) -> Result<String, String> {
     let (board, now) = (&board(data), current(data));
     let strip = &strip_of(data, &now);
-    let html = Live {
+    Live {
         board,
         strip,
         build: build::build(),
     }
     .render()
-    .map_err(|e| format!("cannot render the live board: {e}"))?;
-    Ok(head_first(html))
+    .map_err(|e| format!("cannot render the live board: {e}"))
 }
 
 #[cfg(test)]

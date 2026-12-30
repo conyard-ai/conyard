@@ -8,13 +8,14 @@ const KEY = 'conyard-theme';
 const BUILD_KEY = 'conyard-build';
 
 // A new build reloads the page once, unless the reader is typing.
-function shouldReload(now, incoming, active, store) {
+function shouldReload(now, incoming, active) {
   if (!now || !incoming || now === incoming) return false;
   if (active && ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName)) return false;
-  let seen;
-  try { seen = store.getItem(BUILD_KEY); } catch (_) { return false; }
-  if (seen === incoming) return false;
-  try { store.setItem(BUILD_KEY, incoming); } catch (_) { return false; }
+  // Without a memory it could reload for ever, so then it never does.
+  try {
+    if (sessionStorage.getItem(BUILD_KEY) === incoming) return false;
+    sessionStorage.setItem(BUILD_KEY, incoming);
+  } catch (_) { return false; }
   return true;
 }
 
@@ -23,6 +24,9 @@ function buildValue(root) {
   return tag && tag.dataset.build ? tag.dataset.build : null;
 }
 
+// The version of the styles and the script of this page. Updates bring newer HTML, so it
+// is read only once.
+const pageBuild = buildValue(document);
 let loadedAt = Date.now();
 let foldOpen = null;
 
@@ -161,8 +165,7 @@ function applyArea() {
 function apply(html) {
   const tpl = document.createElement('template');
   tpl.innerHTML = html;
-  const incoming = buildValue(tpl.content);
-  if (shouldReload(buildValue(document), incoming, document.activeElement, sessionStorage)) {
+  if (shouldReload(pageBuild, buildValue(tpl.content), document.activeElement)) {
     location.reload();
     return;
   }
