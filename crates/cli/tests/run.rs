@@ -613,6 +613,43 @@ mod needs_lock {
     }
 
     #[test]
+    fn a_test_that_fails_only_the_first_time_does_not_stop_the_task() {
+        let s = Setup::new("fix");
+        // Each check runs on a fresh copy; only the first copy is named `copy-1`.
+        let flaky = format!(
+            "import os\n{}    def test_once(self):\n        \
+             self.assertNotEqual(os.path.basename(os.getcwd()), 'copy-1')\n",
+            OLD_TEST
+        );
+        s.write("project/tests/test_calc.py", &flaky);
+        s.commit();
+        s.enable();
+        let (code, output) = s.run();
+        assert_eq!(code, Some(0), "{output}");
+        assert!(output.contains("running them once more"), "{output}");
+        let run = s.dir.path().join("home/runs/1/1");
+        let logs: Vec<_> = (fs::read_dir(&run).unwrap())
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("check-baseline")
+            })
+            .collect();
+        assert_eq!(logs.len(), 2, "only one extra baseline run is allowed");
+        let result = fs::read_to_string(run.join("result.json")).unwrap();
+        let name = "test_once (tests.test_calc.CalcTests.test_once)";
+        assert!(
+            result.contains(&format!("\"shaky\": [\n      \"{name}\"")),
+            "{result}"
+        );
+        assert!(
+            result.contains(&format!("1 test gave two results on the same code: {name}")),
+            "{result}"
+        );
+    }
+
+    #[test]
     fn test_tasks_prove_their_strength() {
         let task =
             "goal='test add'\ndone_when='adding is tested'\npaths=['calc.py']\nkind='tests'\n";

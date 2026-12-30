@@ -183,6 +183,7 @@ When the limits leave no worker, `can_wait` tasks wait for the window to reset. 
 
 ## 8. Checking the result
 
+When the checks fail on the untouched code they run once more on a new copy of the same code; if the second run passes, tests that gave two different results are taken out of the baseline and named under `shaky` with a flag for the reviewer, while a second failure still asks a person, and both logs are kept.
 Before collecting, Conyard runs the project's `fix` commands in the offline lock, so their edits become part of the patch and pass the same rules. In this order, stopping at the first failure:
 
 1. Collect the changes with Conyard's own git data. Reject changes outside `paths`, any `protected` file, existing tests the contract does not name, binaries, links leaving the project, or a diff over the size limit.

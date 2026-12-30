@@ -24,6 +24,7 @@ use crate::{
 use serde_json::json;
 use std::{
     cell::RefCell,
+    collections::BTreeSet,
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
@@ -299,7 +300,7 @@ pub fn execute(
     )?;
     let mut progress = Progress::default();
     let slots = place.slots(told_to_stop);
-    let outcome = match attempt(
+    let (outcome, shaky) = match attempt(
         &Job {
             ws: &ws,
             place,
@@ -314,7 +315,7 @@ pub fn execute(
         &mut progress,
     ) {
         // Told to stop while the checks waited for a place.
-        Err(_) if told_to_stop() => Err(Halt::Told),
+        Ok((Err(_), _)) if told_to_stop() => (Err(Halt::Told), Vec::new()),
         other => other?,
     };
     let reason = match &outcome {
@@ -332,6 +333,7 @@ pub fn execute(
         "local": worker.local,
         "verified": reason.is_none(),
         "reason": reason,
+        "shaky": shaky,
         "flags": outcome.as_ref().map(|a| a.flags.clone()).unwrap_or_default(),
         "without_change": outcome.as_ref().ok().and_then(|a| a.without_change).map(|w| w.word()),
         "checks": outcome.as_ref().map(|a| check::facts(&a.report)).unwrap_or_default(),
@@ -418,15 +420,12 @@ struct Job<'a> {
 }
 
 /// The outer error is Conyard's own; the inner one is why there is no result.
-fn attempt(job: &Job, progress: &mut Progress) -> Result<Result<Accepted, Halt>, String> {
-    let ask = |why: String| Ok(Err(Halt::Ask(why)));
-    let baseline = baseline(job)?;
-    if !baseline.passed {
-        return ask(format!(
-            "the checks already fail before any change, so nothing was started.\n{}",
-            check::tail(&baseline.output, 1500)
-        ));
-    }
+fn attempt(
+    job: &Job,
+    progress: &mut Progress,
+) -> Result<(Result<Accepted, Halt>, Vec<String>), String> {
+    let ask = |why: String| Ok((Err(Halt::Ask(why)), Vec::new()));
+    let (baseline, shaky) = baseline(job)?;
     if baseline.tests.is_empty() && job.config.test_format != TestFormat::None {
         return ask("no test names could be read. unittest and pytest need -v in the check".into());
     }
@@ -435,24 +434,32 @@ fn attempt(job: &Job, progress: &mut Progress) -> Result<Result<Accepted, Halt>,
         baseline.tests.len()
     );
 
-    if job.worker.own_agent {
+    let mut outcome = if job.worker.own_agent {
         let (agent, socket) = own(job)?;
         // The other program's settings are not for this one, but the place stays the same.
         let secrets = &agent.secrets;
-        return turns(job, &agent, secrets, &baseline, &socket, "{}", progress);
+        turns(job, &agent, secrets, &baseline, &socket, "{}", progress)?
+    } else {
+        let (mut agent, socket) =
+            agent(job.place, job.ws, job.worker, job.run_dir, job.told_to_stop)?;
+        agent.waited = job.slots.waited.clone();
+        let config = runner::opencode_config(&job.worker.model);
+        turns(
+            job,
+            &agent,
+            &agent.secrets,
+            &baseline,
+            &socket,
+            &config,
+            progress,
+        )?
+    };
+    if let Ok(accepted) = &mut outcome
+        && !shaky.is_empty()
+    {
+        accepted.flags.push(shaky_flag(&shaky));
     }
-    let (mut agent, socket) = agent(job.place, job.ws, job.worker, job.run_dir, job.told_to_stop)?;
-    agent.waited = job.slots.waited.clone();
-    let config = runner::opencode_config(&job.worker.model);
-    turns(
-        job,
-        &agent,
-        &agent.secrets,
-        &baseline,
-        &socket,
-        &config,
-        progress,
-    )
+    Ok((outcome, shaky))
 }
 
 /// Conyard's own agent for this task, and the socket for its checks. The key stays in this
@@ -614,12 +621,71 @@ fn later_reason(stop: &Stop, progress: &Progress) -> Option<String> {
     None
 }
 
-fn baseline(job: &Job) -> Result<Report, String> {
+/// Runs the checks on the untouched code, once more on a fresh copy when they fail.
+/// Both logs are kept. Never more than one extra run.
+fn baseline(job: &Job) -> Result<(Report, Vec<String>), String> {
+    let first = baseline_run(job, "check-baseline.log")?;
+    let again = if first.passed || first.tests.is_empty() {
+        None
+    } else {
+        println!("The checks fail on the untouched code; running them once more.");
+        Some(baseline_run(job, "check-baseline-again.log")?)
+    };
+    choose_baseline(&first, again.as_ref())
+}
+
+fn baseline_run(job: &Job, log: &str) -> Result<Report, String> {
     let files = job.ws.fresh(None)?;
     let tmp = job.ws.root.join("check-tmp");
     let report = check::run(job.config, &job.place.home, &files, &tmp, job.slots)?;
-    let _ = fs::write(job.run_dir.join("check-baseline.log"), &report.output);
+    let _ = fs::write(job.run_dir.join(log), &report.output);
     Ok(report)
+}
+
+/// The baseline to work with, and every test that gave two different results.
+/// Pure: no files, no clock.
+fn choose_baseline(
+    first: &Report,
+    second: Option<&Report>,
+) -> Result<(Report, Vec<String>), String> {
+    let ask = || {
+        format!(
+            "the checks already fail before any change, so nothing was started.\n{}",
+            check::tail(&first.output, 1500)
+        )
+    };
+    if first.passed {
+        return Ok((first.clone(), Vec::new()));
+    }
+    // Without names no test can be set aside as unsteady, so ask at once.
+    if first.tests.is_empty() {
+        return Err(ask());
+    }
+    let Some(second) = second else {
+        return Err(ask());
+    };
+    if !second.passed {
+        return Err(ask());
+    }
+    let names: BTreeSet<&String> = first.tests.keys().chain(second.tests.keys()).collect();
+    let shaky: Vec<String> = (names.iter())
+        .filter(|name| first.tests.get(**name) != second.tests.get(**name))
+        .map(|name| (*name).clone())
+        .collect();
+    let mut baseline = second.clone();
+    for name in &shaky {
+        baseline.tests.remove(name);
+    }
+    Ok((baseline, shaky))
+}
+
+fn shaky_flag(shaky: &[String]) -> String {
+    let word = if shaky.len() == 1 { "test" } else { "tests" };
+    format!(
+        "{} {word} gave two results on the same code: {}",
+        shaky.len(),
+        shaky.join(", ")
+    )
 }
 
 /// A long conversation is cut, so what the agent read is lost; searching first keeps its
@@ -1363,5 +1429,79 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    fn baseline_report(passed: bool, tests: &[(&str, check::Status)]) -> Report {
+        Report {
+            passed,
+            tests: tests
+                .iter()
+                .map(|(name, status)| (name.to_string(), *status))
+                .collect(),
+            output: "test output\n".into(),
+            ms: 0,
+            doubt: None,
+            steps: Vec::new(),
+            touched: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_passing_baseline_needs_no_second_report() {
+        let first = baseline_report(true, &[("a", check::Status::Pass)]);
+        let (chosen, shaky) = choose_baseline(&first, None).unwrap();
+        assert_eq!(chosen.tests, first.tests);
+        assert!(shaky.is_empty());
+    }
+
+    #[test]
+    fn a_shaky_test_is_set_aside_from_the_second_baseline() {
+        let first = baseline_report(
+            false,
+            &[("a", check::Status::Fail), ("b", check::Status::Pass)],
+        );
+        let second = baseline_report(
+            true,
+            &[("a", check::Status::Pass), ("b", check::Status::Pass)],
+        );
+        let (chosen, shaky) = choose_baseline(&first, Some(&second)).unwrap();
+        assert_eq!(shaky, vec!["a"]);
+        assert_eq!(
+            chosen.tests,
+            baseline_report(true, &[("b", check::Status::Pass)]).tests
+        );
+        assert!(!chosen.tests.contains_key("a"));
+        assert_eq!(
+            shaky_flag(&shaky),
+            "1 test gave two results on the same code: a"
+        );
+        assert_eq!(
+            shaky_flag(&["a".into(), "b".into()]),
+            "2 tests gave two results on the same code: a, b"
+        );
+    }
+
+    #[test]
+    fn two_failing_baselines_ask_with_the_same_text_as_before() {
+        let first = baseline_report(false, &[("a", check::Status::Fail)]);
+        let again = baseline_report(false, &[("a", check::Status::Fail)]);
+        let why = choose_baseline(&first, Some(&again)).unwrap_err();
+        assert_eq!(
+            why,
+            "the checks already fail before any change, so nothing was started.\ntest output\n"
+        );
+        assert_eq!(choose_baseline(&first, None).unwrap_err(), why);
+    }
+
+    #[test]
+    fn a_failing_baseline_without_names_asks_at_once() {
+        let first = baseline_report(false, &[]);
+        let passing = baseline_report(true, &[("a", check::Status::Pass)]);
+        let why = choose_baseline(&first, Some(&passing)).unwrap_err();
+        assert!(
+            why.contains("the checks already fail before any change"),
+            "{why}"
+        );
+        assert_eq!(choose_baseline(&first, None).unwrap_err(), why);
     }
 }
