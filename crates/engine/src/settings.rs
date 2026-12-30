@@ -43,6 +43,9 @@ pub struct Worker {
     pub thinking: Option<String>,
     /// Full path of the CLI, when it is not simply the one on PATH.
     pub program: Option<PathBuf>,
+    /// For Claude Code: the folder of its settings in which the user signed in for this worker.
+    /// Usually `claude` in Conyard's own folder.
+    pub sign_in: Option<PathBuf>,
     /// Longest run, in seconds.
     time_limit_s: Option<u64>,
     /// Longest time without any output, in seconds.

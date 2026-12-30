@@ -5,6 +5,8 @@ pub mod agent;
 pub mod breaks;
 pub mod check;
 pub mod check_mcp;
+pub mod claude_lock;
+pub mod claude_log;
 pub mod direct;
 pub mod doctor;
 pub mod grades;

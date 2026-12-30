@@ -2,11 +2,14 @@
 
 use crate::{
     agent::{
-        Agent, desk,
+        Agent,
+        claude::{self, Claude},
+        desk,
         own::{self, Own},
     },
     check::{self, Report},
-    direct::Endpoint,
+    claude_lock::{self, ClaudeLock},
+    direct::{self, Endpoint},
     intake::{Contract, TaskKind},
     keystore::KeyStore,
     lock::{self, Lock},
@@ -102,9 +105,10 @@ impl Place {
         name: Option<&str>,
         ask: impl Fn(&Worker) -> Reply,
     ) -> Result<&Worker, Option<String>> {
-        // A direct model only reads, and our own agent is on trial, so it must be named.
-        let able =
-            |w: &Worker| w.cli == Cli::Opencode && !w.direct && (!w.own_agent || name.is_some());
+        // A direct model only reads. Our own agent and Claude Code are on trial, so a task
+        // must name them.
+        let trial = |w: &Worker| w.own_agent || w.cli == Cli::Claude;
+        let able = |w: &Worker| !w.direct && (!trial(w) || name.is_some());
         let refused = |w: &Worker| Some(format!("{} {}", w.name, runner::LOGIN_REFUSED));
         if let Some(name) = name {
             let worker = self.settings.approved(name).map_err(Some)?;
@@ -163,6 +167,15 @@ impl Place {
 
     pub fn locks_hold(&self) -> Result<(), String> {
         locks_hold(&self.home, &self.conyard_home, &new_id())
+    }
+
+    fn claude_lock_holds(&self) -> Result<(), String> {
+        let id = self.conyard_home.join("work").join(new_id());
+        let dir = id.join("claude-lock");
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let result = claude_lock::self_test(&self.home, &dir);
+        let _ = fs::remove_dir_all(&dir);
+        result.map_err(|w| format!("the lock of Claude Code does not hold: {}", w.join("; ")))
     }
 }
 
@@ -441,6 +454,10 @@ fn attempt(
         // The other program's settings are not for this one, but the place stays the same.
         let secrets = &agent.secrets;
         turns(job, &agent, secrets, &baseline, &socket, "{}", progress)?
+    } else if job.worker.cli == Cli::Claude {
+        let (agent, socket) = claude_code(job)?;
+        let none = Secrets::default();
+        turns(job, &agent, &none, &baseline, &socket, "{}", progress)?
     } else {
         let (mut agent, socket) =
             agent(job.place, job.ws, job.worker, job.run_dir, job.told_to_stop)?;
@@ -496,6 +513,49 @@ fn own<'a>(job: &Job<'a>) -> Result<(Own<'a>, PathBuf), String> {
         told_to_stop: job.told_to_stop,
         waited: job.slots.waited.clone(),
         talk: RefCell::default(),
+    };
+    Ok((agent, socket))
+}
+
+/// Claude Code for this task, and the socket for its checks.
+fn claude_code<'a>(job: &Job<'a>) -> Result<(Claude<'a>, PathBuf), String> {
+    // Tried before each attempt, as nothing else starts this lock.
+    job.place.claude_lock_holds()?;
+    let program = match &job.worker.program {
+        Some(p) => p
+            .canonicalize()
+            .map_err(|e| format!("{}: {e}", p.display()))?,
+        None => runner::find_program("claude")?,
+    };
+    let real = |p: &Path| {
+        p.canonicalize()
+            .map_err(|e| format!("{}: {e}", p.display()))
+    };
+    // Only this worker uses it. The user signs in there once, in the program itself.
+    let usual = job.place.conyard_home.join("claude");
+    let config = job.worker.sign_in.clone().unwrap_or(usual);
+    fs::create_dir_all(config.join("projects")).map_err(|e| e.to_string())?;
+    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    fs::copy(me, job.ws.bin.join(check::NAME)).map_err(|e| e.to_string())?;
+    let socket = job.ws.private.join("s");
+    let agent = Claude {
+        model: job.worker.model.clone(),
+        lock: ClaudeLock {
+            home: real(&job.place.home)?,
+            work: real(&job.ws.files)?,
+            tmp: real(&job.ws.private)?,
+            bin: real(&job.ws.bin)?,
+            program,
+            config: real(&config)?,
+        },
+        socket: socket.clone(),
+        session: claude::session(&direct::conversation()?),
+        time_limit: job.worker.time_limit(),
+        silence: job.worker.silence(),
+        log_dir: job.run_dir.into(),
+        told_to_stop: job.told_to_stop,
+        waited: job.slots.waited.clone(),
+        translator: RefCell::default(),
     };
     Ok((agent, socket))
 }
@@ -841,7 +901,8 @@ fn first_prompt(job: &Job) -> Result<String, String> {
         job.config,
         job.contract,
         &base_files(&job.ws.files)?,
-        job.worker.own_agent,
+        // Both run the checks with a tool and have no shell.
+        job.worker.own_agent || job.worker.cli == Cli::Claude,
     )?;
     for name in ["AGENTS.md", "CLAUDE.md"] {
         let path = job.ws.files.join(name);
