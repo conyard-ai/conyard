@@ -48,7 +48,7 @@ fn workers() -> Vec<worker::Worker<'static>> {
     ]
     .iter()
     .map(|(name, local, own_agent, state, current)| {
-        worker::worker(name, *local, *own_agent, *state, current)
+        worker::worker(name, *local, *own_agent, false, *state, current)
     })
     .collect()
 }
@@ -108,7 +108,7 @@ fn working_workers_are_tiles_with_their_task_before_name_and_state_chips() {
         ("local-w", worker::LOCAL, true, "Task #311 running"),
         ("hosted-w", worker::HOSTED, false, "Task #313 checking"),
     ]) {
-        let mark = worker::mark(own_agent);
+        let mark = worker::mark(own_agent, false);
         let text = if own_agent {
             "Conyard&#39;s own agent"
         } else {
@@ -159,8 +159,17 @@ fn working_workers_are_tiles_with_their_task_before_name_and_state_chips() {
 
 #[test]
 fn an_empty_group_is_left_out() {
-    let own = || worker::worker("own-w", true, true, worker::State::Idle, "No task");
-    let other = || worker::worker("other-w", false, false, worker::State::Idle, "No task");
+    let own = || worker::worker("own-w", true, true, false, worker::State::Idle, "No task");
+    let other = || {
+        worker::worker(
+            "other-w",
+            false,
+            false,
+            false,
+            worker::State::Idle,
+            "No task",
+        )
+    };
     for (workers, heading) in [
         (vec![own(), own()], "◆ Conyard&#39;s own harness"),
         (vec![other()], "↗ Through other programs"),
@@ -182,9 +191,17 @@ fn an_empty_group_is_left_out() {
 #[test]
 fn only_idle_workers_stand_as_chips_without_any_tile() {
     let html = strip_html(vec![
-        worker::worker("idle-own", true, true, worker::State::Idle, "No task"),
+        worker::worker(
+            "idle-own",
+            true,
+            true,
+            false,
+            worker::State::Idle,
+            "No task",
+        ),
         worker::worker(
             "cool-other",
+            false,
             false,
             false,
             worker::State::CoolingDown,
@@ -235,7 +252,7 @@ fn strip_orders_groups_and_states_with_working_first() {
         cases
             .iter()
             .map(|(name, local, own_agent, state, current)| {
-                worker::worker(name, *local, *own_agent, *state, current)
+                worker::worker(name, *local, *own_agent, false, *state, current)
             })
             .collect(),
     );
@@ -261,14 +278,14 @@ fn strip_orders_groups_and_states_with_working_first() {
 #[test]
 fn the_fold_is_closed_and_counts_each_state_omitting_zeros() {
     fn w(name: &'static str, state: worker::State) -> worker::Worker<'static> {
-        worker::worker(name, true, true, state, "No task")
+        worker::worker(name, true, true, false, state, "No task")
     }
     let html = strip_html(vec![
         w("a", worker::State::Idle),
         w("b", worker::State::Idle),
         w("c", worker::State::CoolingDown),
         w("d", worker::State::Off),
-        worker::worker("work", true, true, worker::State::Working, "Task #1"),
+        worker::worker("work", true, true, false, worker::State::Working, "Task #1"),
     ]);
     assert!(
         html.contains(
@@ -292,6 +309,7 @@ fn the_fold_is_closed_and_counts_each_state_omitting_zeros() {
         "work",
         true,
         true,
+        false,
         worker::State::Working,
         "Task #1",
     )]);
@@ -333,7 +351,7 @@ fn every_chip_state_renders_a_text_word_beside_its_dot() {
         let local = i % 2 == 0;
         let own_agent = i % 3 == 0;
         let name = if local { "local-coder" } else { "fast-hosted" };
-        let chip = worker::chip(name, local, own_agent, *state);
+        let chip = worker::chip(name, local, own_agent, false, *state);
         let html = ChipView { chip }.render().unwrap();
         let tier = if local { worker::LOCAL } else { worker::HOSTED };
         assert!(
@@ -385,8 +403,15 @@ fn both_marks_show_their_symbol_title_and_screen_reader_text() {
     );
     let html = StripView {
         strip: worker::strip(vec![
-            worker::worker("own-w", true, true, worker::State::Idle, "No task"),
-            worker::worker("other-w", false, false, worker::State::Idle, "No task"),
+            worker::worker("own-w", true, true, false, worker::State::Idle, "No task"),
+            worker::worker(
+                "other-w",
+                false,
+                false,
+                false,
+                worker::State::Idle,
+                "No task",
+            ),
         ]),
     }
     .render()
@@ -397,4 +422,41 @@ fn both_marks_show_their_symbol_title_and_screen_reader_text() {
     assert!(html.contains(other), "{html}");
     assert!(html.contains("◆ Conyard&#39;s own harness"), "{html}");
     assert!(html.contains("↗ Through other programs"), "{html}");
+}
+
+#[test]
+fn a_reviews_only_worker_has_its_own_mark_and_text() {
+    assert_eq!(
+        (worker::REVIEWS_SYMBOL, worker::REVIEWS_TEXT),
+        ("◇", "only reviews")
+    );
+    let html = strip_html(vec![
+        worker::worker("own-w", true, true, false, worker::State::Idle, "No task"),
+        worker::worker(
+            "review-w",
+            false,
+            false,
+            true,
+            worker::State::Idle,
+            "No task",
+        ),
+        worker::worker(
+            "other-w",
+            false,
+            false,
+            false,
+            worker::State::Idle,
+            "No task",
+        ),
+    ]);
+    let reviews = "<span class=\"worker-chip__mark worker-chip__mark--reviews\" title=\"only reviews\"><span aria-hidden=\"true\">◇</span><span class=\"visually-hidden\">only reviews</span></span><span class=\"worker-chip__name\">review-w</span>";
+    assert!(html.contains(reviews), "{html}");
+    assert!(
+        !group_html(fold(&html), "own").contains("review-w"),
+        "{html}"
+    );
+    assert!(
+        group_html(fold(&html), "other").contains("review-w"),
+        "{html}"
+    );
 }

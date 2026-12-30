@@ -40,6 +40,7 @@ fn info(name: &str, own_agent: bool) -> overview::WorkerInfo {
         name: name.into(),
         local: true,
         own_agent,
+        reviews_only: false,
         state: "working",
         tasks: Vec::new(),
     }
@@ -76,7 +77,7 @@ fn an_own_harness_card_marks_the_worker_and_names_the_harness() {
         cards: vec![card(1, Some("own-w"))],
         workers: vec![info("own-w", true), info("other-w", false)],
     };
-    let own = mark_html(worker::mark(true));
+    let own = mark_html(worker::mark(true, false));
     let badge = "<span class=\"tag own-harness\">own harness</span>";
     let name = "<span class=\"wname\">own-w</span>";
     for html in [board::page(&data).unwrap(), board::live(&data).unwrap()] {
@@ -95,10 +96,32 @@ fn another_program_shows_its_symbol_without_the_own_badge() {
     };
     let html = board::page(&data).unwrap();
     let one = card_html(&html, 2);
-    assert!(one.contains(&mark_html(worker::mark(false))), "{one}");
+    assert!(
+        one.contains(&mark_html(worker::mark(false, false))),
+        "{one}"
+    );
     assert!(
         one.contains("<span class=\"wname\">other-w</span>"),
         "{one}"
+    );
+    assert!(!one.contains("own harness"), "{one}");
+}
+
+#[test]
+fn a_reviews_only_card_shows_the_reviewer_mark_without_the_own_badge() {
+    let mut reviewer = info("review-w", false);
+    reviewer.reviews_only = true;
+    let data = overview::Overview {
+        cards: vec![card(5, Some("review-w"))],
+        workers: vec![reviewer],
+    };
+    let html = board::page(&data).unwrap();
+    let one = card_html(&html, 5);
+    let mark = mark_html(worker::mark(false, true));
+    assert!(one.contains(&mark), "{one}");
+    assert!(
+        mark.contains("◇") && mark.contains("only reviews"),
+        "{mark}"
     );
     assert!(!one.contains("own harness"), "{one}");
 }

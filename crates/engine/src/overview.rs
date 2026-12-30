@@ -64,8 +64,10 @@ pub struct Card {
 pub struct WorkerInfo {
     pub name: String,
     pub local: bool,
-    /// Conyard's own agent or a direct model runs this worker.
+    /// Conyard's own agent runs this worker.
     pub own_agent: bool,
+    /// A direct model runs this worker and it only reviews; it never changes files.
+    pub reviews_only: bool,
     /// "working" or "idle".
     pub state: &'static str,
     /// Every task this worker is running or checking now.
@@ -266,7 +268,8 @@ fn workers(settings: &Settings, cards: &[Card]) -> Vec<WorkerInfo> {
             WorkerInfo {
                 name: w.name.clone(),
                 local: w.local,
-                own_agent: w.own_agent || w.direct,
+                own_agent: w.own_agent,
+                reviews_only: w.direct,
                 state: if tasks.is_empty() { "idle" } else { "working" },
                 tasks,
             }
@@ -552,11 +555,15 @@ mod tests {
         let flags: Vec<_> = view
             .workers
             .iter()
-            .map(|w| (w.name.as_str(), w.own_agent))
+            .map(|w| (w.name.as_str(), w.own_agent, w.reviews_only))
             .collect();
         assert_eq!(
             flags,
-            [("own-w", true), ("direct-w", true), ("other-w", false)]
+            [
+                ("own-w", true, false),
+                ("direct-w", false, true),
+                ("other-w", false, false)
+            ]
         );
     }
 

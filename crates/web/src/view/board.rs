@@ -43,7 +43,7 @@ pub fn board(data: &overview::Overview) -> Board {
     let marks: HashMap<&str, worker::Mark> = data
         .workers
         .iter()
-        .map(|w| (w.name.as_str(), worker::mark(w.own_agent)))
+        .map(|w| (w.name.as_str(), worker::mark(w.own_agent, w.reviews_only)))
         .collect();
     let mut proposed = Vec::new();
     let mut queued = Vec::new();
@@ -253,7 +253,9 @@ fn strip_of<'a>(data: &'a overview::Overview, current: &'a [String]) -> Strip<'a
     let tiles = data.workers.iter().zip(current);
     worker::strip(
         tiles
-            .map(|(w, now)| worker::worker(&w.name, w.local, w.own_agent, state(w), now))
+            .map(|(w, now)| {
+                worker::worker(&w.name, w.local, w.own_agent, w.reviews_only, state(w), now)
+            })
             .collect(),
     )
 }

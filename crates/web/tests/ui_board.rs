@@ -100,6 +100,7 @@ fn fixture() -> overview::Overview {
                 name: "local-w".into(),
                 local: true,
                 own_agent: true,
+                reviews_only: false,
                 state: "working",
                 tasks: vec![311],
             },
@@ -107,6 +108,7 @@ fn fixture() -> overview::Overview {
                 name: "host-w".into(),
                 local: false,
                 own_agent: false,
+                reviews_only: false,
                 state: "idle",
                 tasks: Vec::new(),
             },
@@ -361,6 +363,7 @@ fn the_worker_strip_shows_every_task_a_worker_does() {
         name: "third-w".into(),
         local: false,
         own_agent: false,
+        reviews_only: false,
         state: "working",
         tasks: vec![10, 12],
     });
@@ -919,6 +922,7 @@ fn the_strip_groups_workers_by_origin_and_has_no_legend() {
         name: name.into(),
         local: true,
         own_agent,
+        reviews_only: false,
         state: "idle",
         tasks: Vec::new(),
     };

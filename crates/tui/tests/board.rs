@@ -57,6 +57,7 @@ fn worker_kind(
         name: name.into(),
         local,
         own_agent,
+        reviews_only: false,
         state,
         tasks: task.into_iter().collect(),
     }
@@ -159,6 +160,46 @@ fn worker_line_ends_with_a_legend_when_both_kinds_run() {
     assert!(text.contains("◆ own-w local working #7"), "{text}");
     assert!(text.contains("↗ host-w hosted idle -"), "{text}");
     assert!(text.contains("· ◆ own agent  ↗ other program"), "{text}");
+}
+
+#[test]
+fn a_reviews_only_worker_has_its_own_symbol_and_legend() {
+    let reviewer = || WorkerInfo {
+        reviews_only: true,
+        ..worker("review-w", false, "idle", None)
+    };
+    let only = Overview {
+        cards: Vec::new(),
+        workers: vec![reviewer()],
+    };
+    let text = screen(160, 40, &only, None);
+    assert!(text.contains("◇ review-w hosted idle -"), "{text}");
+    assert!(!text.contains('↗') && !text.contains('◆'), "{text}");
+    assert!(!text.contains("only reviews"), "{text}");
+    let with_own = Overview {
+        cards: Vec::new(),
+        workers: vec![
+            worker_kind("own-w", true, true, "working", Some(7)),
+            reviewer(),
+        ],
+    };
+    let text = screen(200, 40, &with_own, None);
+    assert!(text.contains("◇ review-w hosted idle -"), "{text}");
+    assert!(text.contains("· ◆ own agent  ◇ only reviews"), "{text}");
+    let all = Overview {
+        cards: Vec::new(),
+        workers: vec![
+            worker_kind("own-w", true, true, "working", Some(7)),
+            worker("host-w", false, "idle", None),
+            reviewer(),
+        ],
+    };
+    let text = screen(240, 40, &all, None);
+    assert!(text.contains("↗ host-w hosted idle -"), "{text}");
+    assert!(
+        text.contains("· ◆ own agent  ↗ other program  ◇ only reviews"),
+        "{text}"
+    );
 }
 
 #[test]
