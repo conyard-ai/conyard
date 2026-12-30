@@ -77,3 +77,62 @@ model does not answer.
 - `conyard setup` chooses which models may run.
 - `conyard doctor` proves a chosen model answers.
 - Then `conyard retry <id>`, or `conyard run task.toml --worker NAME`.
+
+## A worker does not answer and the task tries again later
+
+Conyard asked a worker and got no answer. It prints `… does not answer. Is it
+running?` with the worker's name, or `no worker answers. Is it running?` when
+the task names no worker, then puts the task back in the queue. Only a
+worker on the local machine is asked; a hosted model counts as ready. The task
+waits: from 1 minute, doubling to at most 30 minutes. It is tried again only
+while a worker keeps running, so use `conyard work --watch`; a plain
+`conyard work` ends when nothing is ready. Each try prints one line saying the task tries again in N minutes.
+After 8 tries in a row Conyard stops and repeats the reason with `; tried 8
+times in a row, so check the connection and retry`.
+
+- Run `conyard doctor` to prove the worker answers.
+- With `conyard work --watch` running, the waiting task then starts by itself.
+  Otherwise run `conyard work` again after the wait.
+- After the give-up line: check the connection, then `conyard retry <id>`.
+
+## Conyard was updated. This worker ends, start it again.
+
+An older worker found the database was made by a newer Conyard. It refuses to
+take tasks from a newer database, prints this line and ends at once. The task
+it held goes back to the queue, so a newer worker can take it.
+
+- Run the newer Conyard; the old copy cannot work on this database.
+- Start it again with `conyard work`.
+
+## The task database was made by a newer Conyard
+
+Opening the task database failed: its version is newer than this Conyard, so
+the old code cannot read it and will not change it. Any command that opens the
+database can show this; it is the same situation as the section above, seen
+outside `conyard work`.
+
+- Run the newer Conyard instead; the old copy stays unused on this database.
+
+## Another Conyard is publishing task
+
+`conyard publish` found another Conyard already publishing the task, and prints
+`Another Conyard is publishing task <id>.` Nothing is wrong: that other Conyard
+holds the task and records the pull request address itself.
+
+- Do nothing; the other Conyard finishes the publish.
+- `conyard show <id>` later shows the pull request address.
+
+## A queued card that says it waits
+
+A queued card shows one quiet line for its wait:
+
+- `waits for #N (name)`: task #N is running, checking or in review and holds a
+  file this task shares; the name shown is that file. The task takes its turn
+  when #N ends.
+- `waits for issue #N`: the task names issue #N and it is not merged yet. It
+  takes its turn once that issue merges.
+- `waits for a free worker`: no file is held; the task waits for a worker.
+  Run `conyard work`, or approve another worker with `conyard setup`.
+
+None of these lines needs a fix by itself. A postponed task shows its own line
+with the time and the reason instead of these words.
