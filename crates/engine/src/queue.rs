@@ -441,6 +441,11 @@ impl Queue {
         Ok(version > MIGRATIONS.len() as i64)
     }
 
+    /// Project path and source key of every merged github task, in one query.
+    pub fn merged_issues(&self) -> Result<Vec<(String, String)>, String> {
+        merged_issues(&self.db)
+    }
+
     /// Every task with its goal and the time it last changed.
     pub fn summaries(&self) -> Result<Vec<Summary>, String> {
         let mut q = self
@@ -1348,6 +1353,19 @@ fn select(db: &Connection, rest: &str, with: impl rusqlite::Params) -> Result<Ve
     Ok(tasks)
 }
 
+/// Project path and source key of every merged github task.
+fn merged_issues(db: &Connection) -> Result<Vec<(String, String)>, String> {
+    db.prepare(
+        "SELECT p.path, t.source_key FROM tasks t JOIN projects p ON p.id = t.project_id
+         WHERE t.source = 'github' AND t.state = 'merged'",
+    )
+    .map_err(text)?
+    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+    .map_err(text)?
+    .collect::<Result<_, _>>()
+    .map_err(text)
+}
+
 /// The one rule for which task is next. The look before `base_of` and the choice under
 /// the write lock both call it, so they cannot disagree.
 fn next_task(
@@ -1363,16 +1381,7 @@ fn next_task(
     let waiting = select(db, "WHERE t.state = 'queued' ORDER BY t.priority, t.id", [])?;
     // An issue in `after` is done only when a github task for it in the same
     // project was merged. An issue with no task is not done.
-    let merged: Vec<(String, String)> = db
-        .prepare(
-            "SELECT p.path, t.source_key FROM tasks t JOIN projects p ON p.id = t.project_id
-             WHERE t.source = 'github' AND t.state = 'merged'",
-        )
-        .map_err(text)?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-        .map_err(text)?
-        .collect::<Result<_, _>>()
-        .map_err(text)?;
+    let merged = merged_issues(db)?;
     Ok(waiting
         .into_iter()
         .filter(|t| match worker {
@@ -2325,6 +2334,37 @@ mod tests {
         let first = add_issue(&mut q, "10", "'a'", 2, &[]);
         merge(&mut q, first);
         assert_eq!(claim(&mut q).unwrap().task.id, waiting);
+    }
+
+    #[test]
+    fn merged_issues_lists_merged_github_tasks_of_all_projects() {
+        let (_home, mut q) = open();
+        let add = |q: &mut Queue, project: &str, source: &str, key: &str, merged: bool| {
+            let new = New {
+                project: Path::new(project),
+                source,
+                source_key: key,
+                contract: &contract("'a'"),
+                worker: None,
+                priority: 0,
+            };
+            let id = q.add(&new).unwrap().0;
+            if merged {
+                merge(q, id);
+            }
+            id
+        };
+        add(&mut q, "/p", "github", "10", true);
+        add(&mut q, "/p", "file", "file-1", true);
+        add(&mut q, "/other", "github", "20", true);
+        add(&mut q, "/other", "github", "21", false);
+
+        let mut got = q.merged_issues().unwrap();
+        got.sort();
+        assert_eq!(
+            got,
+            [("/other".into(), "20".into()), ("/p".into(), "10".into())]
+        );
     }
 
     #[test]
