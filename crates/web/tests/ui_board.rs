@@ -1004,6 +1004,14 @@ fn the_quiet_strip_line_says_why_no_worker_is_working() {
     assert!(quiet(&none).contains(empty), "{}", quiet(&none));
 
     reviews.push(card(310, queue::State::Running));
+    // A running task whose worker is not in the settings any more: no tile, and no reason.
+    let unknown = overview::Overview {
+        cards: reviews.clone(),
+        workers: Vec::new(),
+    };
+    let bare = "<p class=\"worker-strip__quiet\">No worker is working</p>";
+    assert!(quiet(&unknown).contains(bare), "{}", quiet(&unknown));
+
     let running = overview::Overview {
         cards: reviews,
         workers: vec![overview::WorkerInfo {
