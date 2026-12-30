@@ -19,6 +19,7 @@ pub mod login;
 pub mod meter;
 pub mod overview;
 pub mod package;
+pub mod plan_use;
 pub mod process;
 pub mod project;
 pub mod publish;
