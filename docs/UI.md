@@ -68,7 +68,8 @@ A worker chip shows name, "local" or "hosted", and a dot plus a word.
 | off | Local machine unavailable. |
 | cooling down | Usage window limit reached. |
 A strip above the board shows working workers as tiles beside each other in one wrapping row, each with symbol, name, state and task, or the quiet line `No worker is working` when none works.
-All other workers fold into one closed line that counts them by state and leaves out zeros, such as `8 idle, 1 cooling down, 1 off`; opening it shows the two groups `◆ Conyard's own harness` then `↗ Through other programs`, each with its heading and small name-and-state chips, leaving out an empty group and stacking the groups on a narrow page.
+All other workers fold into one closed line that counts them by state and leaves out zeros, such as `8 idle, 1 cooling down, 1 off`; opening it shows the three groups `◆ Conyard's own harness`, `↗ Through other programs` then `◇ Only reviews`, each with its heading and small name-and-state chips, leaving out an empty group and stacking the groups on a narrow page.
+The marks name how each worker runs: `◆` Conyard's own agent, `↗` through another program, and `◇` only reviews.
 Without other workers the fold is left out.
 Amber marks what needs a person.
 

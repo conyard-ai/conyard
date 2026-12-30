@@ -111,7 +111,7 @@ fn emit(out: &mut Vec<Value>, sid: &str, kind: &str, part: Value) {
 }
 
 /// Turns a Claude tool call into the tool name and input that the board knows.
-/// `file_path` becomes `path` everywhere.
+/// `file_path` becomes `path` everywhere. Extra fields of `Read` and `Grep` are kept when given.
 fn call(name: &str, input: &Value) -> Option<(String, Value)> {
     let fields = input.as_object()?;
     let path = fields
@@ -120,7 +120,16 @@ fn call(name: &str, input: &Value) -> Option<(String, Value)> {
         .and_then(Value::as_str);
     let str_field = |key: &str| fields.get(key).and_then(Value::as_str);
     let (tool, data) = match name {
-        "Read" => ("read", json!({"path": path?})),
+        "Read" => {
+            let mut data = json!({"path": path?});
+            // Claude says which part of the file it read, when it gave them.
+            for key in ["offset", "limit"] {
+                if let Some(value) = fields.get(key).and_then(Value::as_u64) {
+                    data[key] = json!(value);
+                }
+            }
+            ("read", data)
+        }
         "Edit" => {
             let data = json!({
                 "path": path?, "old": str_field("old_string")?, "new": str_field("new_string")?,
@@ -128,10 +137,20 @@ fn call(name: &str, input: &Value) -> Option<(String, Value)> {
             ("edit", data)
         }
         "Write" => ("write", json!({"path": path?})),
-        "Grep" => (
-            "grep",
-            json!({"pattern": str_field("pattern")?, "path": path}),
-        ),
+        "Grep" => {
+            let mut data = json!({"pattern": str_field("pattern")?, "path": path});
+            for key in ["glob", "output_mode"] {
+                if let Some(value) = str_field(key) {
+                    data[key] = json!(value);
+                }
+            }
+            for key in ["-A", "-B", "-C"] {
+                if let Some(value) = fields.get(key).and_then(Value::as_u64) {
+                    data[key] = json!(value);
+                }
+            }
+            ("grep", data)
+        }
         "Glob" => ("glob", json!({"pattern": str_field("pattern")?})),
         "Bash" => ("shell", json!({"command": str_field("command")?})),
         other => {
@@ -298,6 +317,56 @@ mod tests {
         assert_eq!(events[0]["part"]["tokens"]["output"], 3);
         assert_eq!(events[1]["type"], "error");
         assert_eq!(events[1]["part"]["error"]["message"], "failed");
+    }
+
+    #[test]
+    fn read_keeps_offset_and_limit_only_when_given() {
+        let mut t = Translator::default();
+        let mut events = |input: Value| {
+            let raw = assistant(
+                "m1",
+                json!([{"type": "tool_use", "id": "c1", "name": "Read", "input": input}]),
+                json!({}),
+            );
+            t.read(&raw);
+            let events = t.read(&tool_result("c1", json!("body"), false));
+            assert_eq!(events.len(), 1);
+            events[0]["part"]["state"]["input"].clone()
+        };
+        let both = events(json!({"file_path": "a/one.txt", "offset": 10, "limit": 40}));
+        assert_eq!(
+            both,
+            json!({"path": "a/one.txt", "offset": 10, "limit": 40})
+        );
+        assert_eq!(
+            events(json!({"file_path": "a/one.txt"})),
+            json!({"path": "a/one.txt"})
+        );
+        // A field that is not a number stays out.
+        assert_eq!(
+            events(json!({"file_path": "a/one.txt", "offset": "many"})),
+            json!({"path": "a/one.txt"})
+        );
+    }
+
+    #[test]
+    fn grep_keeps_glob_and_the_context_fields() {
+        let mut t = Translator::default();
+        let raw = assistant(
+            "m1",
+            json!([{"type": "tool_use", "id": "g1", "name": "Grep",
+                "input": {"pattern": "needle", "glob": "*.rs", "output_mode": "files_with_matches",
+                    "-A": 2, "-C": 0}}]),
+            json!({}),
+        );
+        t.read(&raw);
+        let events = t.read(&tool_result("g1", json!("found"), false));
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            events[0]["part"]["state"]["input"],
+            json!({"pattern": "needle", "path": null, "glob": "*.rs",
+                "output_mode": "files_with_matches", "-A": 2, "-C": 0})
+        );
     }
 
     #[test]

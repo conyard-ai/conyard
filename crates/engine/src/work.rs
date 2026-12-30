@@ -3,7 +3,7 @@
 use crate::{
     grades,
     intake::{Contract, missing},
-    limits,
+    limits, overview,
     process::{self, Family},
     project::Project,
     publish,
@@ -12,7 +12,7 @@ use crate::{
         Unfinished,
     },
     run::{self, Halt, Place},
-    runner,
+    runner, waits,
     workspace::{Workspace, git},
 };
 use serde_json::Value;
@@ -1231,6 +1231,16 @@ fn card_lines(contract: &Contract, text: &str) -> Vec<String> {
     lines
 }
 
+/// The one line under a queued task's contract, from `waits::words` without the
+/// doubled "waits for". A postponed task has no line here.
+fn wait_line(waits: Option<&waits::Reason>) -> Option<String> {
+    waits.and_then(waits::words).and_then(|words| {
+        words
+            .strip_prefix("waits for ")
+            .map(|rest| format!("Waits for  {rest}"))
+    })
+}
+
 /// `conyard show`
 pub fn show(id: i64) -> Result<(), String> {
     let place = Place::find()?;
@@ -1243,6 +1253,14 @@ pub fn show(id: i64) -> Result<(), String> {
     println!("Paths      {}", clean(&t.contract.paths.join(", ")));
     if !t.contract.not.is_empty() {
         println!("Not        {}", clean(&t.contract.not.join(", ")));
+    }
+    if t.state == State::Queued {
+        let summaries = queue.summaries()?;
+        let merged = overview::merged_issues(Some(&queue), &summaries);
+        let reasons = overview::wait_reasons(&queue.tasks()?, &merged, unix_now());
+        if let Some(line) = wait_line(reasons.get(&id)) {
+            println!("{}", clean(&line));
+        }
     }
     if let Some(why) = &t.reason {
         println!("\n{}", clean(why));
@@ -1367,6 +1385,24 @@ mod tests {
         assert_eq!(add("a"), (false, false));
         assert_eq!(add("b"), (false, true));
         assert_eq!(add("b"), (false, false));
+    }
+
+    #[test]
+    fn wait_line_uses_the_words_without_the_doubled_waits_for() {
+        assert_eq!(
+            wait_line(Some(&waits::Reason::After(12))),
+            Some("Waits for  issue #12".into())
+        );
+        assert_eq!(
+            wait_line(Some(&waits::Reason::Held(7, "src/queue.rs".into()))),
+            Some("Waits for  #7 (queue.rs)".into())
+        );
+        assert_eq!(
+            wait_line(Some(&waits::Reason::FreeWorker)),
+            Some("Waits for  a free worker".into())
+        );
+        assert_eq!(wait_line(Some(&waits::Reason::Until(100))), None);
+        assert_eq!(wait_line(None), None);
     }
 
     #[test]

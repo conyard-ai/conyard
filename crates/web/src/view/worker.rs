@@ -12,9 +12,10 @@ pub const OTHER_TEXT: &str = "through another program";
 pub const REVIEWS_SYMBOL: &str = "◇";
 pub const REVIEWS_TEXT: &str = "only reviews";
 
-/// Headings of the two groups in the strip, each with its symbol (docs/UI.md).
+/// Headings of the three groups in the strip, each with its symbol (docs/UI.md).
 pub const OWN_HEADING: &str = "◆ Conyard's own harness";
 pub const OTHER_HEADING: &str = "↗ Through other programs";
+pub const REVIEWS_HEADING: &str = "◇ Only reviews";
 
 /// Symbol and screen-reader text of one worker's mark.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,7 +155,7 @@ pub struct Strip<'a> {
     pub tiles: Vec<Worker<'a>>,
     /// Counts of the others by state, leaving out zeros, for the fold's summary.
     pub summary: String,
-    /// The two headed groups of other workers, leaving out an empty one.
+    /// The headed groups of other workers, leaving out an empty one.
     pub groups: Vec<Group<'a>>,
 }
 
@@ -181,13 +182,17 @@ fn summary(workers: &[Worker<'_>]) -> String {
         .join(", ")
 }
 
-/// Split the non-working workers into the two headed groups, omitting an empty group.
+/// Split the non-working workers into the three headed groups, omitting an empty group.
 fn groups<'a>(workers: &[Worker<'a>]) -> Vec<Group<'a>> {
     let mut out = Vec::new();
-    for (key, heading, own) in [("own", OWN_HEADING, true), ("other", OTHER_HEADING, false)] {
+    for (key, heading) in [
+        ("own", OWN_HEADING),
+        ("other", OTHER_HEADING),
+        ("reviews", REVIEWS_HEADING),
+    ] {
         let mut chips: Vec<Chip<'a>> = workers
             .iter()
-            .filter(|w| w.chip.key != "working" && (w.chip.mark.key == "own") == own)
+            .filter(|w| w.chip.key != "working" && w.chip.mark.key == key)
             .map(|w| w.chip)
             .collect();
         if chips.is_empty() {
@@ -371,5 +376,34 @@ mod tests {
             }
         }
         assert_eq!(strip(vec![own(), other()]).groups[0].chips[0].word, "idle");
+    }
+
+    #[test]
+    fn strip_puts_one_worker_of_each_kind_in_its_own_group() {
+        let s = strip(vec![
+            worker("review-w", false, false, true, State::Idle, "No task"),
+            worker("other-w", false, false, false, State::Idle, "No task"),
+            worker("own-w", true, true, false, State::Idle, "No task"),
+        ]);
+        assert_eq!(
+            s.groups
+                .iter()
+                .map(|g| (g.key, g.heading))
+                .collect::<Vec<_>>(),
+            [
+                ("own", OWN_HEADING),
+                ("other", OTHER_HEADING),
+                ("reviews", REVIEWS_HEADING),
+            ]
+        );
+        for (group, name, mark_key) in [
+            (&s.groups[0], "own-w", "own"),
+            (&s.groups[1], "other-w", "other"),
+            (&s.groups[2], "review-w", "reviews"),
+        ] {
+            assert_eq!(group.chips.len(), 1, "{group:?}");
+            assert_eq!(group.chips[0].name, name);
+            assert_eq!(group.chips[0].mark.key, mark_key);
+        }
     }
 }

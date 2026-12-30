@@ -155,7 +155,7 @@ conyard list --reasons
 
 ### conyard show
 
-Show one task and what happened to it.
+Show one task and what happened to it. A queued task says what it waits for.
 ```sh
 conyard show 1
 ```
