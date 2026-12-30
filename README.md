@@ -68,8 +68,8 @@ Conyard is in its foundation phase. There is no release yet, and things can stil
 - Lets a model read pull requests and comment. It never approves: a person does
 
 **Board**
-- A live page on your own computer with every task, its steps, checks, changes and full log
-- It only shows. Approving, retrying and adding tasks happen in the terminal or on GitHub for now
+- A live page on your own computer with every task, its steps, checks, changes and full log. A first-time guide is in [docs/BOARD.md](docs/BOARD.md)
+- On the page of a task, try it again when it needs you, or cancel it while it waits, runs or needs you. Adding and approving tasks happen in the terminal or on GitHub for now
 
 **Not there yet:** choosing the cheapest fitting model by itself, Claude as a worker, starting tasks from the board, a board in the terminal, and installing without Rust. See the [roadmap](#roadmap).
 
