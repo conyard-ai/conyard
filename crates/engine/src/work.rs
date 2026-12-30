@@ -798,10 +798,12 @@ fn list_from(queue: &Queue, open_only: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Removes control characters from text shown to the user, keeping line breaks.
+/// Removes control characters from text shown to the user, keeping line breaks. A tab
+/// becomes a space.
 /// Pure: no files, no state.
 fn clean(text: &str) -> String {
     text.chars()
+        .map(|c| if c == '\t' { ' ' } else { c })
         .filter(|c| !c.is_control() || *c == '\n')
         .collect()
 }
@@ -905,7 +907,7 @@ fn result_lines(text: &str) -> Vec<String> {
         .flatten()
         .filter_map(Value::as_str)
     {
-        lines.push(format!("Look closer: {flag}"));
+        lines.push(format!("Look closer: {}", clean(flag).replace('\n', " ")));
     }
     let worker = result["worker"].as_str().unwrap_or("an unknown worker");
     let count = |name: &str| result[name].as_u64().unwrap_or(0);
@@ -949,7 +951,7 @@ pub fn show(id: i64) -> Result<(), String> {
     let queue = Queue::open(&place.conyard_home)?;
     let t = queue.task(id)?;
     println!("Task {id} · P{} · {}", t.priority, t.state.name());
-    println!("Project    {}", t.project);
+    println!("Project    {}", clean(&t.project));
     println!("Goal       {}", clean(&t.contract.goal));
     println!("Done when  {}", clean(&t.contract.done_when));
     println!("Paths      {}", clean(&t.contract.paths.join(", ")));
@@ -971,7 +973,7 @@ pub fn show(id: i64) -> Result<(), String> {
         }
     }
     if let Some(patch) = queue.patch(id)? {
-        println!("\nPatch: {patch}");
+        println!("\nPatch: {}", clean(&patch));
     }
     // A missing or unreadable result.json is silent, never an error.
     if let Some(dir) = newest_run(&place.conyard_home, id) {
@@ -1763,7 +1765,7 @@ mod tests {
 
     #[test]
     fn clean_removes_control_characters_and_keeps_line_breaks_and_letters() {
-        let dirty = "Fix \u{001b}[31mcaf\u{0007}é\r\nПривет 日本語\nline two";
+        let dirty = "Fix\t\u{001b}[31mcaf\u{0007}é\r\nПривет 日本語\nline two";
         let text = clean(dirty);
         assert_eq!(text, "Fix [31mcafé\nПривет 日本語\nline two");
         assert!(!text.chars().any(|c| c.is_control() && c != '\n'));
@@ -1802,6 +1804,8 @@ mod tests {
 
     #[test]
     fn result_lines_of_broken_json_are_empty() {
+        let odd = r#"{"worker":"w","flags":["it deletes a\u001b[2J\nb"]}"#;
+        assert_eq!(result_lines(odd)[0], "Look closer: it deletes a[2J b");
         assert!(result_lines("not json at all").is_empty());
         assert!(result_lines("").is_empty());
         assert!(result_lines("{\"worker\": \"local\", \"flags\": [").is_empty());
