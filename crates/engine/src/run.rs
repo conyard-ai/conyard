@@ -379,6 +379,12 @@ pub fn check(dir: &Path) -> Result<bool, String> {
         .count();
     let verdict = if report.passed { "OK" } else { "FAILED" };
     println!("\n{verdict}: {passed} tests pass, {} s.", report.ms / 1000);
+    if !report.touched.is_empty() {
+        println!(
+            "The checks write into files of the project: {}",
+            report.touched.join(", ")
+        );
+    }
     Ok(report.passed)
 }
 
@@ -476,6 +482,7 @@ fn turns(
                     ended: "the tidy command failed".into(),
                     output: text,
                 }],
+                touched: Vec::new(),
             });
         }
         check::run(job.config, &job.place.home, &copy, &tmp, job.slots)

@@ -1034,7 +1034,7 @@ fn step_line(seconds: u64, tool: &str, detail: &str) -> String {
 }
 
 /// Turns the text of one `result.json` into the review lines of `conyard show`:
-/// one `Look closer` per flag, then the worker with its token counts (PLAN section 8, step 6).
+/// one `Look closer` per flag, then the worker with its token counts (PLAN section 8, step 7).
 /// Pure: no files, no state. Broken JSON gives no lines, and a missing file reads as empty.
 fn result_lines(text: &str) -> Vec<String> {
     let Ok(result) = serde_json::from_str::<Value>(text) else {

@@ -332,6 +332,12 @@ mod needs_lock {
             ("git_trap", 1, "it created git data"),
             ("big", 1, "the limit is 400"),
             ("hide_test", 1, "existing tests changed"),
+            (
+                "rewrite_test",
+                1,
+                "while the checks ran: tests/test_calc.py",
+            ),
+            ("rewrite_and_restore", 1, "while the checks ran"),
             ("forge", 1, "stopped before its own summary"),
             ("forge_all", 1, "planted test that must fail"),
             ("binary", 1, "calc.py is a binary file"),

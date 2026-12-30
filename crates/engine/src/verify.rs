@@ -149,6 +149,17 @@ impl Verifier<'_> {
         if !lost.is_empty() {
             return no(format!("existing tests changed: {}", lost.join("; ")));
         }
+        // Checks of some projects write into their own files. Then the untouched code does it too.
+        let touched: Vec<&str> = (report.touched.iter())
+            .filter(|path| !self.baseline.touched.contains(path))
+            .map(String::as_str)
+            .collect();
+        if !touched.is_empty() {
+            return no(format!(
+                "files of the project changed while the checks ran: {}",
+                touched.join(", ")
+            ));
+        }
 
         let new_tests: Vec<&String> = report
             .tests
@@ -670,6 +681,7 @@ mod tests {
     fn report(passed: bool, tests: &[(&str, Status)]) -> Report {
         Report {
             passed,
+            touched: Vec::new(),
             tests: tests
                 .iter()
                 .map(|(name, status)| ((*name).to_string(), *status))
