@@ -765,10 +765,15 @@ mod tests {
         ));
 
         drop(held);
-        assert!(matches!(
-            publish(&f.place, &mut f.queue, id),
-            Ok(Published::Url(found)) if found == url
-        ));
+        // A program that another test starts right now holds a copy of the lock for a moment.
+        let found = (0..100).find_map(|_| match publish(&f.place, &mut f.queue, id).unwrap() {
+            Published::Url(found) => Some(found),
+            Published::Busy => {
+                std::thread::sleep(Duration::from_millis(50));
+                None
+            }
+        });
+        assert_eq!(found.as_deref(), Some(url));
     }
 
     #[test]
