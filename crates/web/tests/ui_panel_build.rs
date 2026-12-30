@@ -87,6 +87,8 @@ fn panel_js_compares_the_build_before_it_changes_anything() {
         "{apply}"
     );
     assert!(apply[check..].contains("return;"), "{apply}");
+    // Declared twice, the whole script would not start.
+    assert_eq!(apply.matches("const tpl").count(), 1, "{apply}");
     assert!(
         apply.contains("shouldReload(pageBuild, buildValue(tpl.content), document.activeElement)")
     );

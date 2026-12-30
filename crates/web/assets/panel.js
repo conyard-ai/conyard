@@ -69,8 +69,6 @@ function apply(html) {
   const oldOpen = openDetails(host);
   const top = host.scrollTop;
   const pageY = scrollY;
-  const tpl = document.createElement('template');
-  tpl.innerHTML = html;
   host.replaceChildren(tpl.content);
   host.querySelectorAll('details').forEach(d => {
     if (oldOpen.has(detailKey(d))) d.open = true;
