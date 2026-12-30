@@ -1,6 +1,9 @@
 //! The tools `edit` and `write`: exact changes, only where the task allows them (docs/HARNESS.md, section 3).
 
-use crate::{agent::place::inside, project::globs};
+use crate::{
+    agent::place::{inside, text},
+    project::globs,
+};
 use globset::GlobSet;
 use std::{fs, path::Path};
 
@@ -66,6 +69,13 @@ fn relative(root: &Path, place: &Path) -> Result<String, String> {
         .ok_or_else(|| "give a path of plain text".into())
 }
 
+/// How often `part` stands in `text`, also where one hit covers another.
+fn count(text: &str, part: &str) -> usize {
+    text.char_indices()
+        .filter(|(at, _)| text[*at..].starts_with(part))
+        .count()
+}
+
 /// Replaces `old` by `new` when `old` stands exactly once in the file.
 pub fn edit(root: &Path, rules: &Rules, path: &str, old: &str, new: &str) -> Result<(), String> {
     let place = inside(root, path)?;
@@ -74,9 +84,15 @@ pub fn edit(root: &Path, rules: &Rules, path: &str, old: &str, new: &str) -> Res
     if old.is_empty() {
         return Err("`old` is empty; give the exact text to replace once".into());
     }
-    let text = fs::read_to_string(&place)
-        .map_err(|e| format!("cannot read {rel}: {e}; give a file of text in the project"))?;
-    let found = text.matches(old).count();
+    let (place, text) = text(root, path)?;
+    // The model writes plain line ends, also for a file that has the ones of Windows.
+    let windows = text.contains("\r\n") && !old.contains('\r');
+    let adapt = |part: &str| match windows {
+        true => part.replace("\r\n", "\n").replace('\n', "\r\n"),
+        false => part.to_string(),
+    };
+    let (old, new) = (&adapt(old), &adapt(new));
+    let found = count(&text, old);
     if found != 1 {
         return Err(format!(
             "`old` was found {found} times in {rel}, not once; add context so it matches one place"
@@ -225,5 +241,26 @@ mod tests {
         );
         assert!(!root.join(".conyard").exists());
         assert!(!dir.path().join("outside.rs").exists());
+    }
+
+    #[test]
+    fn hits_that_overlap_are_not_one_place() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a.txt"), "aaa").unwrap();
+        let rules = Rules::new(&["a.txt".into()], &[], &[]).unwrap();
+        let why = edit(dir.path(), &rules, "a.txt", "aa", "b").unwrap_err();
+        assert!(why.contains("found 2 times"), "{why}");
+        assert_eq!(fs::read_to_string(dir.path().join("a.txt")).unwrap(), "aaa");
+    }
+
+    #[test]
+    fn a_file_with_windows_line_ends_keeps_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.txt");
+        fs::write(&file, "one\r\ntwo\r\nthree\r\n").unwrap();
+        let rules = Rules::new(&["a.txt".into()], &[], &[]).unwrap();
+        edit(dir.path(), &rules, "a.txt", "one\ntwo", "1\n2\nnew").unwrap();
+        let text = fs::read_to_string(&file).unwrap();
+        assert_eq!(text, "1\r\n2\r\nnew\r\nthree\r\n");
     }
 }
