@@ -604,14 +604,20 @@ fn end_attempt(
         Err(why) => (State::NeedsYou, Some(why.as_str()), None),
     };
     let ended = queue.renew(claim).and_then(|()| {
+        let tokens_in = progress.map(|p| p.tokens_in);
+        let tokens_out = progress.map(|p| p.tokens_out);
+        let session = progress.and_then(|p| p.session.as_deref());
         if updated {
-            return queue.postpone(claim, UPDATED, unix_now());
+            return queue.postpone(claim, UPDATED, unix_now(), tokens_in, tokens_out, session);
         }
         if let (Some((why, _)), Some(pause)) = (later, pause) {
             return queue.postpone(
                 claim,
                 why,
                 unix_now().saturating_add(pause.as_secs() as i64),
+                tokens_in,
+                tokens_out,
+                session,
             );
         }
         queue.finish(
@@ -619,10 +625,10 @@ fn end_attempt(
             &Ending {
                 state,
                 reason,
-                session: progress.and_then(|p| p.session.as_deref()),
+                session,
                 patch,
-                tokens_in: progress.map_or(0, |p| p.tokens_in),
-                tokens_out: progress.map_or(0, |p| p.tokens_out),
+                tokens_in: tokens_in.unwrap_or(0),
+                tokens_out: tokens_out.unwrap_or(0),
             },
         )
     });

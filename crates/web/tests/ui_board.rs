@@ -596,7 +596,8 @@ fn a_postponed_queued_card_shows_why_it_waits_and_when_it_goes_on() {
         .unwrap()
         .unwrap();
     let until = 14 * 3600 + 32 * 60;
-    q.postpone(&claim, "Connection lost", until).unwrap();
+    q.postpone(&claim, "Connection lost", until, None, None, None)
+        .unwrap();
     drop(q);
 
     let view = overview::read(home.path()).unwrap();

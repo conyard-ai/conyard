@@ -985,12 +985,30 @@ impl Queue {
 
     /// Puts a claimed task back in the queue with a reason, not to start before `until`.
     /// Ends its attempt and records a `postponed` event. A late claim is refused.
-    pub fn postpone(&mut self, claim: &Claim, why: &str, until: i64) -> Result<(), String> {
+    /// Keeps the token numbers and session like `finish`; unknown stays unknown.
+    pub fn postpone(
+        &mut self,
+        claim: &Claim,
+        why: &str,
+        until: i64,
+        tokens_in: Option<u64>,
+        tokens_out: Option<u64>,
+        session: Option<&str>,
+    ) -> Result<(), String> {
         let tx = self.write()?;
         owned(&tx, claim, now())?;
         tx.execute(
-            "UPDATE attempts SET state = 'ended', stop_reason = ?1, ended_at = ?2 WHERE id = ?3",
-            params![why, now(), claim.attempt],
+            "UPDATE attempts SET state = 'ended', stop_reason = ?1, ended_at = ?2,
+                 session_id = ?3, tokens_in = COALESCE(?4, tokens_in),
+                 tokens_out = COALESCE(?5, tokens_out) WHERE id = ?6",
+            params![
+                why,
+                now(),
+                session,
+                tokens_in.map(|n| n as i64),
+                tokens_out.map(|n| n as i64),
+                claim.attempt
+            ],
         )
         .map_err(text)?;
         change(
@@ -1663,7 +1681,8 @@ mod tests {
         let (_home, mut q) = open();
         let id = add_again(&mut q, "10", "'a'", None, 2).0;
         let c = claim(&mut q).unwrap();
-        q.postpone(&c, "cooling down", now() - 1).unwrap();
+        q.postpone(&c, "cooling down", now() - 1, None, None, None)
+            .unwrap();
         assert_eq!(q.task(id).unwrap().state, Queued);
         assert_eq!(add_again(&mut q, "10", "'b'", Some("fix"), 5), (id, false));
         let task = q.task(id).unwrap();
@@ -2169,7 +2188,8 @@ mod tests {
         let (_home, mut q) = open();
         let id = add(&mut q, "a", "'a'", 0);
         let c = claim(&mut q).unwrap();
-        q.postpone(&c, "cooling down", now() + 60).unwrap();
+        q.postpone(&c, "cooling down", now() + 60, None, None, None)
+            .unwrap();
 
         let task = q.task(id).unwrap();
         assert_eq!(task.state, Queued);
@@ -2204,13 +2224,63 @@ mod tests {
     }
 
     #[test]
+    fn a_postponed_attempt_keeps_its_token_numbers_and_session() {
+        let (_home, mut q) = open();
+        let id = add(&mut q, "a", "'a'", 0);
+        let c = claim(&mut q).unwrap();
+        q.postpone(
+            &c,
+            "cooling down",
+            now() + 60,
+            Some(12),
+            Some(34),
+            Some("sess-1"),
+        )
+        .unwrap();
+
+        let attempts = q.attempts(id).unwrap();
+        assert_eq!(attempts.len(), 1);
+        assert_eq!((attempts[0].tokens_in, attempts[0].tokens_out), (12, 34));
+        let session: Option<String> =
+            q.db.query_row(
+                "SELECT session_id FROM attempts WHERE id = ?1",
+                [c.attempt],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(session.as_deref(), Some("sess-1"));
+    }
+
+    #[test]
+    fn a_postponed_attempt_without_numbers_keeps_unknown() {
+        let (_home, mut q) = open();
+        let id = add(&mut q, "a", "'a'", 0);
+        let c = claim(&mut q).unwrap();
+        q.postpone(&c, "cooling down", now() + 60, None, None, None)
+            .unwrap();
+
+        let attempts = q.attempts(id).unwrap();
+        assert_eq!(attempts.len(), 1);
+        assert_eq!((attempts[0].tokens_in, attempts[0].tokens_out), (0, 0));
+        let session: Option<String> =
+            q.db.query_row(
+                "SELECT session_id FROM attempts WHERE id = ?1",
+                [c.attempt],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(session, None);
+    }
+
+    #[test]
     fn a_postponed_task_does_not_block_the_one_behind_it() {
         let (_home, mut q) = open();
         let first = add(&mut q, "first", "'a'", 0);
         let behind = add(&mut q, "behind", "'b'", 1);
         let c = claim(&mut q).unwrap();
         assert_eq!(c.task.id, first);
-        q.postpone(&c, "cooling down", now() + 60).unwrap();
+        q.postpone(&c, "cooling down", now() + 60, None, None, None)
+            .unwrap();
 
         // `first` is skipped, so `behind` runs although it has lower priority.
         let c = claim(&mut q).unwrap();
@@ -2240,7 +2310,10 @@ mod tests {
         let second = claim(&mut q).unwrap();
         assert_eq!(second.n, 2);
 
-        assert!(q.postpone(&first, "too late", now() + 60).is_err());
+        assert!(
+            q.postpone(&first, "too late", now() + 60, None, None, None)
+                .is_err()
+        );
         assert_eq!(q.task(id).unwrap().state, Running);
         assert_eq!(q.task(id).unwrap().not_before, None);
         assert_eq!(
@@ -2259,7 +2332,8 @@ mod tests {
         let id = add(&mut q, "a", "'a'", 0);
         let postpone = |q: &mut Queue| {
             let c = claim(q).unwrap();
-            q.postpone(&c, "cooling down", now() - 1).unwrap();
+            q.postpone(&c, "cooling down", now() - 1, None, None, None)
+                .unwrap();
         };
         assert_eq!(q.postponements(id).unwrap(), 0);
         postpone(&mut q);
