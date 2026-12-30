@@ -67,10 +67,9 @@ fn message(m: &Message) -> Value {
         Message::System(text) => json!({"role": "system", "content": text}),
         Message::User(text) => json!({"role": "user", "content": text}),
         Message::Assistant { text, calls } => {
-            let mut out = json!({"role": "assistant"});
-            if !text.is_empty() || calls.is_empty() {
-                out["content"] = json!(text);
-            }
+            // Null instead of leaving it out, because some servers want the field.
+            let said = (!text.is_empty() || calls.is_empty()).then_some(text);
+            let mut out = json!({"role": "assistant", "content": said});
             if !calls.is_empty() {
                 out["tool_calls"] = calls.iter().map(call).collect();
             }
@@ -109,10 +108,7 @@ pub fn reply(body: &Value) -> Result<Reply, String> {
         );
     };
     let cut = choice["finish_reason"].as_str() == Some("length");
-    let text = choice["message"]["content"]
-        .as_str()
-        .unwrap_or_default()
-        .to_string();
+    let text = text_of(&choice["message"]["content"]);
     let calls = match choice["message"]["tool_calls"].as_array() {
         Some(list) => list
             .iter()
@@ -135,6 +131,20 @@ pub fn reply(body: &Value) -> Result<Reply, String> {
     })
 }
 
+/// Starts unlike the ids that providers give, so that it cannot meet one of them.
+fn made_up_id(at: usize) -> String {
+    format!("conyard-call-{at}")
+}
+
+/// The text of an answer. Some providers give it as a list of parts.
+fn text_of(content: &Value) -> String {
+    match content {
+        Value::String(text) => text.clone(),
+        Value::Array(parts) => parts.iter().filter_map(|p| p["text"].as_str()).collect(),
+        _ => String::new(),
+    }
+}
+
 fn read_call(raw: &Value, at: usize) -> Result<Call, String> {
     let name = raw["function"]["name"]
         .as_str()
@@ -147,7 +157,7 @@ fn read_call(raw: &Value, at: usize) -> Result<Call, String> {
         .as_str()
         .filter(|i| !i.is_empty())
         .map(String::from)
-        .unwrap_or_else(|| format!("call-{at}"));
+        .unwrap_or_else(|| made_up_id(at));
     let given = match &raw["function"]["arguments"] {
         Value::String(text) => serde_json::from_str::<Value>(text).ok(),
         Value::Null => None,
@@ -185,13 +195,13 @@ mod tests {
                 Message::Assistant {
                     text: String::new(),
                     calls: vec![Call {
-                        id: "call-0".into(),
+                        id: "conyard-call-0".into(),
                         name: "read".into(),
                         arguments: json!({"path": "src/main.rs"}),
                     }],
                 },
                 Message::Tool {
-                    id: "call-0".into(),
+                    id: "conyard-call-0".into(),
                     result: "one line".into(),
                 },
             ],
@@ -210,14 +220,14 @@ mod tests {
         );
         assert_eq!(
             body["messages"][2],
-            json!({"role": "assistant", "tool_calls": [{
-                "id": "call-0", "type": "function",
+            json!({"role": "assistant", "content": null, "tool_calls": [{
+                "id": "conyard-call-0", "type": "function",
                 "function": {"name": "read", "arguments": "{\"path\":\"src/main.rs\"}"}
             }]})
         );
         assert_eq!(
             body["messages"][3],
-            json!({"role": "tool", "tool_call_id": "call-0", "content": "one line"})
+            json!({"role": "tool", "tool_call_id": "conyard-call-0", "content": "one line"})
         );
         assert_eq!(
             body["tools"][0],
@@ -313,7 +323,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             got.calls.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
-            ["call-0", "given", "call-2"]
+            ["conyard-call-0", "given", "conyard-call-2"]
         );
     }
 
@@ -343,5 +353,30 @@ mod tests {
         assert!(empty.contains("tell the model"), "{empty}");
         let none = reply(&json!({"choices": []})).unwrap_err();
         assert!(none.contains("ask the model"), "{none}");
+    }
+
+    #[test]
+    fn an_answer_in_parts_keeps_its_text() {
+        let parts = json!([{"type": "text", "text": "one "}, {"type": "image"}, {"text": "two"}]);
+        let body = json!({"choices": [{"message": {"content": parts}}]});
+        assert_eq!(reply(&body).unwrap().text, "one two");
+        let none = json!({"choices": [{"message": {"content": []}}]});
+        assert!(reply(&none).is_err());
+    }
+
+    #[test]
+    fn a_turn_with_calls_only_has_an_empty_content_field() {
+        let call = Call {
+            id: "a".into(),
+            name: "read".into(),
+            arguments: json!({}),
+        };
+        let turn = |text: &str, calls: Vec<Call>| {
+            let text = text.to_string();
+            request("m", &[Message::Assistant { text, calls }], &[], 9)["messages"][0].clone()
+        };
+        assert_eq!(turn("", vec![call]).get("content"), Some(&Value::Null));
+        assert_eq!(turn("", vec![])["content"], "");
+        assert_eq!(turn("hi", vec![])["content"], "hi");
     }
 }
