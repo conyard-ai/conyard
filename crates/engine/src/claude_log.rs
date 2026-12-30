@@ -208,6 +208,9 @@ mod tests {
         assert_eq!(t.read(&raw).len(), 1);
         let raw = assistant("m2", json!([]), json!({}));
         assert_eq!(t.read(&raw).len(), 1);
+        let huge = json!({"input_tokens": u64::MAX, "cache_creation_input_tokens": 1});
+        let events = t.read(&assistant("m3", json!([]), huge));
+        assert_eq!(events[0]["part"]["tokens"]["input"], u64::MAX);
     }
 
     #[test]
