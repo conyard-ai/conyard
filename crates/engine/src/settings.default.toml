@@ -43,6 +43,16 @@
 # room = 160000                        # letters of a conversation; less for a small context
 # answer_tokens = 16000                # longest answer
 #
+# Claude Code can do tasks too, on macOS so far, with your own sign-in. This is a trial as well,
+# so it only gets tasks that name this worker. Sign in for it once, in the program itself:
+#     CLAUDE_CONFIG_DIR=~/.conyard/claude claude auth login
+#
+# [[workers]]
+# name = "claude"
+# cli = "claude"
+# model = "model"
+# sign_in = "/full/path"               # only if you signed in for another folder
+#
 # How models read pull requests. These are the usual values.
 #
 # [reviews]

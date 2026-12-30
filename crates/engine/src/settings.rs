@@ -43,6 +43,9 @@ pub struct Worker {
     pub thinking: Option<String>,
     /// Full path of the CLI, when it is not simply the one on PATH.
     pub program: Option<PathBuf>,
+    /// For Claude Code: the folder of its settings in which the user signed in for this worker.
+    /// Usually `claude` in Conyard's own folder.
+    pub sign_in: Option<PathBuf>,
     /// Longest run, in seconds.
     time_limit_s: Option<u64>,
     /// Longest time without any output, in seconds.
@@ -64,6 +67,11 @@ impl Worker {
     /// Enough for one large edit and its thinking.
     pub fn answer_tokens(&self) -> u32 {
         self.answer_tokens.unwrap_or(16_000).max(500)
+    }
+
+    /// For Claude Code: where the user signed in for this worker.
+    pub fn sign_in_folder(&self, conyard_home: &Path) -> PathBuf {
+        (self.sign_in.clone()).unwrap_or_else(|| conyard_home.join("claude"))
     }
 
     pub fn silence(&self) -> Duration {

@@ -202,17 +202,52 @@ impl OpenCode<'_> {
 
 impl OpenCode<'_> {
     fn run(&self, more: &[&str], prompt: &str, progress: &mut Progress) -> Result<Stop, String> {
-        progress.begin();
         let program = self.program.display().to_string();
         let mut command = vec![program.as_str(), "run", "--standalone", "--format", "json"];
         command.extend(["-m", &self.model]);
         command.extend(more);
         command.push(prompt);
-        let args = self.lock.wrap(&command);
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let follow = Follow {
+            args: self.lock.wrap(&command),
+            dir: &self.lock.work,
+            env: &self.env,
+            time_limit: self.time_limit,
+            silence: self.silence,
+            log_dir: &self.log_dir,
+            secrets: &self.secrets,
+            told_to_stop: self.told_to_stop,
+            waited: &self.waited,
+        };
+        follow.run(&mut |line| vec![line], progress)
+    }
+}
+
+/// An agent program in its lock, from its start to its end.
+pub(crate) struct Follow<'a> {
+    /// What the program of the lock gets.
+    pub args: Vec<String>,
+    pub dir: &'a Path,
+    pub env: &'a [(&'static str, PathBuf)],
+    pub time_limit: Duration,
+    pub silence: Duration,
+    pub log_dir: &'a Path,
+    pub secrets: &'a Secrets,
+    pub told_to_stop: &'a (dyn Fn() -> bool + Sync),
+    pub waited: &'a AtomicU64,
+}
+
+impl Follow<'_> {
+    /// `events` turns one line of the program into event lines as Conyard keeps them.
+    pub(crate) fn run(
+        &self,
+        events: &mut dyn FnMut(String) -> Vec<String>,
+        progress: &mut Progress,
+    ) -> Result<Stop, String> {
+        progress.begin();
+        let args: Vec<&str> = self.args.iter().map(String::as_str).collect();
         let env: Vec<(&str, &OsStr)> = self.env.iter().map(|(k, v)| (*k, v.as_os_str())).collect();
         let mut log = self.log("events.jsonl")?;
-        let mut child = process::command(SANDBOX, &args, &self.lock.work, &env)
+        let mut child = process::command(SANDBOX, &args, self.dir, &env)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -250,9 +285,13 @@ impl OpenCode<'_> {
             match lines.recv_timeout(Duration::from_millis(100)) {
                 Ok(line) => {
                     (heard, waited_when_heard) = (Instant::now(), waited());
-                    let line = self.secrets.hide(&line);
-                    let _ = writeln!(log, "{line}");
-                    if let Some(stop) = progress.read(&line) {
+                    let mut end = None;
+                    for line in events(line) {
+                        let line = self.secrets.hide(&line);
+                        let _ = writeln!(log, "{line}");
+                        end = end.or(progress.read(&line));
+                    }
+                    if let Some(stop) = end {
                         break stop;
                     }
                 }
