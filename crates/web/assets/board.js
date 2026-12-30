@@ -173,9 +173,13 @@ function apply(html) {
   const live = document.getElementById('live');
   const old = before();
   live.replaceChildren(tpl.content);
-  applyArea();
-  paintTimes();
-  restore(old, live);
+  // restore must run after applyArea: hidden cards change how far a column can scroll.
+  try {
+    applyArea();
+    paintTimes();
+  } finally {
+    restore(old, live);
+  }
   animate(old, live);
   highlight(old, live);
   loadedAt = Date.now();
