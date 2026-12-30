@@ -24,18 +24,22 @@ pub struct Slots<'a> {
 }
 
 impl Slots<'_> {
-    /// Waits for a free place and holds it until the file is dropped.
+    /// Waits for a free place and holds it until the file is dropped. Only the one whose turn
+    /// it is looks for a place. So a task with several checks in a row cannot take its own
+    /// place back before somebody who waits already.
     pub fn take(&self) -> Result<File, String> {
-        let failed = |e: std::io::Error| format!("cannot wait for a place to run the checks: {e}");
         fs::create_dir_all(&self.dir).map_err(failed)?;
         let mut told = false;
+        let mut turn = None;
         loop {
-            for n in 1..=self.places.max(1) {
-                let place = File::create(self.dir.join(format!("check-{n}"))).map_err(failed)?;
-                match place.try_lock() {
-                    Ok(()) => return Ok(place),
-                    Err(fs::TryLockError::WouldBlock) => {}
-                    Err(fs::TryLockError::Error(e)) => return Err(failed(e)),
+            if turn.is_none() {
+                turn = self.lock("next")?;
+            }
+            if turn.is_some() {
+                for n in 1..=self.places.max(1) {
+                    if let Some(place) = self.lock(&format!("check-{n}"))? {
+                        return Ok(place);
+                    }
                 }
             }
             if (self.told_to_stop)() {
@@ -51,6 +55,19 @@ impl Slots<'_> {
             self.waited.fetch_add(ms, Ordering::Relaxed);
         }
     }
+
+    fn lock(&self, name: &str) -> Result<Option<File>, String> {
+        let file = File::create(self.dir.join(name)).map_err(failed)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(file)),
+            Err(fs::TryLockError::WouldBlock) => Ok(None),
+            Err(fs::TryLockError::Error(e)) => Err(failed(e)),
+        }
+    }
+}
+
+fn failed(e: std::io::Error) -> String {
+    format!("cannot wait for a place to run the checks: {e}")
 }
 
 #[cfg(test)]
@@ -87,5 +104,30 @@ mod needs_lock {
         assert!(two.waited.load(Ordering::Relaxed) >= LOOK_AGAIN.as_millis() as u64);
         // None at all would stop everything for good, so it means one.
         assert!(slots(0, &always).take().is_ok());
+    }
+
+    #[test]
+    fn who_waits_already_comes_before_who_just_had_the_place() {
+        let home = tempfile::tempdir().unwrap();
+        let never = || false;
+        let slots = || Slots {
+            dir: home.path().join("slots"),
+            places: 1,
+            told_to_stop: &never,
+            waited: Arc::default(),
+        };
+        let first = slots().take().unwrap();
+        let order = std::sync::Mutex::new(Vec::new());
+        thread::scope(|s| {
+            s.spawn(|| {
+                let _place = slots().take().unwrap();
+                order.lock().unwrap().push("waiting");
+            });
+            thread::sleep(LOOK_AGAIN * 2);
+            drop(first);
+            let _again = slots().take().unwrap();
+            order.lock().unwrap().push("again");
+        });
+        assert_eq!(*order.lock().unwrap(), ["waiting", "again"]);
     }
 }
