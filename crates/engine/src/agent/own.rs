@@ -451,10 +451,11 @@ fn shorten(talk: &mut [Message], room: usize) {
     }
     let old = talk.len().saturating_sub(FRESH);
     // The call of each result. The newest call with that id counts, as ids may come again.
-    let mut asked: Vec<Option<(String, String)>> = vec![None; old];
+    let mut asked: Vec<Option<(String, String)>> = vec![None; talk.len()];
     let mut calls: &[Call] = &[];
     let mut last_check = None;
-    for (at, message) in talk[..old].iter().enumerate() {
+    // The newest messages count too: with a check among them, an older one may go.
+    for (at, message) in talk.iter().enumerate() {
         match message {
             Message::Assistant { calls: new, .. } => calls = new,
             Message::Tool { id, .. } => {
@@ -780,6 +781,16 @@ mod tests {
             if result.starts_with("[check {\"n\":0}: left out")));
         assert!(matches!(&talk[7], Message::Tool { result, .. } if result == &newest));
         assert_eq!(known(&talk).last, Some((false, newest)));
+    }
+
+    #[test]
+    fn an_old_check_may_go_when_a_newer_one_is_among_the_newest_messages() {
+        let mut names = ["read"; 8];
+        (names[0], names[7]) = (CHECK, CHECK);
+        let mut talk = long_talk(&names);
+        shorten(&mut talk, 10);
+        assert_eq!(left_out(&talk), [0, 1, 2, 3]);
+        assert_eq!(known(&talk).last, Some((false, format!("{:0>1000}", 7))));
     }
 
     #[test]
