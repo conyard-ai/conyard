@@ -709,6 +709,23 @@ mod tests {
         fn lock_file(&self, id: i64) -> std::path::PathBuf {
             self.place.conyard_home.join(format!("publish-{id}.lock"))
         }
+
+        /// A program started by another test at the same moment can inherit the lock
+        /// file's open handle and keep it held until that program exits.
+        fn assert_lock_is_free(&self, id: i64) {
+            let free = fs::File::open(self.lock_file(id)).unwrap();
+            let until = std::time::Instant::now() + Duration::from_secs(2);
+            loop {
+                if free.try_lock().is_ok() {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < until,
+                    "the publish lock was still held 2 seconds after publish"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
     }
 
     #[test]
@@ -748,8 +765,7 @@ mod tests {
             Ok(Published::Url(found)) if found == url
         ));
         // The old file is kept, and free for the next Conyard to lock.
-        let free = fs::File::open(f.lock_file(id)).unwrap();
-        free.try_lock().unwrap();
+        f.assert_lock_is_free(id);
     }
 
     #[test]
@@ -759,8 +775,7 @@ mod tests {
         let why = publish(&f.place, &mut f.queue, id).unwrap_err();
         assert!(why.contains("the patch is gone"), "{why}");
 
-        let free = fs::File::open(f.lock_file(id)).unwrap();
-        free.try_lock().unwrap();
+        f.assert_lock_is_free(id);
     }
 
     const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
