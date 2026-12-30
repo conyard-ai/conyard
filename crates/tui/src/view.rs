@@ -1,7 +1,7 @@
 //! Turns an overview into lines and boxes. Pure functions only.
 
 use conyard_engine::{
-    overview::{Card, Overview, WorkerInfo},
+    overview::{Card, Overview, WorkerInfo, idle_line},
     queue::State,
     waits,
 };
@@ -184,24 +184,9 @@ fn workers(data: &Overview) -> String {
     if shown.len() > 1 {
         s.push_str(&format!(" · {}", shown.join("  ")));
     }
-    if !data
-        .cards
-        .iter()
-        .any(|c| matches!(c.state, State::Running | State::Checking))
-    {
-        let states = data
-            .cards
-            .iter()
-            .map(|c| (c.id, c.state))
-            .collect::<Vec<_>>();
-        let reasons = data
-            .cards
-            .iter()
-            .filter(|c| c.state == State::Queued)
-            .filter_map(|c| c.waits.as_ref().map(|r| (c.id, r.clone())))
-            .collect::<Vec<_>>();
+    if let Some(line) = idle_line(&data.cards) {
         s.push('\n');
-        s.push_str(&waits::idle_words(&waits::idle(&states, &reasons)));
+        s.push_str(&line);
     }
     s
 }

@@ -144,6 +144,23 @@ pub(crate) fn wait_reasons(
         .collect()
 }
 
+/// One plain line why nothing runs, while no card is running or checking.
+pub fn idle_line(cards: &[Card]) -> Option<String> {
+    if cards
+        .iter()
+        .any(|c| matches!(c.state, queue::State::Running | queue::State::Checking))
+    {
+        return None;
+    }
+    let states = cards.iter().map(|c| (c.id, c.state)).collect::<Vec<_>>();
+    let reasons = cards
+        .iter()
+        .filter(|c| c.state == queue::State::Queued)
+        .filter_map(|c| c.waits.as_ref().map(|r| (c.id, r.clone())))
+        .collect::<Vec<_>>();
+    Some(waits::idle_words(&waits::idle(&states, &reasons)))
+}
+
 /// Settings are read directly so that a missing file is never created here.
 fn read_settings(conyard_home: &Path) -> Settings {
     fs::read_to_string(conyard_home.join("settings.toml"))
@@ -888,5 +905,30 @@ mod tests {
         let longer = step("whole.rs", STEP_LOG_BYTES as usize - empty + 1);
         fs::write(&log, step("before.rs", 10) + &longer).unwrap();
         assert!(step_lines_of_log(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn idle_line_hides_while_a_card_runs_and_names_a_review_when_none_do() {
+        let running = Card {
+            id: 1,
+            state: queue::State::Running,
+            ..Card::default()
+        };
+        let review = Card {
+            id: 2,
+            state: queue::State::Review,
+            ..Card::default()
+        };
+        let held = Card {
+            id: 3,
+            state: queue::State::Queued,
+            waits: Some(waits::Reason::Held(2, "src/a.rs".into())),
+            ..Card::default()
+        };
+        assert_eq!(idle_line(&[running, review.clone(), held.clone()]), None);
+        assert_eq!(
+            idle_line(&[review, held]),
+            Some("1 result waits for your review".into())
+        );
     }
 }

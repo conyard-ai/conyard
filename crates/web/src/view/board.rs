@@ -6,7 +6,7 @@ use crate::view::{
     worker::{self, Strip},
 };
 use askama::Template;
-use conyard_engine::{overview, queue, waits};
+use conyard_engine::{overview, queue};
 use std::collections::HashMap;
 
 /// Done stays short, so old merged work does not push the board down.
@@ -248,29 +248,6 @@ fn current(data: &overview::Overview) -> Vec<String> {
         .collect()
 }
 
-/// One plain line why nothing runs, while no card is running or checking.
-fn idle_line(data: &overview::Overview) -> Option<String> {
-    if data
-        .cards
-        .iter()
-        .any(|c| matches!(c.state, queue::State::Running | queue::State::Checking))
-    {
-        return None;
-    }
-    let states = data
-        .cards
-        .iter()
-        .map(|c| (c.id, c.state))
-        .collect::<Vec<_>>();
-    let reasons = data
-        .cards
-        .iter()
-        .filter(|c| c.state == queue::State::Queued)
-        .filter_map(|c| c.waits.as_ref().map(|r| (c.id, r.clone())))
-        .collect::<Vec<_>>();
-    Some(waits::idle_words(&waits::idle(&states, &reasons)))
-}
-
 fn strip_of<'a>(data: &'a overview::Overview, current: &'a [String]) -> Strip<'a> {
     let state = |w: &overview::WorkerInfo| match w.state {
         "working" => worker::State::Working,
@@ -284,7 +261,7 @@ fn strip_of<'a>(data: &'a overview::Overview, current: &'a [String]) -> Strip<'a
             })
             .collect(),
     );
-    strip.idle = idle_line(data);
+    strip.idle = overview::idle_line(&data.cards);
     strip
 }
 
