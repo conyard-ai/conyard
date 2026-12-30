@@ -7,7 +7,7 @@ use std::{
     os::unix::process::{CommandExt, ExitStatusExt},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     thread,
     time::{Duration, Instant},
 };
@@ -28,6 +28,10 @@ const PASSED_ON: [&str; 5] = ["HOME", "PATH", "USER", "TMPDIR", "LANG"];
 /// How long the output may stay open after the time limit. A program that nothing links
 /// to the one that was started can hold it open for as long as it runs.
 const LAST_WORDS: Duration = Duration::from_secs(2);
+
+/// How much is still read after the time limit. What was written before it waits in a
+/// pipe, which holds far less, so only a program that writes without end is cut off.
+const LAST_BYTES: usize = 1024 * 1024;
 
 /// The program with its full path. By name only, Rust has to use `fork`, and on macOS a
 /// child of a program with several threads is sometimes killed before it even starts.
@@ -123,6 +127,8 @@ pub fn run_until(
         thread::sleep(Duration::from_millis(20));
     }
     if timed_out {
+        stdout.end_soon();
+        stderr.end_soon();
         kill_all(child.id());
     }
     // A program may close its output and keep running, so the limit applies here too.
@@ -148,14 +154,27 @@ pub fn run_until(
 
 /// What a program has written so far, read on its own thread.
 struct Collected {
-    /// None once it was taken, which also tells the thread to stop reading.
-    bytes: Arc<Mutex<Option<Vec<u8>>>>,
+    text: Arc<Mutex<Text>>,
     thread: thread::JoinHandle<()>,
 }
 
+struct Text {
+    bytes: Vec<u8>,
+    /// How many more bytes are read. The thread ends at 0 and closes its end of the pipe.
+    left: usize,
+}
+
 impl Collected {
+    fn text(&self) -> MutexGuard<'_, Text> {
+        self.text.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn is_finished(&self) -> bool {
         self.thread.is_finished()
+    }
+
+    fn end_soon(&self) {
+        self.text().left = LAST_BYTES;
     }
 
     /// Waits for the end of the output, but not longer than `last`, and takes what is there.
@@ -163,14 +182,19 @@ impl Collected {
         while !self.is_finished() && Instant::now() < last {
             thread::sleep(Duration::from_millis(10));
         }
-        let mut bytes = self.bytes.lock().unwrap_or_else(PoisonError::into_inner);
-        String::from_utf8_lossy(&bytes.take().unwrap_or_default()).into_owned()
+        let mut text = self.text();
+        text.left = 0;
+        let bytes = std::mem::take(&mut text.bytes);
+        String::from_utf8_lossy(&bytes).into_owned()
     }
 }
 
 fn collect(mut from: impl Read + Send + 'static) -> Collected {
-    let bytes = Arc::new(Mutex::new(Some(Vec::new())));
-    let to = bytes.clone();
+    let text = Arc::new(Mutex::new(Text {
+        bytes: Vec::new(),
+        left: usize::MAX,
+    }));
+    let to = text.clone();
     let thread = thread::spawn(move || {
         let mut part = [0; 16 * 1024];
         loop {
@@ -180,26 +204,41 @@ fn collect(mut from: impl Read + Send + 'static) -> Collected {
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(_) => return,
             };
-            // Nobody reads on after the end, so the memory of a program left behind stays small.
-            match &mut *to.lock().unwrap_or_else(PoisonError::into_inner) {
-                Some(bytes) => bytes.extend_from_slice(&part[..n]),
-                None => return,
+            let mut to = to.lock().unwrap_or_else(PoisonError::into_inner);
+            let n = n.min(to.left);
+            to.bytes.extend_from_slice(&part[..n]);
+            to.left -= n;
+            if to.left == 0 {
+                return;
             }
         }
     });
-    Collected { bytes, thread }
+    Collected { text, thread }
 }
 
 /// Kills the group of a program and everything it started that left the group.
 /// The program must not be collected yet, so that its id still belongs to it.
 fn kill_all(pid: u32) {
-    // Looked up first: once a parent is gone, nothing links its children to the program.
-    let family = Family::new(pid).seen;
-    signal("-KILL", &[format!("-{pid}")]);
-    if !family.is_empty() {
-        let family: Vec<String> = family.iter().map(|(pid, _)| pid.to_string()).collect();
-        signal("-KILL", &family);
+    let group = format!("-{pid}");
+    // Paused first: a paused program starts nothing new, and as long as a parent is there,
+    // its children can be found.
+    signal("-STOP", std::slice::from_ref(&group));
+    let start = Instant::now();
+    let mut family = Family::new(pid);
+    let mut paused = HashSet::new();
+    while start.elapsed() < LAST_WORDS {
+        let new: Vec<String> = (family.look().into_iter())
+            .filter(|pid| paused.insert(*pid))
+            .map(|pid| pid.to_string())
+            .collect();
+        if new.is_empty() {
+            break;
+        }
+        signal("-STOP", &new);
     }
+    let mut all: Vec<String> = paused.iter().map(u32::to_string).collect();
+    all.push(group);
+    signal("-KILL", &all);
 }
 
 fn signal(name: &str, targets: &[String]) {
@@ -432,5 +471,40 @@ mod tests {
         assert!(took < Duration::from_secs(15), "{took:?}");
         // What was written until then is kept.
         assert!(out.stdout.contains("said") && out.stderr.contains("wrong"));
+    }
+
+    #[test]
+    fn a_program_that_starts_new_ones_all_the_time_leaves_none_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        // Each child leaves the group and notes its id before it waits.
+        let script = "$|=1; while (1) { if (!fork) { setpgrp(0,0); open F, '>>', 'ids'; \
+                      syswrite F, \"$$\\n\"; close F; sleep 47; exit } select undef,undef,undef,0.01 }";
+        let limit = Duration::from_secs(1);
+        let out = run("/usr/bin/perl", &["-e", script], dir.path(), limit).unwrap();
+        assert!(out.timed_out);
+        let ids = std::fs::read_to_string(dir.path().join("ids")).unwrap();
+        let ids: Vec<u32> = ids.lines().map(|id| id.parse().unwrap()).collect();
+        assert!(ids.len() > 5, "{ids:?}");
+        let left: Vec<u32> = ids.into_iter().filter(|id| !gone(*id)).collect();
+        let targets: Vec<String> = left.iter().map(u32::to_string).collect();
+        signal("-KILL", &targets);
+        assert!(left.is_empty(), "{left:?} are still there");
+    }
+
+    #[test]
+    fn output_without_end_is_cut_off_after_the_limit() {
+        let (stream, mut to) = io::pipe().unwrap();
+        let out = collect(stream);
+        to.write_all(b"first ").unwrap();
+        out.end_soon();
+        // Writing fails once the reader has closed its end.
+        let part = [b'x'; 64 * 1024];
+        let written = (0..1000)
+            .take_while(|_| to.write_all(&part).is_ok())
+            .count();
+        assert!(written < 1000);
+        let text = out.take(Instant::now() + Duration::from_secs(10));
+        assert!(text.starts_with("first x"));
+        assert!((LAST_BYTES..=LAST_BYTES + 6).contains(&text.len()));
     }
 }
