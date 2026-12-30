@@ -139,8 +139,9 @@ fn draw_column(
 }
 
 /// One line: kind symbol, worker name, local or hosted, state, and current task.
-/// While nothing runs or checks, a quiet line says why no queued task can start.
 /// A short key at the end explains the symbols when more than one kind is on the line.
+/// While nothing runs or checks, the row below says why no queued task can start: at the
+/// end of the first one it would be cut off as soon as there are a few workers.
 fn workers(data: &Overview) -> String {
     let list = &data.workers;
     if list.is_empty() {
@@ -170,6 +171,19 @@ fn workers(data: &Overview) -> String {
             task
         ));
     }
+    let kinds = [
+        (own, "◆ own agent"),
+        (other, "↗ other program"),
+        (reviews, "◇ only reviews"),
+    ];
+    let shown: Vec<&str> = kinds
+        .iter()
+        .filter(|(on, _)| *on)
+        .map(|(_, text)| *text)
+        .collect();
+    if shown.len() > 1 {
+        s.push_str(&format!(" · {}", shown.join("  ")));
+    }
     if !data
         .cards
         .iter()
@@ -186,23 +200,8 @@ fn workers(data: &Overview) -> String {
             .filter(|c| c.state == State::Queued)
             .filter_map(|c| c.waits.as_ref().map(|r| (c.id, r.clone())))
             .collect::<Vec<_>>();
-        s.push_str(&format!(
-            " · {}",
-            waits::idle_words(&waits::idle(&states, &reasons))
-        ));
-    }
-    let kinds = [
-        (own, "◆ own agent"),
-        (other, "↗ other program"),
-        (reviews, "◇ only reviews"),
-    ];
-    let shown: Vec<&str> = kinds
-        .iter()
-        .filter(|(on, _)| *on)
-        .map(|(_, text)| *text)
-        .collect();
-    if shown.len() > 1 {
-        s.push_str(&format!(" · {}", shown.join("  ")));
+        s.push('\n');
+        s.push_str(&waits::idle_words(&waits::idle(&states, &reasons)));
     }
     s
 }

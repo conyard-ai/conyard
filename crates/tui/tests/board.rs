@@ -203,7 +203,7 @@ fn a_reviews_only_worker_has_its_own_symbol_and_legend() {
 }
 
 #[test]
-fn idle_worker_line_says_why_and_comes_before_the_legend() {
+fn while_nobody_works_the_row_below_the_workers_says_why() {
     let mut held = card(70, State::Queued, "Fix board layout");
     held.waits = Some(waits::Reason::Held(
         50,
@@ -221,18 +221,24 @@ fn idle_worker_line_says_why_and_comes_before_the_legend() {
             worker("host-w", false, "idle", None),
         ],
     };
-    let text = screen(240, 40, &reviews, None);
-    assert!(
-        text.contains("· 3 results wait for your review · ◆ own agent  ↗ other program"),
-        "{text}"
-    );
+    // Also in a narrow window, where the row of the workers is cut off.
+    for width in [240, 80, 40] {
+        let text = screen(width, 40, &reviews, None);
+        let mut rows = text.lines();
+        assert!(rows.next().unwrap().starts_with("Workers: "), "{text}");
+        assert_eq!(
+            rows.next().unwrap().trim_end(),
+            "3 results wait for your review",
+            "{text}"
+        );
+    }
     let empty = Overview {
         cards: Vec::new(),
         workers: vec![worker("local-w", true, "idle", None)],
     };
     let text = screen(160, 40, &empty, None);
     assert!(
-        text.contains("Workers: ↗ local-w local idle - · No task is ready to start"),
+        text.contains("No task is ready to start") && !text.contains('·'),
         "{text}"
     );
 }
