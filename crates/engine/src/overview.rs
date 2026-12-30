@@ -1,6 +1,7 @@
 //! Read-only view of tasks and workers for the board (docs/UI.md).
 //! Never writes: broken or missing files leave the board partial, not in error.
 
+mod cache;
 pub mod tail;
 
 use crate::{
@@ -294,15 +295,19 @@ fn folder(path: &str) -> String {
 }
 
 fn read_result(dir: &Path) -> Option<Value> {
-    serde_json::from_str(&fs::read_to_string(dir.join("result.json")).ok()?).ok()
+    cache::RESULTS.get(&dir.join("result.json"), |path| {
+        serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
+    })
 }
 
 /// Counts the tests reported as passed by the check log of one attempt.
 fn passed_checks(dir: &Path) -> Option<usize> {
-    let log = fs::read_to_string(dir.join("check-result.log")).ok()?;
-    let tests = check::parse_tests(&log);
-    let passed = tests.values().filter(|s| **s == check::Status::Pass);
-    Some(passed.count()).filter(|n| *n > 0)
+    cache::PASSED_CHECKS.get(&dir.join("check-result.log"), |path| {
+        let log = fs::read_to_string(path).ok()?;
+        let tests = check::parse_tests(&log);
+        let passed = tests.values().filter(|s| **s == check::Status::Pass);
+        Some(passed.count()).filter(|n| *n > 0)
+    })
 }
 
 /// Most bytes read from the end of `events.jsonl` for the board's step view.
@@ -311,16 +316,22 @@ const STEP_LOG_BYTES: u64 = 256 * 1024;
 /// Step lines from the end of one attempt's `events.jsonl`, using `work::step_lines`.
 /// A first line cut by the window is dropped, and a cut inside a character is tolerated.
 fn step_lines_of_log(dir: &Path) -> Vec<String> {
-    let Ok(mut file) = fs::File::open(dir.join("events.jsonl")) else {
-        return Vec::new();
+    cache::STEP_LINES
+        .get(&dir.join("events.jsonl"), read_step_lines)
+        .unwrap_or_default()
+}
+
+fn read_step_lines(path: &Path) -> Option<Vec<String>> {
+    let Ok(mut file) = fs::File::open(path) else {
+        return None;
     };
     let Ok(len) = file.metadata().map(|m| m.len()) else {
-        return Vec::new();
+        return None;
     };
     // One byte more, so a line that begins exactly at the limit is seen to be whole.
     let start = len.saturating_sub(STEP_LOG_BYTES + 1);
     if file.seek(SeekFrom::Start(start)).is_err() {
-        return Vec::new();
+        return None;
     }
     let mut bytes = Vec::new();
     if file
@@ -328,28 +339,30 @@ fn step_lines_of_log(dir: &Path) -> Vec<String> {
         .read_to_end(&mut bytes)
         .is_err()
     {
-        return Vec::new();
+        return None;
     }
     if start > 0 {
-        let Some(end) = bytes.iter().position(|&b| b == b'\n') else {
-            return Vec::new();
-        };
-        return work::step_lines(&String::from_utf8_lossy(&bytes[end + 1..]));
+        let end = bytes.iter().position(|&b| b == b'\n')?;
+        return Some(work::step_lines(&String::from_utf8_lossy(
+            &bytes[end + 1..],
+        )));
     }
     let Ok(text) = String::from_utf8(bytes) else {
-        return Vec::new();
+        return None;
     };
-    work::step_lines(&text)
+    Some(work::step_lines(&text))
 }
 
 /// Reuses `step_lines_of_log` for parsing and takes the newest step as plain text.
 fn newest_step(dir: &Path) -> Option<String> {
-    step_lines_of_log(dir).last().map(|last| {
-        last.split_whitespace()
-            .skip(2)
-            .collect::<Vec<_>>()
-            .join(" ")
-    })
+    step_lines_of_log(dir).last().map(|last| step_text(last))
+}
+
+fn step_text(line: &str) -> String {
+    line.split_whitespace()
+        .skip(2)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Last three steps of one attempt as plain text ("edit src/work.rs", "says ...").
@@ -359,10 +372,7 @@ fn recent_step_texts(dir: &Path) -> Vec<String> {
         .rev()
         .take(3)
         .rev()
-        .map(|line| {
-            let words: Vec<_> = line.split_whitespace().skip(2).collect();
-            words.join(" ")
-        })
+        .map(|line| step_text(line))
         .filter(|text| !text.is_empty())
         .collect()
 }
