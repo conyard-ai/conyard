@@ -13,6 +13,7 @@ use serde_json::Value;
 use std::{
     collections::HashMap,
     fs,
+    io::{Read, Seek, SeekFrom},
     path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -298,26 +299,56 @@ fn passed_checks(dir: &Path) -> Option<usize> {
     Some(passed.count()).filter(|n| *n > 0)
 }
 
-/// Reuses `work::step_lines` for parsing and takes the newest step as plain text.
+/// Most bytes read from the end of `events.jsonl` for the board's step view.
+const STEP_LOG_BYTES: u64 = 256 * 1024;
+
+/// Step lines from the end of one attempt's `events.jsonl`, using `work::step_lines`.
+/// A first line cut by the window is dropped, and a cut inside a character is tolerated.
+fn step_lines_of_log(dir: &Path) -> Vec<String> {
+    let Ok(mut file) = fs::File::open(dir.join("events.jsonl")) else {
+        return Vec::new();
+    };
+    let Ok(len) = file.metadata().map(|m| m.len()) else {
+        return Vec::new();
+    };
+    // One byte more, so a line that begins exactly at the limit is seen to be whole.
+    let start = len.saturating_sub(STEP_LOG_BYTES + 1);
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        return Vec::new();
+    }
+    let mut bytes = Vec::new();
+    if file
+        .take(STEP_LOG_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return Vec::new();
+    }
+    if start > 0 {
+        let Some(end) = bytes.iter().position(|&b| b == b'\n') else {
+            return Vec::new();
+        };
+        return work::step_lines(&String::from_utf8_lossy(&bytes[end + 1..]));
+    }
+    let Ok(text) = String::from_utf8(bytes) else {
+        return Vec::new();
+    };
+    work::step_lines(&text)
+}
+
+/// Reuses `step_lines_of_log` for parsing and takes the newest step as plain text.
 fn newest_step(dir: &Path) -> Option<String> {
-    let text = fs::read_to_string(dir.join("events.jsonl")).ok()?;
-    let lines = work::step_lines(&text);
-    let last = lines.last()?;
-    Some(
+    step_lines_of_log(dir).last().map(|last| {
         last.split_whitespace()
             .skip(2)
             .collect::<Vec<_>>()
-            .join(" "),
-    )
+            .join(" ")
+    })
 }
 
 /// Last three steps of one attempt as plain text ("edit src/work.rs", "says ...").
 fn recent_step_texts(dir: &Path) -> Vec<String> {
-    let Ok(text) = fs::read_to_string(dir.join("events.jsonl")) else {
-        return Vec::new();
-    };
-    let lines = work::step_lines(&text);
-    lines
+    step_lines_of_log(dir)
         .iter()
         .rev()
         .take(3)
@@ -746,5 +777,81 @@ mod tests {
         assert_eq!(card.step, None);
         assert_eq!(card.checks, None);
         assert!(card.flags.is_empty());
+    }
+
+    fn step(tool: &str, detail: &str) -> String {
+        serde_json::json!({
+            "type": "tool_use",
+            "timestamp": 1_798_458_375_103_u64,
+            "part": {"tool": tool, "state": {"input": {"path": detail}}}
+        })
+        .to_string()
+    }
+
+    fn events(dir: &Path, text: &str) {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("events.jsonl"), text).unwrap();
+    }
+
+    #[test]
+    fn reads_only_the_end_of_a_large_events_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let newest = step("edit", "src/end.rs");
+        let padding = "x".repeat(STEP_LOG_BYTES as usize + 77);
+        events(dir.path(), &format!("{padding}\n{newest}\n"));
+        assert_eq!(newest_step(dir.path()).as_deref(), Some("edit src/end.rs"));
+        assert_eq!(recent_step_texts(dir.path()), vec!["edit src/end.rs"]);
+
+        events(dir.path(), &format!("{padding}\n"));
+        assert_eq!(newest_step(dir.path()), None);
+        assert!(recent_step_texts(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn a_cut_inside_a_multibyte_character_does_not_fail() {
+        let dir = tempfile::tempdir().unwrap();
+        let newest = step("edit", "src/α.rs");
+        // The window starts on the last byte of `€`, cuts that line, then holds the newest step.
+        let pad = STEP_LOG_BYTES as usize - newest.len() - 3;
+        events(dir.path(), &format!("€{}\n{}\n", "a".repeat(pad), newest));
+        assert_eq!(newest_step(dir.path()).as_deref(), Some("edit src/α.rs"));
+        assert_eq!(recent_step_texts(dir.path()), vec!["edit src/α.rs"]);
+    }
+
+    #[test]
+    fn reads_a_small_events_log_from_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = step("edit", "src/one.rs");
+        let second = step("read", "src/two.rs");
+        let third = step("says", "done");
+        events(dir.path(), &format!("{first}\n{second}\n{third}\n"));
+        assert_eq!(newest_step(dir.path()).as_deref(), Some("says done"));
+        assert_eq!(
+            recent_step_texts(dir.path()),
+            vec!["edit src/one.rs", "read src/two.rs", "says done"]
+        );
+    }
+
+    #[test]
+    fn a_line_that_begins_exactly_at_the_limit_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let step = |path: &str, fill: usize| {
+            let output = "x".repeat(fill);
+            format!(
+                r#"{{"type":"tool_use","timestamp":1000,"part":{{"tool":"read","state":{{"input":{{"path":"{path}"}},"output":"{output}"}}}}}}"#
+            ) + "\n"
+        };
+        let empty = step("whole.rs", 0).len();
+        let whole = step("whole.rs", STEP_LOG_BYTES as usize - empty);
+        assert_eq!(whole.len() as u64, STEP_LOG_BYTES);
+        let log = dir.path().join("events.jsonl");
+        fs::write(&log, step("before.rs", 10) + &whole).unwrap();
+        let lines = step_lines_of_log(dir.path());
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("whole.rs"), "{lines:?}");
+        // One byte longer, and its beginning is cut off.
+        let longer = step("whole.rs", STEP_LOG_BYTES as usize - empty + 1);
+        fs::write(&log, step("before.rs", 10) + &longer).unwrap();
+        assert!(step_lines_of_log(dir.path()).is_empty());
     }
 }
