@@ -246,8 +246,7 @@ impl Own<'_> {
             Ok(if passed {
                 "All checks pass.".into()
             } else {
-                // Already short, and each failed check has its own part with its end.
-                text
+                first_part(&text)
             })
         } else {
             self.tools.borrow_mut().ask(&call.name, &call.arguments)?
@@ -322,6 +321,18 @@ fn offered() -> Vec<Tool> {
 fn asked_to_wait(headers: &[(String, String)]) -> Option<Duration> {
     let (_, value) = headers.iter().find(|(name, _)| name == "retry-after")?;
     value.trim().parse().ok().map(Duration::from_secs)
+}
+
+/// What failed is already short, and each failed check has its own part with its end. Only a
+/// project with very many checks comes over this limit.
+fn first_part(text: &str) -> String {
+    const MOST: usize = 12_000;
+    if text.len() <= MOST {
+        return text.into();
+    }
+    let cut = &text[..text.floor_char_boundary(MOST)];
+    let cut = cut.rsplit_once('\n').map_or(cut, |(whole, _)| whole);
+    format!("{cut}\n[more left out; fix these first]")
 }
 
 /// Leaves out old results of tools once the conversation is longer than `room`. All at once
@@ -565,6 +576,10 @@ mod tests {
         for message in &talk[2..6] {
             assert!(matches!(message, Message::Tool { result, .. } if result == LEFT_OUT));
         }
+        let long = "line ä\n".repeat(2_000);
+        let part = first_part(&long);
+        assert!(part.len() < 12_100 && part.ends_with("fix these first]"));
+        assert_eq!(first_part("short"), "short");
     }
 
     #[test]
