@@ -1,6 +1,7 @@
 //! The columns of the board (#123, #127). Pure functions from Overview to view models.
 
 use crate::view::{
+    build,
     card::{self, CardView},
     worker::{self, Strip},
 };
@@ -208,6 +209,7 @@ pub fn board(data: &overview::Overview) -> Board {
 struct Page<'a> {
     board: &'a Board,
     strip: &'a Strip<'a>,
+    build: &'static str,
 }
 
 #[derive(Template)]
@@ -215,6 +217,7 @@ struct Page<'a> {
 struct Live<'a> {
     board: &'a Board,
     strip: &'a Strip<'a>,
+    build: &'static str,
 }
 
 /// The plain text for every task a worker does now: `#57 router`, `#58`, and so on.
@@ -289,18 +292,26 @@ fn strip_of<'a>(data: &'a overview::Overview, current: &'a [String]) -> Strip<'a
 pub fn page(data: &overview::Overview) -> Result<String, String> {
     let (board, now) = (&board(data), current(data));
     let strip = &strip_of(data, &now);
-    Page { board, strip }
-        .render()
-        .map_err(|e| format!("cannot render the board: {e}"))
+    Page {
+        board,
+        strip,
+        build: build::build(),
+    }
+    .render()
+    .map_err(|e| format!("cannot render the board: {e}"))
 }
 
 /// The head counts, strip and columns inside `#live`, for a live update.
 pub fn live(data: &overview::Overview) -> Result<String, String> {
     let (board, now) = (&board(data), current(data));
     let strip = &strip_of(data, &now);
-    Live { board, strip }
-        .render()
-        .map_err(|e| format!("cannot render the live board: {e}"))
+    Live {
+        board,
+        strip,
+        build: build::build(),
+    }
+    .render()
+    .map_err(|e| format!("cannot render the live board: {e}"))
 }
 
 #[cfg(test)]

@@ -5,7 +5,28 @@ const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 const fmt = s => `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`;
 const status = () => document.getElementById('status');
 const KEY = 'conyard-theme';
+const BUILD_KEY = 'conyard-build';
 
+// A new build reloads the page once, unless the reader is typing.
+function shouldReload(now, incoming, active) {
+  if (!now || !incoming || now === incoming) return false;
+  if (active && ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName)) return false;
+  // Without a memory it could reload for ever, so then it never does.
+  try {
+    if (sessionStorage.getItem(BUILD_KEY) === incoming) return false;
+    sessionStorage.setItem(BUILD_KEY, incoming);
+  } catch (_) { return false; }
+  return true;
+}
+
+function buildValue(root) {
+  const tag = root.querySelector('#build');
+  return tag && tag.dataset.build ? tag.dataset.build : null;
+}
+
+// The version of the styles and the script of this page. Updates bring newer HTML, so it
+// is read only once.
+const pageBuild = buildValue(document);
 let loadedAt = Date.now();
 let foldOpen = null;
 
@@ -142,11 +163,15 @@ function applyArea() {
 }
 
 function apply(html) {
+  const tpl = document.createElement('template');
+  tpl.innerHTML = html;
+  if (shouldReload(pageBuild, buildValue(tpl.content), document.activeElement)) {
+    location.reload();
+    return;
+  }
   closePreview();
   const live = document.getElementById('live');
   const old = before();
-  const tpl = document.createElement('template');
-  tpl.innerHTML = html;
   live.replaceChildren(tpl.content);
   applyArea();
   paintTimes();
