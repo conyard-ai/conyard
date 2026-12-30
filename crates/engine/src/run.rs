@@ -817,8 +817,10 @@ fn add_package(text: &mut String, dir: &Path, contract: &Contract) {
     }
 }
 
-/// Upper bound on the outlines of the files named by the task, protecting the agent's context.
+/// Upper bound in bytes on that part of the message, heading included, protecting the agent's
+/// context.
 const MAX_OUTLINES: usize = 6000;
+const OUTLINES: &str = "\nWhat stands in the files of this task (line and name):\n";
 
 /// Appends the outlines of the source files named exactly by the contract, in its order.
 /// A file without an outline, an error, or a missing file is left out without a word.
@@ -834,14 +836,15 @@ fn add_outlines(text: &mut String, dir: &Path, contract: &Contract) {
         if found == format!("{path} has no functions or types; use the tool read") {
             continue;
         }
+        lines.push(format!("{path}:"));
         lines.extend(found.lines().map(str::to_owned));
     }
     if lines.is_empty() {
         return;
     }
     let note = "[cut; use the tool `outline` for the rest]\n";
-    let budget = MAX_OUTLINES.saturating_sub(note.len());
-    let mut body = String::new();
+    let budget = MAX_OUTLINES - note.len();
+    let mut body = OUTLINES.to_string();
     let mut cut = false;
     for line in lines {
         if body.len() + line.len() + 1 > budget {
@@ -854,7 +857,6 @@ fn add_outlines(text: &mut String, dir: &Path, contract: &Contract) {
     if cut {
         body.push_str(note);
     }
-    text.push_str("\nWhat stands in the files of this task (line and name):\n");
     text.push_str(&body);
 }
 
@@ -1331,10 +1333,7 @@ mod tests {
 
     /// The part after the outlines heading of our own agent's first message.
     fn outline_body(prompt: &str) -> &str {
-        prompt
-            .split_once("What stands in the files of this task (line and name):\n")
-            .unwrap()
-            .1
+        prompt.split_once(OUTLINES).unwrap().1
     }
 
     #[test]
@@ -1349,7 +1348,10 @@ mod tests {
         let a = agent::outline::outline(&root, "src/a.rs").unwrap();
         let paths = &["src/b.py", "src/a.rs"];
         let prompt = prompt_for_worker(dir.path(), paths, true).unwrap();
-        assert_eq!(outline_body(&prompt), format!("{b}\n{a}\n"));
+        assert_eq!(
+            outline_body(&prompt),
+            format!("src/b.py:\n{b}\nsrc/a.rs:\n{a}\n")
+        );
     }
 
     #[test]
@@ -1368,7 +1370,7 @@ mod tests {
         )
         .unwrap();
         let body = outline_body(&prompt);
-        assert_eq!(body, format!("{a}\n"));
+        assert_eq!(body, format!("src/a.rs:\n{a}\n"));
         assert!(!body.contains("use the tool read"), "{body}");
     }
 
@@ -1382,7 +1384,7 @@ mod tests {
         let a = agent::outline::outline(&dir.path().join("files"), "src/a.rs").unwrap();
         let prompt = prompt_for_worker(dir.path(), &["src/*.rs", "src/a.rs"], true).unwrap();
         let body = outline_body(&prompt);
-        assert_eq!(body, format!("{a}\n"));
+        assert_eq!(body, format!("src/a.rs:\n{a}\n"));
         assert!(!body.contains("beta"), "{body}");
     }
 
@@ -1398,12 +1400,13 @@ mod tests {
         fs::write(files.join("b.rs"), &many).unwrap();
         let prompt = prompt_for_worker(dir.path(), &["src/a.rs", "src/b.rs"], true).unwrap();
         let body = outline_body(&prompt);
-        assert!(body.len() <= MAX_OUTLINES, "{} bytes", body.len());
+        let all = OUTLINES.len() + body.len();
+        assert!(all <= MAX_OUTLINES, "{all} bytes");
         let note = "[cut; use the tool `outline` for the rest]\n";
         assert!(body.ends_with(note), "{body}");
         let lines: Vec<_> = body.lines().collect();
-        assert_eq!(lines[0], "   1 pub fn item_000()");
-        for line in &lines[..lines.len() - 1] {
+        assert_eq!(lines[..2], ["src/a.rs:", "   1 pub fn item_000()"]);
+        for line in &lines[1..lines.len() - 1] {
             assert!(line.contains("pub fn item_"), "partial line: {line}");
         }
         assert!(lines.len() < 600, "{body}");
