@@ -648,7 +648,11 @@ fn owner() -> Result<Owner, Blocked> {
 /// Once for each start, and with nothing locked, so a slow GitHub holds up nobody else.
 /// The question for a person, or nothing when the attempt may go on. Without an answer it
 /// goes on, and the history says so.
-fn question_before_start(queue: &mut Queue, claim: &Claim) -> Result<Option<String>, String> {
+fn question_before_start(
+    queue: &mut Queue,
+    claim: &Claim,
+    told: &dyn Fn() -> bool,
+) -> Result<Option<String>, String> {
     let task = &claim.task;
     let (source, number) = queue.source(task.id)?;
     if source != "github" {
@@ -661,7 +665,9 @@ fn question_before_start(queue: &mut Queue, claim: &Claim) -> Result<Option<Stri
         branch: known.as_ref().map(|p| p.branch.as_str()),
         commit: known.as_ref().map(|p| p.commit.as_str()),
     };
-    match publish::ask_needed(Path::new(&task.project), &number, &own) {
+    match publish::ask_needed(Path::new(&task.project), &number, &own, told) {
+        // A cancel during the question: `run::execute` sees `told` first and ends the attempt.
+        _ if told() => Ok(None),
         // Somebody saw this question and started the task again, so the answer was yes.
         Ok(Some(question)) if queue.was_asked(task.id, &question)? => Ok(None),
         Ok(question) => Ok(question),
@@ -752,7 +758,7 @@ fn next(
     let told = move || stopping() || lost.load(Ordering::Relaxed);
     let result = thread::scope(|s| {
         s.spawn(|| keep_alive(place, &claim, lost, done));
-        let result = match question_before_start(queue, &claim) {
+        let result = match question_before_start(queue, &claim, &told) {
             Ok(Some(question)) => Ok(run::Done {
                 outcome: Err(Halt::Ask(question)),
                 progress: runner::Progress::default(),
