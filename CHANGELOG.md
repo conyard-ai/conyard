@@ -20,6 +20,7 @@ There is no release yet. Everything so far is collected under Unreleased and bec
 - Conyard runs on Linux as well as macOS. ([#83])
 - Only a few checks run at the same moment on one computer, and `[work]` in the settings says how many. ([#526])
 - A guide for common messages. ([#202])
+- `conyard usage` says how many merged tasks needed nobody. ([#525])
 
 **GitHub**
 - `conyard add --issue N` takes a task from an issue of your own, with its priority label. Proven tasks become pull requests with their evidence. ([#82])
@@ -43,6 +44,9 @@ There is no release yet. Everything so far is collected under Unreleased and bec
 - Files of finished runs are removed after 30 days. A proven result keeps its files until it is merged or closed. ([#92])
 - The page of a task shows times in the time zone of the browser. ([#230])
 - Busy workers come first on the board. ([#205])
+- A worker that is off, ended or over its budget starts no task, and the task says why. ([#326])
+- Adding an issue again gives the new contract to a task that needs a person, and the message says whether it was updated. ([#520], [#486])
+- An agent is stopped for repeating a step only when the result was the same too. ([#523])
 
 ### Fixed
 
@@ -52,6 +56,8 @@ There is no release yet. Everything so far is collected under Unreleased and bec
 - Spaces and repeats in the paths of a task no longer cause a rejection. ([#158])
 - An issue with several priority labels gets the most urgent one. ([#198])
 - Folders left by a stopped check are removed. ([#98])
+- A broken pattern in `paths` is refused at once. ([#519])
+- `conyard sync` goes on when one pull request cannot be read. ([#518])
 
 ### Security
 
@@ -60,6 +66,7 @@ There is no release yet. Everything so far is collected under Unreleased and bec
 - Forged test results are rejected in Python projects, and agents cannot change the files that guard the checks. ([#71])
 - The folder of Conyard, its database and the socket for checks are private to the user. ([#103])
 - Paths that lead out of the project are refused. ([#80])
+- A result is refused when files of the project changed while the checks ran. ([#543])
 
 [Unreleased]: https://github.com/conyard-ai/conyard/commits/develop
 [#71]: https://github.com/conyard-ai/conyard/pull/71
@@ -98,5 +105,13 @@ There is no release yet. Everything so far is collected under Unreleased and bec
 [#230]: https://github.com/conyard-ai/conyard/pull/230
 [#263]: https://github.com/conyard-ai/conyard/issues/263
 [#322]: https://github.com/conyard-ai/conyard/issues/322
+[#326]: https://github.com/conyard-ai/conyard/issues/326
 [#393]: https://github.com/conyard-ai/conyard/issues/393
+[#486]: https://github.com/conyard-ai/conyard/issues/486
+[#518]: https://github.com/conyard-ai/conyard/issues/518
+[#519]: https://github.com/conyard-ai/conyard/issues/519
+[#520]: https://github.com/conyard-ai/conyard/issues/520
+[#523]: https://github.com/conyard-ai/conyard/issues/523
+[#525]: https://github.com/conyard-ai/conyard/issues/525
 [#526]: https://github.com/conyard-ai/conyard/issues/526
+[#543]: https://github.com/conyard-ai/conyard/pull/543
