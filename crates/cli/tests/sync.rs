@@ -135,17 +135,21 @@ fn a_completed_issue_frees_the_task_that_waited_for_it() {
     fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
     let log = dir.path().join("gh.log");
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-    let out = Command::new(env!("CARGO_BIN_EXE_conyard"))
-        .arg("sync")
-        .current_dir(&project)
-        .env("CONYARD_HOME", &home)
-        .env("PATH", path)
-        .output()
-        .unwrap();
+    let sync = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_conyard"))
+            .arg("sync")
+            .current_dir(&project)
+            .env("CONYARD_HOME", &home)
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+        text.push_str(&String::from_utf8_lossy(&out.stderr));
+        (out.status.success(), text)
+    };
 
-    let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
-    text.push_str(&String::from_utf8_lossy(&out.stderr));
-    assert!(!out.status.success(), "{text}");
+    let (ok, text) = sync();
+    assert!(!ok, "{text}");
     assert!(!text.contains("Issue 3 could not be read"), "{text}");
     assert!(text.contains("Issue 19 could not be read"), "{text}");
     assert!(
@@ -167,12 +171,11 @@ fn a_completed_issue_frees_the_task_that_waited_for_it() {
     );
 
     let mut queue = Queue::open(&home).unwrap();
-    assert!(
-        !queue
-            .claim(None, &owner, |_| Ok(("w".into(), "sha".into())))
-            .unwrap()
-            .is_some()
-    );
+    let claim = |queue: &mut Queue| {
+        let base = |_: &_| Ok(("w".into(), "sha".into()));
+        queue.claim(None, &owner, base).unwrap()
+    };
+    assert!(claim(&mut queue).is_none(), "issue 19 is still open");
     assert_eq!(
         queue.merged_issues().unwrap(),
         vec![
@@ -180,4 +183,17 @@ fn a_completed_issue_frees_the_task_that_waited_for_it() {
             (project.display().to_string(), "3".into())
         ]
     );
+
+    // GitHub answers again: only the issue that is still awaited is asked, and the task starts.
+    fs::write(&gh, ISSUE_GH.replace("  19)", "  none)")).unwrap();
+    fs::write(&log, "").unwrap();
+    let (ok, text) = sync();
+    assert!(ok, "{text}");
+    assert_eq!(
+        text.lines().next(),
+        Some("Issue 19 is done, so tasks that waited for it can start."),
+        "{text}"
+    );
+    assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 1);
+    assert!(claim(&mut queue).is_some());
 }

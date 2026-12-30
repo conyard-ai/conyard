@@ -640,7 +640,13 @@ pub fn sync_changes(queue: &mut Queue) -> Result<SyncChanges, String> {
         }
     }
     // Asked after the pull requests. One broken answer does not stop the other issues.
-    for (project, number) in queue.awaited_issues()? {
+    let awaited = queue.awaited_issues().unwrap_or_else(|why| {
+        // What went through above is told all the same.
+        let why = format!("The awaited issues could not be read: {why}");
+        found.errors.push(why);
+        Vec::new()
+    });
+    for (project, number) in awaited {
         match look_at_issue(&project, number) {
             Ok(true) => match queue.record_done_issue(&project, number) {
                 Ok(()) => found.done_issues.push(number),
