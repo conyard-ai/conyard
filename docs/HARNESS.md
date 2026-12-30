@@ -1,6 +1,6 @@
 # Plan for Conyard's own agent
 
-Status: **proposal**, nothing of it is built. Epic: [#283]. The benchmark is [#492].
+Status: **agreed**, steps A and B come first. Nothing else is built yet. Epic: [#283]. The benchmark is [#492].
 
 Today another program talks to the model, runs its tools and shortens the conversation. This plan replaces that program step by step. Conyard's proof does not change: an agent proposes, Conyard decides.
 
