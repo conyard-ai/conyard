@@ -22,7 +22,7 @@ use crate::{
     settings::{self, Cli, Settings, Worker},
     slots::Slots,
     verify::{Accepted, Verdict, Verifier},
-    workspace::Workspace,
+    workspace::{self, Workspace},
 };
 use serde_json::json;
 use std::{
@@ -384,6 +384,13 @@ pub const PATCH: &str = "changes.patch";
 pub fn check(dir: &Path) -> Result<bool, String> {
     let place = Place::find()?;
     let project = open_enabled(dir, &place.conyard_home)?;
+    // A new branch may have no commit yet. That only leaves out the note.
+    let head =
+        workspace::git(&project.root, &["rev-parse", "--verify", "HEAD"]).unwrap_or_default();
+    println!(
+        "{}",
+        check_intro(&project.main_ref, &project.base_sha, head.trim())
+    );
     place.locks_hold()?;
     let work = place.conyard_home.join("work").join(new_id()).join("1");
     let ws = Workspace::new(&work, &project.root, &project.main_ref, &project.base_sha)?;
@@ -410,6 +417,23 @@ pub fn check(dir: &Path) -> Result<bool, String> {
         );
     }
     Ok(report.passed)
+}
+
+/// The first lines of a check: the branch and commit it checks, and a note if the folder is on another commit.
+pub fn check_intro(main_ref: &str, base: &str, head: &str) -> String {
+    let short = |sha: &str| sha.get(..8).unwrap_or(sha).to_string();
+    let branch = main_ref
+        .strip_prefix("refs/heads/")
+        .or_else(|| main_ref.strip_prefix("refs/remotes/"))
+        .unwrap_or(main_ref);
+    let mut text = format!("Checking {branch} at {}.", short(base));
+    if !head.is_empty() && head != base {
+        text += &format!(
+            "\nYour checked-out commit {} is not part of this check.",
+            short(head)
+        );
+    }
+    text
 }
 
 pub fn open_enabled(dir: &Path, conyard_home: &Path) -> Result<Project, String> {
@@ -1026,6 +1050,18 @@ fn print_accepted(a: &Accepted, patch: &Path, id: i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_check_names_its_branch_and_any_other_checked_out_commit() {
+        let (a, b) = ("aaaaaaaaaaaa", "bbbbbbbbbbbb");
+        let first = "Checking origin/develop at aaaaaaaa.";
+        let intro = |head| check_intro("refs/remotes/origin/develop", a, head);
+        assert_eq!(intro(a), first);
+        // No commit yet on the new branch.
+        assert_eq!(intro(""), first);
+        let note = "Your checked-out commit bbbbbbbb is not part of this check.";
+        assert_eq!(intro(b), format!("{first}\n{note}"));
+    }
 
     #[test]
     fn a_refused_login_never_moves_a_task_to_another_worker() {
