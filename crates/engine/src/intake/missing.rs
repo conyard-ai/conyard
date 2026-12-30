@@ -1,0 +1,256 @@
+//! Finds files a task contract probably forgot, from the names in its text.
+//!
+//! A name is an identifier of at least four characters in `goal` or `done_when`,
+//! and in none of the allowed paths: a word with `_`, capitals only, or CamelCase.
+
+use std::collections::HashMap;
+
+/// Returns at most five files (path, first matching name) not covered by `paths`.
+pub fn find<P, I, F, T>(goal: &str, done_when: &str, paths: &[P], files: I) -> Vec<(String, String)>
+where
+    P: AsRef<str>,
+    I: IntoIterator<Item = (F, T)>,
+    F: AsRef<str>,
+    T: AsRef<str>,
+{
+    let paths: Vec<String> = paths.iter().map(|p| p.as_ref().to_owned()).collect();
+    let mut names: Vec<String> = Vec::new();
+    for text in [goal, done_when] {
+        for word in words(text) {
+            let known = names.iter().any(|n| n == word);
+            let in_path = paths.iter().any(|p| p.contains(word));
+            if !known && !in_path {
+                names.push(word.to_owned());
+            }
+        }
+    }
+    let allowed = match crate::project::globs(&paths) {
+        Ok(set) => set,
+        Err(_) => return Vec::new(),
+    };
+    let mut found: HashMap<String, usize> = HashMap::new();
+    let mut rows: Vec<(String, Vec<usize>)> = Vec::new();
+    for (path, text) in files {
+        let path = path.as_ref();
+        let text = text.as_ref();
+        let hits: Vec<usize> = names
+            .iter()
+            .enumerate()
+            .filter(|(_, name)| contains_word(text, name))
+            .map(|(i, _)| i)
+            .collect();
+        for &i in &hits {
+            *found.entry(names[i].clone()).or_default() += 1;
+        }
+        if !hits.is_empty() && !allowed.is_match(path) {
+            rows.push((path.to_owned(), hits));
+        }
+    }
+    rows.retain_mut(|(_, hits)| {
+        hits.retain(|i| found[&names[*i]] <= 10);
+        !hits.is_empty()
+    });
+    rows.sort_by(|(pa, ha), (pb, hb)| {
+        in_tests(pb)
+            .cmp(&in_tests(pa))
+            .then(hb.len().cmp(&ha.len()))
+            .then(pa.cmp(pb))
+    });
+    rows.into_iter()
+        .take(5)
+        .map(|(path, hits)| (path, names[hits[0]].clone()))
+        .collect()
+}
+
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .filter(|w| is_name(w))
+}
+
+fn is_name(w: &str) -> bool {
+    if w.len() < 4 || !w.bytes().any(|b| b.is_ascii_alphabetic()) {
+        return false;
+    }
+    if w.contains('_') {
+        return true;
+    }
+    let b = w.as_bytes();
+    let up = b.iter().filter(|c| c.is_ascii_uppercase()).count();
+    let low = b.iter().filter(|c| c.is_ascii_lowercase()).count();
+    if low == 0 {
+        return up == w.len() && up >= 4;
+    }
+    up > 0
+        && (b
+            .windows(2)
+            .any(|p| p[0].is_ascii_lowercase() && p[1].is_ascii_uppercase())
+            || b.windows(3).any(|p| {
+                p[0].is_ascii_uppercase() && p[1].is_ascii_uppercase() && p[2].is_ascii_lowercase()
+            }))
+}
+
+fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+fn contains_word(text: &str, name: &str) -> bool {
+    text.match_indices(name).any(|(i, _)| {
+        let before = text[..i].chars().next_back();
+        let after = text[i + name.len()..].chars().next();
+        !before.is_some_and(is_word) && !after.is_some_and(is_word)
+    })
+}
+
+fn in_tests(path: &str) -> bool {
+    path.rsplit_once('/')
+        .is_some_and(|(dir, _)| dir.split('/').any(|part| part == "tests"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn checked(
+        goal: &str,
+        done: &str,
+        paths: &[&str],
+        files: &[(&str, &str)],
+    ) -> Vec<(String, String)> {
+        find(goal, done, paths, files.iter().copied())
+    }
+
+    fn want(v: &[(&str, &str)]) -> Vec<(String, String)> {
+        v.iter()
+            .map(|(p, n)| (p.to_string(), n.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn finds_each_kind_of_name_and_ignores_short_or_plain_words() {
+        let got = checked(
+            "Fix foo_bar with TaskKind and taskKind, check ABCD. Ignore a_b, XY and plain.",
+            "Done when it works.",
+            &["allowed/none.rs"],
+            &[
+                ("a.rs", "let foo_bar = 1;"),
+                ("b.rs", "TaskKind"),
+                ("c.rs", "taskKind"),
+                ("d.rs", "ABCD"),
+                ("e.rs", "a_b XY plain"),
+            ],
+        );
+        assert_eq!(
+            got,
+            want(&[
+                ("a.rs", "foo_bar"),
+                ("b.rs", "TaskKind"),
+                ("c.rs", "taskKind"),
+                ("d.rs", "ABCD"),
+            ])
+        );
+    }
+
+    #[test]
+    fn finds_names_in_done_when_too() {
+        let got = checked(
+            "Do it.",
+            "Check TaskKind now.",
+            &["a"],
+            &[("x.rs", "TaskKind")],
+        );
+        assert_eq!(got, want(&[("x.rs", "TaskKind")]));
+    }
+
+    #[test]
+    fn drops_names_that_appear_in_an_allowed_path() {
+        let got = checked(
+            "Touch foo_bar and TaskKind.",
+            "",
+            &["src/foo_bar.rs"],
+            &[
+                ("src/foo_bar.rs", "foo_bar TaskKind"),
+                ("docs/notes.md", "foo_bar and TaskKind"),
+            ],
+        );
+        assert_eq!(got, want(&[("docs/notes.md", "TaskKind")]));
+    }
+
+    #[test]
+    fn allowed_paths_with_star_and_starstar_cover_files() {
+        let got = checked(
+            "Use foo_bar.",
+            "",
+            &["src/*.rs", "docs/**"],
+            &[
+                ("src/top.rs", "foo_bar"),
+                ("src/deep/leaf.rs", "foo_bar"),
+                ("docs/x/y.md", "foo_bar"),
+            ],
+        );
+        assert_eq!(got, want(&[("src/deep/leaf.rs", "foo_bar")]));
+    }
+
+    #[test]
+    fn only_whole_words_in_file_text_match() {
+        let got = checked(
+            "Use foo_bar.",
+            "",
+            &["allowed"],
+            &[
+                ("a.rs", "my_foo_bar"),
+                ("b.rs", "foo_bar2"),
+                ("c.rs", "foo_bars"),
+                ("d.rs", "(foo_bar)"),
+            ],
+        );
+        assert_eq!(got, want(&[("d.rs", "foo_bar")]));
+    }
+
+    #[test]
+    fn tests_folder_then_more_names_then_path_and_at_most_five() {
+        let got = checked(
+            "Use foo_bar TaskKind ABCD.",
+            "",
+            &["allowed"],
+            &[
+                ("tests/t.rs", "TaskKind"),
+                ("src/many.rs", "foo_bar TaskKind ABCD"),
+                ("src/two.rs", "foo_bar TaskKind"),
+                ("src/z.rs", "foo_bar"),
+                ("src/a.rs", "foo_bar"),
+                ("src/b.rs", "foo_bar"),
+                ("src/c.rs", "foo_bar"),
+                ("a/tests_helper/d.rs", "foo_bar"),
+            ],
+        );
+        assert_eq!(
+            got,
+            want(&[
+                ("tests/t.rs", "TaskKind"),
+                ("src/many.rs", "foo_bar"),
+                ("src/two.rs", "foo_bar"),
+                ("a/tests_helper/d.rs", "foo_bar"),
+                ("src/a.rs", "foo_bar"),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_name_in_more_than_ten_files_is_left_out() {
+        let mut files: Vec<(String, String)> = (0..11)
+            .map(|i| (format!("src/f{i}.rs"), "foo_bar".to_string()))
+            .collect();
+        files.push(("src/ok.rs".into(), "TaskKind".into()));
+        let iter = files.iter().map(|(p, t)| (p.as_str(), t.as_str()));
+        let got = find("Use foo_bar TaskKind.", "", &["allowed"], iter);
+        assert_eq!(got, want(&[("src/ok.rs", "TaskKind")]));
+
+        let ten: Vec<(String, String)> = (0..10)
+            .map(|i| (format!("src/f{i}.rs"), "foo_bar".to_string()))
+            .collect();
+        let iter = ten.iter().map(|(p, t)| (p.as_str(), t.as_str()));
+        let got = find("Use foo_bar.", "", &["allowed"], iter);
+        assert_eq!(got.len(), 5);
+        assert!(got.iter().all(|(_, name)| name == "foo_bar"));
+    }
+}

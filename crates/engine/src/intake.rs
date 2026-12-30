@@ -1,5 +1,7 @@
 //! Turns requests into task contracts (PLAN section 3).
 
+pub mod missing;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
