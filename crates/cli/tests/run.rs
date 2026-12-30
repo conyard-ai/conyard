@@ -823,11 +823,13 @@ here=$(dirname "$0")
 case "$1 $2" in
 "api user") echo me ;;
 "issue view") cat "$here/issue.json" ;;
-"pr list") cat "$here/pr" 2>/dev/null || true ;;
+"pr list") cat "$here/pr" 2>/dev/null || echo '[]' ;;
 "pr create")
     [ -e "$here/offline" ] && { echo "no network" >&2; exit 1; }
     printf '%s\n' "$@" > "$here/created"
-    echo https://example.test/pull/1 | tee "$here/pr" ;;
+    head=$(git --git-dir="$here/../origin.git" rev-parse "refs/heads/$4")
+    printf '[{"state":"OPEN","headRefOid":"%s","url":"https://example.test/pull/1"}]\n' "$head" > "$here/pr"
+    echo https://example.test/pull/1 ;;
 "pr view")
     case "$*" in
       *"--json state,reviewDecision,latestReviews"*)
