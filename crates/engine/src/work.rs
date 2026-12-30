@@ -428,9 +428,10 @@ fn work_loop(
     let mut asked = Instant::now();
     let mut errors = Backoff::new();
     let mut said = HashMap::new();
+    let mut sync_error: Option<String> = None;
     if publish {
         publish_proven(place, queue, &mut said, |line| println!("{line}"))?;
-        sync_or_say(queue);
+        sync_or_say(queue, &mut sync_error);
     }
     while !stopping() {
         // An old worker must not take a task from a database made by a newer one.
@@ -454,7 +455,7 @@ fn work_loop(
                 thread::sleep(Duration::from_secs(2));
                 // A merged pull request frees its files for the next task.
                 if publish && asked.elapsed() > Duration::from_secs(60) {
-                    sync_or_say(queue);
+                    sync_or_say(queue, &mut sync_error);
                     asked = Instant::now();
                 }
             }
@@ -474,9 +475,22 @@ fn work_loop(
     Ok(false)
 }
 
+/// Says whether a sync error is new or changed, and what to remember after it.
+/// A sync without an error forgets the last message. Pure: no files, no clock.
+fn sync_error_step(last: Option<&str>, result: &Result<(), String>) -> (bool, Option<String>) {
+    match result {
+        Ok(()) => (false, None),
+        Err(why) => (last != Some(why.as_str()), Some(why.clone())),
+    }
+}
+
 /// Without a connection the work goes on, and the next try learns the same.
-fn sync_or_say(queue: &mut Queue) {
-    if let Err(why) = publish::sync(queue) {
+/// The error is printed only when its message changes.
+fn sync_or_say(queue: &mut Queue, last_error: &mut Option<String>) {
+    let result = publish::sync(queue);
+    let (say, next) = sync_error_step(last_error.as_deref(), &result);
+    *last_error = next;
+    if say && let Err(why) = result {
         println!("GitHub was not asked: {why}");
     }
 }
@@ -1450,6 +1464,24 @@ mod tests {
         for (state, open) in cases {
             assert_eq!(is_open(state), open, "{} was wrong", state.name());
         }
+    }
+
+    #[test]
+    fn sync_error_is_said_only_when_it_changes() {
+        let mut last: Option<String> = None;
+        let mut step = |result: &Result<(), String>| {
+            let (say, next) = sync_error_step(last.as_deref(), result);
+            last = next;
+            say
+        };
+        let one = Err("no gh".into());
+        let other = Err("bad token".into());
+        assert!(step(&one));
+        assert!(!step(&one));
+        assert!(step(&other));
+        // The same error as before the success is news again.
+        assert!(!step(&Ok(())));
+        assert!(step(&other));
     }
 
     struct Fixture {
