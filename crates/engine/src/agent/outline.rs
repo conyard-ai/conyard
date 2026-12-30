@@ -100,6 +100,12 @@ fn rust_starts(mut s: &str) -> bool {
                     .trim_start();
             }
             "async" | "unsafe" | "const" | "default" => s = after.trim_start(),
+            // Perhaps with the kind of calls in quotes, as in `extern "C" fn`.
+            "extern" => {
+                let after = after.trim_start();
+                let kind = after.strip_prefix('"').and_then(|a| a.split_once('"'));
+                s = kind.map_or(after, |(_, rest)| rest).trim_start();
+            }
             _ => return false,
         }
     }
@@ -281,5 +287,13 @@ export default class Main {}
         );
         assert!(outline(dir.path(), "b.rs").unwrap_err().contains("folder"));
         assert!(outline(dir.path(), "../a.rs").is_err());
+    }
+
+    #[test]
+    fn functions_for_other_languages_count_too() {
+        let text = "extern \"C\" fn a() {}\npub unsafe extern \"C\" fn b() {}\nextern fn c() {}\nextern crate x;\nextern \"C\" {\n";
+        let (_dir, root) = file("a.rs", text);
+        let found = outline(&root, "a.rs").unwrap();
+        assert_eq!(found.lines().count(), 3, "{found}");
     }
 }
