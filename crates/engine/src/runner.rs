@@ -191,7 +191,9 @@ impl OpenCode<'_> {
             .ok_or("there is no session to resume")?;
         self.run(&["--session", &session], prompt, progress)
     }
+}
 
+impl OpenCode<'_> {
     fn run(&self, more: &[&str], prompt: &str, progress: &mut Progress) -> Result<Stop, String> {
         progress.recent.clear();
         progress.error = None;
@@ -297,6 +299,16 @@ impl OpenCode<'_> {
             .append(true)
             .open(&path)
             .map_err(|e| format!("cannot open {}: {e}", path.display()))
+    }
+}
+
+impl crate::agent::Agent for OpenCode<'_> {
+    fn start(&self, prompt: &str, progress: &mut Progress) -> Result<Stop, String> {
+        OpenCode::start(self, prompt, progress)
+    }
+
+    fn resume(&self, prompt: &str, progress: &mut Progress) -> Result<Stop, String> {
+        OpenCode::resume(self, prompt, progress)
     }
 }
 
