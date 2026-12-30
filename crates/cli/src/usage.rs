@@ -1,6 +1,6 @@
 //! `conyard usage`: what each worker really used in three spans of time.
 
-use conyard_engine::{meter, settings};
+use conyard_engine::{meter, queue::Queue, reasons::step_ins, settings};
 use std::{
     collections::BTreeSet,
     io::{self, Write},
@@ -57,7 +57,55 @@ fn snapshot(conyard_home: &Path, now: i64) -> Result<Vec<String>, String> {
         .iter()
         .map(|(label, used)| (*label, used.as_slice()))
         .collect();
-    Ok(lines(&refs))
+    let mut out = lines(&refs);
+    // One more line must not cost the reader the numbers above it.
+    match recent_merged_line(conyard_home, now) {
+        Ok(line) => out.extend(line),
+        Err(why) => out.push(format!("The merged tasks could not be counted: {why}")),
+    }
+    Ok(out)
+}
+
+/// The merged-tasks line for the last 30 days, or nothing without a database
+/// or without tasks merged in that span.
+fn recent_merged_line(conyard_home: &Path, now: i64) -> Result<Option<String>, String> {
+    if !conyard_home.join("conyard.db").exists() {
+        return Ok(None);
+    }
+    let queue = Queue::open_read_only(conyard_home)?;
+    let from = now - 30 * DAY;
+    let mut histories = Vec::new();
+    for task in queue.tasks()? {
+        let events = queue.events(task.id)?;
+        let merged_recently = events
+            .last()
+            .is_some_and(|(at, kind, _)| kind == "merged" && (from..=now).contains(at));
+        if merged_recently {
+            histories.push(step_ins::of_task(&events));
+        }
+    }
+    Ok(merged_text(&step_ins::tally(&histories)))
+}
+
+/// The merged-tasks line from step-in counts. Pure: no clock, no files.
+fn merged_text(summary: &step_ins::Summary) -> Option<String> {
+    if summary.total == 0 {
+        return None;
+    }
+    let word = if summary.total == 1 { "task" } else { "tasks" };
+    let mut line = format!(
+        "Merged in the last 30 days: {} {}, {} needed nobody in Conyard.",
+        summary.total, word, summary.nobody
+    );
+    if !summary.kinds.is_empty() {
+        let common: Vec<String> = summary
+            .kinds
+            .iter()
+            .map(|(kind, times)| format!("{} {}", kind.name(), times))
+            .collect();
+        line.push_str(&format!(" Most common: {}", common.join(", ")));
+    }
+    Some(line)
 }
 
 /// One block per worker with one line for each span. Pure: no clock, no files.
@@ -271,5 +319,118 @@ mod tests {
     fn no_workers_prints_nothing() {
         assert!(lines(&[]).is_empty());
         assert!(lines(&[("last hour", &[])]).is_empty());
+    }
+
+    #[test]
+    fn the_line_counts_merged_tasks_of_the_last_thirty_days() {
+        use conyard_engine::{
+            intake::Contract,
+            queue::{Ending, New, Owner, State},
+        };
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(recent_merged_line(home.path(), 0), Ok(None));
+        let mut queue = Queue::open(home.path()).unwrap();
+        let mut review = |key: &str| {
+            let text = format!("goal='g'\ndone_when='d'\npaths=['{key}']\nkind='code'\n");
+            let new = New {
+                project: Path::new("/p"),
+                source: "test",
+                source_key: key,
+                contract: &Contract::parse(&text).unwrap(),
+                worker: None,
+                priority: 2,
+            };
+            let id = queue.add(&new).unwrap().0;
+            let owner = Owner {
+                pid: 1,
+                started: "now".into(),
+            };
+            let start = |_: &_| Ok(("w".to_string(), "base".to_string()));
+            let claim = queue.claim(Some(id), &owner, start).unwrap().unwrap();
+            let ending = Ending {
+                state: State::Review,
+                reason: None,
+                session: None,
+                patch: None,
+                tokens_in: 0,
+                tokens_out: 0,
+            };
+            queue.step(&claim, State::Checking).unwrap();
+            queue.finish(&claim, &ending).unwrap();
+            id
+        };
+        let merged = review("a");
+        review("b");
+        queue.decide(merged, State::Merged, None).unwrap();
+        let at = queue.events(merged).unwrap().last().unwrap().0;
+        let line = |now| recent_merged_line(home.path(), now).unwrap();
+        let one = "Merged in the last 30 days: 1 task, 1 needed nobody in Conyard.";
+        assert_eq!(line(at).as_deref(), Some(one));
+        assert_eq!(line(at + 30 * DAY).as_deref(), Some(one));
+        assert_eq!(line(at + 30 * DAY + 1), None);
+    }
+
+    #[test]
+    fn no_merged_tasks_left_out_the_line() {
+        assert_eq!(merged_text(&step_ins::Summary::default()), None);
+    }
+
+    #[test]
+    fn all_merged_tasks_needed_nobody() {
+        let summary = step_ins::Summary {
+            nobody: 3,
+            total: 3,
+            kinds: Vec::new(),
+        };
+        assert_eq!(
+            merged_text(&summary),
+            Some("Merged in the last 30 days: 3 tasks, 3 needed nobody in Conyard.".into())
+        );
+    }
+
+    #[test]
+    fn some_merged_tasks_needed_somebody() {
+        let summary = step_ins::Summary {
+            nobody: 9,
+            total: 12,
+            kinds: vec![
+                (step_ins::StepIn::StartedAgain, 2),
+                (step_ins::StepIn::ContractChanged, 1),
+            ],
+        };
+        assert_eq!(
+            merged_text(&summary),
+            Some(
+                "Merged in the last 30 days: 12 tasks, 9 needed nobody in Conyard. \
+                 Most common: started again 2, contract changed 1"
+                    .into()
+            )
+        );
+    }
+
+    #[test]
+    fn one_merged_task_reads_singular() {
+        let summary = step_ins::Summary {
+            nobody: 1,
+            total: 1,
+            kinds: Vec::new(),
+        };
+        assert_eq!(
+            merged_text(&summary),
+            Some("Merged in the last 30 days: 1 task, 1 needed nobody in Conyard.".into())
+        );
+        let summary = step_ins::Summary {
+            nobody: 0,
+            total: 1,
+            kinds: vec![(step_ins::StepIn::StartedAgain, 1)],
+        };
+        assert_eq!(
+            merged_text(&summary),
+            Some(
+                "Merged in the last 30 days: 1 task, 0 needed nobody in Conyard. \
+                 Most common: started again 1"
+                    .into()
+            )
+        );
     }
 }

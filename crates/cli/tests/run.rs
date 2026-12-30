@@ -785,7 +785,7 @@ esac
         let (ok, out) = conyard(&["publish", "1"]);
         assert!(ok && out.contains("https://example.test/pull/1"), "{out}");
         let created = fs::read_to_string(s.dir.path().join("bin/created")).unwrap();
-        for part in ["conyard/1-add-adds", "main", "Closes #7.", "Ran 2 tests"] {
+        for part in ["conyard/1-add-adds", "main", "Closes #7.", "2 tests passed"] {
             assert!(created.contains(part), "{part} is missing in\n{created}");
         }
         // The branch holds the change, and the user's own files and branch do not.

@@ -39,6 +39,10 @@ pub fn blocked_programs(_: Kind, strict: bool) -> Vec<&'static str> {
     BLOCKED.iter().chain(more).copied().collect()
 }
 
+/// The clipboard is reached through sockets in places that are empty here (rule 0), and no program
+/// that is always there can show it.
+pub const CLIPBOARD: Option<&str> = None;
+
 /// The rules that forbid something. The tests remove them one by one.
 #[cfg(test)]
 pub fn deny_rules(kind: Kind, strict: bool) -> Vec<usize> {
