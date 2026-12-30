@@ -3,6 +3,7 @@
 //! The lock around the tools is the second door.
 
 use std::{
+    ffi::OsStr,
     fs,
     io::ErrorKind,
     path::{Component, Path, PathBuf},
@@ -10,7 +11,9 @@ use std::{
 
 /// The place of `path` below `root`. It may name something that does not exist yet.
 /// Refused are absolute paths, `..`, control characters and every link on the way, because
-/// a link could lead out. The error is for the model and says what to do instead.
+/// a link could lead out. A name must be spelled as it is on the disk: many systems open the
+/// same file for `Secret.rs` and `secret.rs`, and a rule for one would miss the other.
+/// The error is for the model and says what to do instead.
 pub fn inside(root: &Path, path: &str) -> Result<PathBuf, String> {
     // Taken as it is: a space at the end can be part of a real name.
     let name = path;
@@ -20,21 +23,29 @@ pub fn inside(root: &Path, path: &str) -> Result<PathBuf, String> {
     let mut place = root.to_path_buf();
     let mut missing = false;
     for part in Path::new(name).components() {
-        match part {
+        let part = match part {
             Component::CurDir => continue,
-            Component::Normal(part) => place.push(part),
+            Component::Normal(part) => {
+                place.push(part);
+                part
+            }
             _ => {
                 return Err(format!(
                     "{name} leaves the project; use a path relative to it, without `..`"
                 ));
             }
-        }
+        };
         if missing {
             continue;
         }
         match fs::symlink_metadata(&place) {
             Ok(about) if about.is_symlink() => {
                 return Err(format!("{name} goes through a link, which is not followed"));
+            }
+            Ok(_) if !spelled_so(&place, part) => {
+                return Err(format!(
+                    "{name} is spelled differently on the disk; use the exact name, also upper and lower case"
+                ));
             }
             Ok(_) => {}
             Err(e) if e.kind() == ErrorKind::NotFound => missing = true,
@@ -45,6 +56,14 @@ pub fn inside(root: &Path, path: &str) -> Result<PathBuf, String> {
         return Err("that is the project itself; name a file or folder in it".into());
     }
     Ok(place)
+}
+
+/// Whether the folder really holds this name, letter by letter.
+fn spelled_so(place: &Path, name: &OsStr) -> bool {
+    let Some(Ok(entries)) = place.parent().map(fs::read_dir) else {
+        return false;
+    };
+    entries.flatten().any(|e| e.file_name() == name)
 }
 
 #[cfg(test)]
@@ -109,6 +128,29 @@ mod tests {
         ] {
             let why = inside(&root, path).unwrap_err();
             assert!(why.contains("link"), "{path}: {why}");
+        }
+    }
+
+    #[test]
+    fn another_spelling_of_a_real_name_is_never_that_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("Src")).unwrap();
+        // One letter with its accent, and the same as two signs.
+        let (one, two) = ("caf\u{e9}.rs", "cafe\u{301}.rs");
+        for name in ["Secret.rs", one] {
+            fs::write(root.join("Src").join(name), "").unwrap();
+            assert!(inside(root, &format!("Src/{name}")).is_ok());
+        }
+        // Where the system keeps them apart, the other name is simply a new file.
+        for path in [
+            "src/Secret.rs",
+            "Src/secret.rs",
+            "Src/SECRET.rs",
+            &format!("Src/{two}"),
+        ] {
+            let same_file = root.join(path).exists();
+            assert_eq!(inside(root, path).is_err(), same_file, "{path}");
         }
     }
 }
