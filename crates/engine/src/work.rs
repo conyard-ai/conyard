@@ -269,6 +269,20 @@ fn issue_line(number: u64, task: i64, priority: i64, new: bool, updated: bool) -
     format!("Issue {number} is already task {task}, with priority P{priority}, {end}.")
 }
 
+/// Adds a task, and tells whether it is new and whether a known one was updated by this call.
+/// Its history before and after shows that, however fast one call follows another.
+fn add_and_look(queue: &mut Queue, new: &New) -> Result<(i64, bool, bool), String> {
+    let mut before = HashMap::new();
+    for task in queue.tasks()? {
+        before.insert(task.id, queue.events(task.id)?.len());
+    }
+    let (id, is_new) = queue.add(new)?;
+    let events = queue.events(id)?;
+    let since = before.get(&id).copied().unwrap_or(events.len());
+    let updated = !is_new && events.iter().skip(since).any(|e| e.1 == "updated");
+    Ok((id, is_new, updated))
+}
+
 /// `conyard add --issue`
 pub fn add_issue(number: u64, dir: &Path, worker: Option<&str>) -> Result<(), String> {
     let place = Place::find()?;
@@ -276,26 +290,18 @@ pub fn add_issue(number: u64, dir: &Path, worker: Option<&str>) -> Result<(), St
     let project = run::open_enabled(dir, &place.conyard_home)?;
     let issue = publish::read_issue(&project.root, number)?;
     let mut queue = Queue::open(&place.conyard_home)?;
-    // The second this call adds at. An `updated` event at or after it came from
-    // this very call, so the task changed; older events mean it did not.
-    let second = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64;
-    let (id, new) = queue.add(&New {
-        project: &project.root,
-        source: "github",
-        source_key: &number.to_string(),
-        contract: &issue.contract,
-        worker,
-        priority: issue.priority,
-    })?;
+    let (id, new, updated) = add_and_look(
+        &mut queue,
+        &New {
+            project: &project.root,
+            source: "github",
+            source_key: &number.to_string(),
+            contract: &issue.contract,
+            worker,
+            priority: issue.priority,
+        },
+    )?;
     queue.set_labels(id, &issue.labels)?;
-    let updated = !new
-        && queue
-            .events(id)?
-            .last()
-            .is_some_and(|(at, kind, _)| kind == "updated" && *at >= second);
     println!("{}", issue_line(number, id, issue.priority, new, updated));
     if waiting && new {
         println!("{WAITING}");
@@ -1219,6 +1225,30 @@ mod tests {
             pid: 1,
             started: "x".into(),
         }
+    }
+
+    #[test]
+    fn only_the_call_that_changed_a_task_says_so() {
+        let home = tempfile::tempdir().unwrap();
+        let mut queue = Queue::open(home.path()).unwrap();
+        let mut add = |path: &str| {
+            let text = format!("goal='g'\ndone_when='d'\npaths=['{path}']\nkind='code'\n");
+            let new = New {
+                project: Path::new("/p"),
+                source: "github",
+                source_key: "7",
+                contract: &Contract::parse(&text).unwrap(),
+                worker: None,
+                priority: 2,
+            };
+            let (_, new, updated) = add_and_look(&mut queue, &new).unwrap();
+            (new, updated)
+        };
+        // All within the same second.
+        assert_eq!(add("a"), (true, false));
+        assert_eq!(add("a"), (false, false));
+        assert_eq!(add("b"), (false, true));
+        assert_eq!(add("b"), (false, false));
     }
 
     #[test]
