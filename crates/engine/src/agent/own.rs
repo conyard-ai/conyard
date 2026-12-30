@@ -48,7 +48,12 @@ pub const PAUSES: [Duration; 3] = [
 ];
 /// This many of the newest messages are never shortened.
 const FRESH: usize = 8;
-const LEFT_OUT: &str = "[left out to save room; use the tool again if you need it]";
+/// Shorter results stay, because the note in their place would save nothing.
+const SMALL: usize = 300;
+const PASSED: &str = "All checks pass. If every point of the task is done, answer now without a \
+tool. Change something only if a point is still missing.";
+const SAME: &str = "[the same as a result that you already have above; nothing changed since. Use \
+that one, or look at something else]";
 
 /// Whoever runs the tools: the desk, or a made-up one in tests.
 pub trait Tools {
@@ -113,17 +118,22 @@ impl Own<'_> {
         };
         let tools = offered();
         let mut bad = 0;
+        // Whether the checks passed and nothing was changed since. Then a turn that runs out of
+        // time is done: Conyard verifies the result anyway, and nothing is lost.
+        let mut passed = false;
+        let out_of_time = |passed| if passed { Stop::Finished } else { Stop::Time };
         loop {
             if (self.told_to_stop)() {
                 return Ok(Stop::Told);
             }
             if is_over(start.elapsed(), waited() - waited_before, self.time_limit) {
-                return Ok(Stop::Time);
+                return Ok(out_of_time(passed));
             }
             shorten(&mut self.talk.borrow_mut(), self.room);
             let body = talk::request(&self.model, &self.talk.borrow(), &tools, self.answer_tokens);
             let answer = match self.ask_patiently(&body, &left, progress)? {
                 Ok(answer) => answer,
+                Err(Stop::Time) => return Ok(out_of_time(passed)),
                 Err(stop) => return Ok(stop),
             };
             let reply = match talk::reply(&answer) {
@@ -183,8 +193,13 @@ impl Own<'_> {
             }
             bad = 0;
             for call in calls {
+                let changes = !matches!(call.name.as_str(), "read" | "outline" | "search");
                 if let Some(stop) = self.run(call, progress)? {
                     return Ok(stop);
+                }
+                if changes {
+                    let talk = self.talk.borrow();
+                    passed = matches!(talk.last(), Some(Message::Tool { result, .. }) if result == PASSED);
                 }
             }
         }
@@ -241,17 +256,24 @@ impl Own<'_> {
         }
     }
 
+    /// Whether a long result still stands in the conversation, letter by letter.
+    fn has(&self, text: &str) -> bool {
+        let same = |m: &Message| matches!(m, Message::Tool { result, .. } if result == text);
+        text.len() > SMALL && self.talk.borrow().iter().any(same)
+    }
+
     /// Runs one call and puts its result into the conversation.
     fn run(&self, call: Call, progress: &mut Progress) -> Result<Option<Stop>, String> {
         let result = if call.name == CHECK {
             let (passed, text) = (self.check)()?;
             Ok(if passed {
-                "All checks pass.".into()
+                PASSED.into()
             } else {
                 first_part(&text)
             })
         } else {
-            self.tools.borrow_mut().ask(&call.name, &call.arguments)?
+            let result = self.tools.borrow_mut().ask(&call.name, &call.arguments)?;
+            result.map(|text| if self.has(&text) { SAME.into() } else { text })
         };
         // The names that the board and the history know from other agents.
         let (tool, input) = match call.name.as_str() {
@@ -337,36 +359,68 @@ fn first_part(text: &str) -> String {
     format!("{cut}\n[more left out; fix these first]")
 }
 
-/// Leaves out old results of tools once the conversation is longer than `room`. All at once
-/// and seldom, because the provider has to read everything again after each change.
-fn shorten(talk: &mut [Message], room: usize) {
-    let size = |m: &Message| match m {
+/// Letters that a message takes in the conversation.
+fn size(m: &Message) -> usize {
+    match m {
         Message::System(text) | Message::User(text) => text.len(),
         Message::Assistant {
             text,
             calls,
             thinking,
         } => {
-            text.len()
-                + thinking.as_ref().map_or(0, |t| t.text.len())
-                + calls
-                    .iter()
-                    .map(|c| c.arguments.to_string().len())
-                    .sum::<usize>()
+            let calls = calls.iter().map(|c| c.arguments.to_string().len());
+            text.len() + thinking.as_ref().map_or(0, |t| t.text.len()) + calls.sum::<usize>()
         }
         Message::Tool { result, .. } => result.len(),
-    };
-    if talk.iter().map(size).sum::<usize>() <= room {
+    }
+}
+
+/// Makes room once the conversation is longer than `room`: until half of it is free, because the
+/// provider has to read everything again after each change. First goes old thinking, then what
+/// was searched, and only then what was read of files, always the oldest first. A note says what
+/// stood there, so the agent knows what it has seen.
+fn shorten(talk: &mut [Message], room: usize) {
+    let mut total: usize = talk.iter().map(size).sum();
+    if total <= room {
         return;
     }
     let old = talk.len().saturating_sub(FRESH);
-    for message in &mut talk[..old] {
+    // The call of each result. The newest call with that id counts, as ids may come again.
+    let mut asked: Vec<Option<(String, String)>> = vec![None; old];
+    let mut calls: &[Call] = &[];
+    for (at, message) in talk[..old].iter().enumerate() {
         match message {
-            Message::Tool { result, .. } if result.len() > LEFT_OUT.len() => {
-                *result = LEFT_OUT.into();
+            Message::Assistant { calls: new, .. } => calls = new,
+            Message::Tool { id, .. } => {
+                let call = calls.iter().find(|c| c.id == *id);
+                asked[at] = call.map(|c| (c.name.clone(), c.arguments.to_string()));
             }
-            Message::Assistant { thinking, .. } => *thinking = None,
             _ => {}
+        }
+    }
+    for round in ["thinking", "searched", "read"] {
+        for (message, call) in talk[..old].iter_mut().zip(&asked) {
+            if total <= room / 2 {
+                return;
+            }
+            let before = size(message);
+            let is_read = call.as_ref().is_some_and(|(name, _)| name == "read");
+            match message {
+                Message::Assistant { thinking, .. } if round == "thinking" => *thinking = None,
+                Message::Tool { result, .. }
+                    if round != "thinking"
+                        && is_read == (round == "read")
+                        && result.len() > SMALL =>
+                {
+                    let (name, given) = call.clone().unwrap_or_default();
+                    let given: String = given.chars().take(150).collect();
+                    *result = format!(
+                        "[{name} {given}: left out to save room; ask again only if you need it]"
+                    );
+                }
+                _ => {}
+            }
+            total = total - before + size(message);
         }
     }
 }
@@ -475,7 +529,7 @@ mod tests {
         assert_eq!(last[1]["content"], "the task");
         assert_eq!(last[3]["content"], "read a");
         assert_eq!(last[5]["content"], "Refused: no is protected");
-        assert_eq!(last[7]["content"], "All checks pass.");
+        assert_eq!(last[7]["content"], PASSED);
         assert_eq!(asked[0]["tools"].as_array().unwrap().len(), 6);
         // The board finds the check under the name it knows.
         assert!(log.contains(r#""command":"conyard-check""#), "{log}");
@@ -561,23 +615,109 @@ mod tests {
         assert!(agent.start("t", &mut progress).is_err());
     }
 
-    #[test]
-    fn old_results_are_left_out_only_when_there_is_no_room() {
-        let tool = |n: usize| Message::Tool {
-            id: n.to_string(),
-            result: "x".repeat(100),
-        };
+    /// A conversation with these calls, each with a result of 1000 letters.
+    fn long_talk(names: &[&str]) -> Vec<Message> {
         let mut talk = vec![Message::System("s".into()), Message::User("t".into())];
-        talk.extend((0..12).map(tool));
-        let before = talk.clone();
-        shorten(&mut talk, 2_000);
-        assert_eq!(talk, before);
-        shorten(&mut talk, 1_000);
-        assert_eq!(talk[..2], before[..2]);
-        assert_eq!(talk[6..], before[6..]);
-        for message in &talk[2..6] {
-            assert!(matches!(message, Message::Tool { result, .. } if result == LEFT_OUT));
+        for (n, name) in names.iter().enumerate() {
+            talk.push(Message::Assistant {
+                text: String::new(),
+                calls: vec![Call {
+                    id: "same".into(),
+                    name: name.to_string(),
+                    arguments: json!({"n": n}),
+                }],
+                thinking: None,
+            });
+            talk.push(Message::Tool {
+                id: "same".into(),
+                result: format!("{n:0>1000}"),
+            });
         }
+        talk
+    }
+
+    #[test]
+    fn only_as_much_as_needed_is_left_out_and_files_stay_longest() {
+        // The last four are among the newest messages.
+        let mut names = ["read"; 12];
+        (names[6], names[7]) = ("outline", "search");
+        let mut talk = long_talk(&names);
+        let before = talk.clone();
+        shorten(&mut talk, 13_000);
+        assert!(talk == before, "something was left out too early");
+        let left_out = |talk: &[Message]| -> Vec<usize> {
+            let old = |m: &Message| matches!(m, Message::Tool { result, .. } if result.contains("left out"));
+            let results = talk.iter().filter(|m| matches!(m, Message::Tool { .. }));
+            results
+                .enumerate()
+                .filter(|(_, m)| old(m))
+                .map(|(n, _)| n)
+                .collect()
+        };
+        // Down to half: what was searched first, then the oldest files. File 5 may stay.
+        shorten(&mut talk, 12_000);
+        assert_eq!(left_out(&talk), [0, 1, 2, 3, 4, 6, 7]);
+        assert!(matches!(&talk[3], Message::Tool { result, .. }
+            if result.starts_with("[read {\"n\":0}: left out")));
+        // The newest messages stay, also when there is no room at all.
+        let mut talk = long_talk(&["read"; 6]);
+        shorten(&mut talk, 10);
+        assert_eq!(left_out(&talk), [0, 1]);
+        let once = talk.clone();
+        shorten(&mut talk, 10);
+        assert_eq!(talk, once);
+    }
+
+    #[test]
+    fn a_result_that_still_stands_above_is_not_sent_again() {
+        struct Same(u32);
+        impl Tools for Same {
+            fn ask(&mut self, _: &str, _: &Value) -> Result<Result<String, String>, String> {
+                self.0 += 1;
+                // The file changes before the third time.
+                let text = if self.0 < 3 { "a" } else { "b" };
+                Ok(Ok(text.repeat(SMALL + 1)))
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut list = vec![says("done")];
+        list.extend((0..3).map(|n| calls("read", json!({"path": "x", "from": n}))));
+        let (answers, asked) = (RefCell::new(list), RefCell::default());
+        let agent = own(&dir, &answers, &asked);
+        *agent.tools.borrow_mut() = Box::new(Same(0));
+        agent.start("t", &mut Progress::default()).unwrap();
+        let last = asked.borrow()[3]["messages"].clone();
+        assert_eq!(last[3]["content"], "a".repeat(SMALL + 1));
+        assert_eq!(last[5]["content"], SAME);
+        assert_eq!(last[7]["content"], "b".repeat(SMALL + 1));
+    }
+
+    #[test]
+    fn a_passed_check_is_not_lost_when_the_time_is_over() {
+        let ends = |list: Vec<Result<Value, Failure>>| {
+            let dir = tempfile::tempdir().unwrap();
+            let (answers, asked) = (RefCell::new(list), RefCell::default());
+            let mut agent = own(&dir, &answers, &asked);
+            agent.time_limit = Duration::from_millis(300);
+            agent.ask_model = Box::new(|_, _, _| {
+                let next = answers.borrow_mut().pop();
+                next.unwrap_or_else(|| {
+                    thread::sleep(Duration::from_millis(400));
+                    fails(Refusal::ProviderDown)
+                })
+            });
+            agent.start("t", &mut Progress::default()).unwrap()
+        };
+        let check = || calls(CHECK, json!({}));
+        let edit = || calls("edit", json!({"path": "x"}));
+        let read = || calls("read", json!({"path": "x"}));
+        assert_eq!(ends(vec![read(), check(), edit()]), Stop::Finished);
+        assert_eq!(ends(vec![edit(), check()]), Stop::Time);
+        assert_eq!(ends(vec![edit()]), Stop::Time);
+    }
+
+    #[test]
+    fn only_the_beginning_of_a_very_long_result_is_kept() {
         let long = "line ä\n".repeat(2_000);
         let part = first_part(&long);
         assert!(part.len() < 12_100 && part.ends_with("fix these first]"));
