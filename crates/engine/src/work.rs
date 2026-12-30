@@ -2,7 +2,7 @@
 
 use crate::{
     grades,
-    intake::Contract,
+    intake::{Contract, missing},
     limits,
     process::{self, Family},
     project::Project,
@@ -212,6 +212,32 @@ fn hint_line(contract: &Contract) -> Option<String> {
     contract.size_hint().map(|hint| format!("Hint: {hint}"))
 }
 
+/// The `Hint:` lines for files the contract probably forgot. Pure: no files, no state.
+fn missing_lines(found: &[(String, String)]) -> Vec<String> {
+    found
+        .iter()
+        .map(|(path, name)| format!("Hint: {path} uses {name}, but the task may not change it."))
+        .collect()
+}
+
+/// Hints about files of the main branch that the contract did not name.
+/// Any error leaves it empty, so a warning never changes the add.
+fn missing_hints(contract: &Contract, root: &Path) -> Vec<String> {
+    let Ok(main) = crate::workspace::main_ref(root) else {
+        return Vec::new();
+    };
+    let Ok(files) = missing::project_files(root, &main) else {
+        return Vec::new();
+    };
+    let found = missing::find(
+        &contract.goal,
+        &contract.done_when,
+        &contract.paths,
+        files.iter().map(|(p, t)| (p.as_str(), t.as_str())),
+    );
+    missing_lines(&found)
+}
+
 /// One more line after adding a task whose worker only does not answer.
 const WAITING: &str = "The worker does not answer now, so the task waits.";
 
@@ -250,6 +276,9 @@ pub fn add(file: &Path, dir: &Path, worker: Option<&str>, priority: i64) -> Resu
         println!("{WAITING}");
     }
     if let Some(line) = hint_line(&contract) {
+        println!("{line}");
+    }
+    for line in missing_hints(&contract, &project.root) {
         println!("{line}");
     }
     Ok(())
@@ -307,6 +336,9 @@ pub fn add_issue(number: u64, dir: &Path, worker: Option<&str>) -> Result<(), St
         println!("{WAITING}");
     }
     if let Some(line) = hint_line(&issue.contract) {
+        println!("{line}");
+    }
+    for line in missing_hints(&issue.contract, &project.root) {
         println!("{line}");
     }
     Ok(())
@@ -2066,6 +2098,61 @@ mod tests {
         assert_eq!(
             hint_line(&big).as_deref(),
             Some("Hint: The task touches more than three files; consider splitting it.")
+        );
+    }
+
+    #[test]
+    fn missing_lines_prints_none_one_and_five() {
+        assert!(missing_lines(&[]).is_empty());
+        let one = [("crates/x/tests/y.rs".into(), "foo_bar".into())];
+        assert_eq!(
+            missing_lines(&one),
+            ["Hint: crates/x/tests/y.rs uses foo_bar, but the task may not change it."]
+        );
+        let five: Vec<(String, String)> = (0..5)
+            .map(|i| (format!("crates/x/tests/y{i}.rs"), format!("Name{i}")))
+            .collect();
+        let lines = missing_lines(&five);
+        assert_eq!(lines.len(), 5);
+        assert_eq!(
+            lines[4],
+            "Hint: crates/x/tests/y4.rs uses Name4, but the task may not change it."
+        );
+    }
+
+    #[test]
+    fn a_forgotten_test_file_in_the_main_branch_is_hinted() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let at = |args: &[&str]| {
+            let name = ["-c", "user.name=t", "-c", "user.email=t"];
+            git(root, &[&name[..], args].concat()).unwrap()
+        };
+        at(&["init", "-q", "-b", "main"]);
+        fs::create_dir_all(root.join("crates/x/src")).unwrap();
+        fs::create_dir_all(root.join("crates/x/tests")).unwrap();
+        fs::create_dir_all(root.join("crates/x/assets")).unwrap();
+        fs::write(root.join("crates/x/src/lib.rs"), "pub fn foo_bar() {}\n").unwrap();
+        fs::write(root.join("crates/x/tests/y.rs"), "use x::foo_bar;\n").unwrap();
+        fs::write(root.join("crates/x/assets/blob.bin"), b"foo_bar\0\xff\xfe").unwrap();
+        at(&["add", "-A"]);
+        at(&["commit", "-q", "-m", "base"]);
+
+        // The folder is ignored: only the main branch in git is read.
+        fs::remove_file(root.join("crates/x/tests/y.rs")).unwrap();
+        fs::write(root.join("untracked.rs"), "foo_bar").unwrap();
+
+        let contract = Contract::parse(
+            "kind='code'\ngoal='Fix foo_bar.'\ndone_when='It works.'\npaths=['crates/x/src/lib.rs']\n",
+        )
+        .unwrap();
+        assert_eq!(
+            missing_hints(&contract, root),
+            ["Hint: crates/x/tests/y.rs uses foo_bar, but the task may not change it."]
+        );
+        assert!(
+            missing_hints(&contract, Path::new("/no/such/project")).is_empty(),
+            "an error prints nothing"
         );
     }
 

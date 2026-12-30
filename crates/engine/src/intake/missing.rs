@@ -3,7 +3,143 @@
 //! A name is an identifier of at least four characters in `goal` or `done_when`,
 //! and in none of the allowed paths: a word with `_`, capitals only, or CamelCase.
 
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    ffi::OsStr,
+    io::{Read, Write},
+    path::Path,
+    process::Stdio,
+    thread,
+};
+
+/// Read from git, never from the working folder, with protective limits.
+const MAX_FILES: usize = 5000;
+const MAX_FILE_BYTES: usize = 256 * 1024;
+const MAX_READ_BYTES: u64 = 32 * 1024 * 1024;
+
+/// The text files of `main_ref` as (path, content), read from git and not from the folder.
+/// At most 5000 files of at most 256 KiB each; binary files are left out.
+pub fn project_files(root: &Path, main_ref: &str) -> Result<Vec<(String, String)>, String> {
+    let tree = crate::workspace::git(root, &["ls-tree", "-r", "-l", "-z", main_ref])?;
+    let mut wanted: Vec<(String, String)> = Vec::new();
+    for entry in tree.split('\0').filter(|e| !e.is_empty()) {
+        let (head, path) = entry
+            .split_once('\t')
+            .ok_or_else(|| "cannot read the file list from git".to_string())?;
+        let mut parts = head.split_whitespace();
+        let Some(mode) = parts.next() else { continue };
+        if !mode.starts_with("100") || parts.next() != Some("blob") {
+            continue;
+        }
+        let Some(oid) = parts.next() else { continue };
+        let fits = parts
+            .next()
+            .and_then(|n| n.parse::<usize>().ok())
+            .is_some_and(|n| n <= MAX_FILE_BYTES);
+        if fits {
+            wanted.push((oid.to_owned(), path.to_owned()));
+        }
+        if wanted.len() == MAX_FILES {
+            break;
+        }
+    }
+    if wanted.is_empty() {
+        return Ok(Vec::new());
+    }
+    let input = wanted
+        .iter()
+        .map(|(oid, _)| oid.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    let raw = cat_file_batch(root, &input)?;
+    let mut files = Vec::new();
+    let mut rest = raw.as_slice();
+    for (oid, path) in wanted {
+        let Some(end) = rest.iter().position(|&b| b == b'\n') else {
+            break;
+        };
+        let header =
+            std::str::from_utf8(&rest[..end]).map_err(|_| "cannot read git objects".to_string())?;
+        let mut parts = header.split(' ');
+        if parts.next() != Some(oid.as_str()) || parts.next() != Some("blob") {
+            return Err("cannot read git objects".into());
+        }
+        let size: usize = parts
+            .next()
+            .and_then(|n| n.parse().ok())
+            .ok_or_else(|| "cannot read git objects".to_string())?;
+        rest = &rest[end + 1..];
+        if rest.len() < size + 1 {
+            break;
+        }
+        let content = &rest[..size];
+        rest = &rest[size + 1..];
+        if content.contains(&0) {
+            continue;
+        }
+        if let Ok(text) = std::str::from_utf8(content) {
+            files.push((path, text.to_owned()));
+        }
+    }
+    Ok(files)
+}
+
+/// `git cat-file --batch` with the same hardened settings as `workspace::git`.
+fn cat_file_batch(root: &Path, input: &str) -> Result<Vec<u8>, String> {
+    let args = [
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.attributesFile=/dev/null",
+        "-c",
+        "core.excludesFile=/dev/null",
+        "-c",
+        "core.autocrlf=false",
+        "-c",
+        "core.quotePath=false",
+        "cat-file",
+        "--batch",
+    ];
+    let null = OsStr::new("/dev/null");
+    let env = [
+        ("GIT_CONFIG_GLOBAL", null),
+        ("GIT_CONFIG_SYSTEM", null),
+        ("GIT_TERMINAL_PROMPT", OsStr::new("0")),
+    ];
+    let mut child = crate::process::command("git", &args, root, &env)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("cannot start git: {e}"))?;
+    let mut stdin = child.stdin.take().expect("stdin is piped");
+    let input = input.to_owned();
+    let writer = thread::spawn(move || {
+        let _ = stdin.write_all(input.as_bytes());
+    });
+    let mut raw = Vec::new();
+    let read = child
+        .stdout
+        .take()
+        .expect("stdout is piped")
+        .take(MAX_READ_BYTES)
+        .read_to_end(&mut raw)
+        .map_err(|e| format!("cannot read git: {e}"))?;
+    if (read as u64) == MAX_READ_BYTES {
+        let _ = child.kill();
+    }
+    let _ = writer.join();
+    let done = child
+        .wait()
+        .map_err(|e| format!("cannot wait for git: {e}"))?;
+    if !done.success() && (read as u64) < MAX_READ_BYTES {
+        return Err("git cat-file failed".into());
+    }
+    Ok(raw)
+}
 
 /// Returns at most five files (path, first matching name) not covered by `paths`.
 pub fn find<P, I, F, T>(goal: &str, done_when: &str, paths: &[P], files: I) -> Vec<(String, String)>
