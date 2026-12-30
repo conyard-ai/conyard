@@ -1,6 +1,7 @@
 //! Works through the queue, and puts things right after a crash (PLAN section 10).
 
 use crate::{
+    grades,
     intake::Contract,
     process::{self, Family},
     project::Project,
@@ -893,6 +894,32 @@ fn result_lines(text: &str) -> Vec<String> {
     lines
 }
 
+/// Turns the text of one `result.json` into the report card lines of `conyard show`
+/// (PLAN section 8). Only a verified result has a card. Pure: no files, no state.
+fn card_lines(contract: &Contract, text: &str) -> Vec<String> {
+    let Ok(result) = serde_json::from_str::<Value>(text) else {
+        return Vec::new();
+    };
+    let Some(entries) = grades::card(contract, &result) else {
+        return Vec::new();
+    };
+    let (worst, not_checked) = grades::summary(&entries);
+    let mut lines = vec![format!(
+        "Report card: worst grade {}, {not_checked} {} not checked.",
+        worst.map_or("none", grades::Grade::name),
+        if not_checked == 1 { "area" } else { "areas" }
+    )];
+    for entry in entries {
+        lines.push(format!(
+            "  {}: {} · {}",
+            entry.area.name(),
+            entry.grade.name(),
+            entry.evidence
+        ));
+    }
+    lines
+}
+
 /// `conyard show`
 pub fn show(id: i64) -> Result<(), String> {
     let place = Place::find()?;
@@ -924,6 +951,9 @@ pub fn show(id: i64) -> Result<(), String> {
     if let Some(dir) = newest_run(&place.conyard_home, id) {
         let text = fs::read_to_string(dir.join("result.json")).unwrap_or_default();
         for line in result_lines(&text) {
+            println!("{line}");
+        }
+        for line in card_lines(&t.contract, &text) {
             println!("{line}");
         }
     }
@@ -1716,6 +1746,43 @@ mod tests {
         assert!(result_lines("not json at all").is_empty());
         assert!(result_lines("").is_empty());
         assert!(result_lines("{\"worker\": \"local\", \"flags\": [").is_empty());
+    }
+
+    #[test]
+    fn card_lines_grade_a_verified_result_and_skip_an_unverified_one() {
+        use serde_json::json;
+        let contract =
+            Contract::parse("goal='g'\ndone_when='d'\nkind='code'\nbug=true\npaths=['src/a.rs']\n")
+                .unwrap();
+        let verified = json!({
+            "verified": true,
+            "flags": ["it adds a marker that skips tests"],
+            "worker": "local",
+            "tokens_in": 10,
+            "tokens_out": 20,
+        })
+        .to_string();
+        let lines = card_lines(&contract, &verified);
+        assert_eq!(lines.len(), 8, "{lines:?}");
+        assert_eq!(
+            lines[0],
+            "Report card: worst grade weak, 2 areas not checked."
+        );
+        assert_eq!(
+            lines[1],
+            "  goal: proven · A new test failed on the old code, so the change is needed."
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l == "  code quality: weak · The change adds a marker that skips tests.")
+        );
+        assert_eq!(
+            lines[7],
+            "  independent review: not checked · No independent review of the change was recorded."
+        );
+        assert!(card_lines(&contract, &json!({"verified": false}).to_string()).is_empty());
+        assert!(card_lines(&contract, "not json").is_empty());
     }
 
     #[test]
