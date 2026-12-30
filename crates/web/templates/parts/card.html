@@ -1,4 +1,4 @@
-<article class="card" data-id="{{ card.id }}" data-state="{{ card.state }}" data-area="{{ card.area.as_deref().unwrap_or_default() }}" aria-label="Task {{ card.id }}, P{{ card.priority }}, {{ card.goal_plain }},{{ card.project }}{% match card.worker %}{% when Some with (w) %}, {{ w }}{% when None %}{% endmatch %}">
+<article class="card" data-id="{{ card.id }}" data-state="{{ card.state }}" data-area="{{ card.area.as_deref().unwrap_or_default() }}" aria-label="Task {{ card.id }}, P{{ card.priority }}, {{ card.goal_plain }}, {{ card.project }}{% match card.worker %}{% when Some with (w) %}, {{ w }}{% when None %}{% endmatch %}">
   <div class="card-top">
     <i class="dot{% if card.working %} dot--live{% endif %}" aria-hidden="true"></i><span class="visually-hidden">{{ card.label }}</span>
     <span class="id">#{{ card.id }}</span>

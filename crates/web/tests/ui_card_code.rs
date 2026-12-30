@@ -129,7 +129,7 @@ fn the_title_and_preview_keep_the_words_without_backticks() {
     };
     let html = board::page(&data).unwrap();
     let one = card_html(&html);
-    assert!(one.contains("P1, Fix cart.rs rounding,"), "{one}");
+    assert!(one.contains("P1, Fix cart.rs rounding, demo-shop"), "{one}");
     assert!(
         one.contains("data-field=\"Goal\">Fix cart.rs rounding<"),
         "{one}"
