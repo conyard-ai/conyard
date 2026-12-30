@@ -104,10 +104,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("file");
         fs::write(&path, "one").unwrap();
+        // A cache of its own: other tests may hold the lock of the shared one.
+        let cache = FileCache::new();
         let calls = AtomicUsize::new(0);
         let get = || {
-            TEST_CACHE.get(&path, |p| {
-                assert!(TEST_CACHE.entries.try_lock().is_ok());
+            cache.get(&path, |p| {
+                assert!(cache.entries.try_lock().is_ok());
                 calls.fetch_add(1, Ordering::Relaxed);
                 fs::read_to_string(p).ok()
             })
