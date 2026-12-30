@@ -55,7 +55,11 @@ pub struct Config {
 fn is_plain_name(name: &str) -> bool {
     let mut parts = Path::new(name).components();
     let plain = matches!(parts.next(), Some(std::path::Component::Normal(n)) if n == name);
-    plain && parts.next().is_none() && ![".git", ".conyard"].contains(&name)
+    // Many file systems take .Git for .git.
+    let ours = [".git", ".conyard"]
+        .iter()
+        .any(|o| name.eq_ignore_ascii_case(o));
+    plain && parts.next().is_none() && !ours && !name.contains(char::is_control)
 }
 
 fn yes() -> bool {
@@ -392,7 +396,7 @@ mod tests {
             assert!(is_plain_name(good), "{good}");
         }
         for odd in [
-            "", ".", "..", "../x", "a/b", "/tmp", "target/", ".git", ".conyard",
+            "", ".", "..", "../x", "a/b", "/tmp", "target/", ".git", ".Conyard", "x\n",
         ] {
             assert!(!is_plain_name(odd), "{odd:?}");
         }

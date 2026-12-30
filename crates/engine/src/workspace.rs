@@ -3,11 +3,16 @@
 
 use crate::process;
 use std::{
+    collections::{HashMap, hash_map::DefaultHasher},
     ffi::OsStr,
     fs,
+    hash::Hasher,
     path::{Component, Path, PathBuf},
-    sync::atomic::{AtomicU32, Ordering},
-    time::Duration,
+    sync::{
+        Mutex,
+        atomic::{AtomicU32, Ordering},
+    },
+    time::{Duration, SystemTime},
 };
 
 /// Copies folders and links as they are, with the times of the files, by which build tools see
@@ -135,6 +140,8 @@ pub struct Workspace {
     git_dir: PathBuf,
     pub base: String,
     copies: AtomicU32,
+    /// What stood in each file at the last check that kept its build, as a short number.
+    seen: Mutex<HashMap<PathBuf, u64>>,
 }
 
 impl Workspace {
@@ -150,6 +157,7 @@ impl Workspace {
             root,
             base: base.to_string(),
             copies: 0.into(),
+            seen: Mutex::default(),
         };
         for dir in [&ws.files, &ws.bin, &ws.private] {
             fs::create_dir(dir).map_err(io)?;
@@ -173,6 +181,7 @@ impl Workspace {
             root: root.into(),
             base: base.to_string(),
             copies: AtomicU32::new(0),
+            seen: Mutex::default(),
         }
     }
 
@@ -321,6 +330,7 @@ impl Workspace {
             }
         }
         let new = self.snapshot(name)?;
+        self.renew_times(&new)?;
         for (n, folder) in keep.iter().enumerate() {
             // What the agent wrote there itself comes first.
             let (from, to) = (aside.join(n.to_string()), new.join(folder));
@@ -330,6 +340,43 @@ impl Workspace {
         }
         remove(&aside)?;
         Ok(new)
+    }
+
+    /// Gives every file with other content than at the check before the time of now. A build
+    /// tool trusts the times, and a file with new content may still have an old one.
+    fn renew_times(&self, copy: &Path) -> Result<(), String> {
+        fn walk(dir: &Path, found: &mut Vec<PathBuf>) {
+            for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+                match entry.file_type() {
+                    Ok(kind) if kind.is_dir() => walk(&entry.path(), found),
+                    Ok(kind) if kind.is_file() => found.push(entry.path()),
+                    _ => {}
+                }
+            }
+        }
+        let mut files = Vec::new();
+        walk(copy, &mut files);
+        let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        let mut now_seen = HashMap::new();
+        let now = SystemTime::now();
+        for path in files {
+            // What cannot be read counts as changed.
+            let number = fs::read(&path).ok().map(|bytes| {
+                let mut hash = DefaultHasher::new();
+                hash.write(&bytes);
+                hash.finish()
+            });
+            let name = path.strip_prefix(copy).unwrap_or(&path).to_path_buf();
+            if number.is_none() || seen.get(&name).copied() != number {
+                let file = fs::File::options().append(true).open(&path);
+                let _ = file.and_then(|f| f.set_modified(now));
+            }
+            if let Some(number) = number {
+                now_seen.insert(name, number);
+            }
+        }
+        *seen = now_seen;
+        Ok(())
     }
 }
 
@@ -430,12 +477,24 @@ mod tests {
         assert!(fs::symlink_metadata(next.join("linked")).is_err());
         assert!(!dir.path().join("asked-kept").exists());
         // Otherwise the build tool would take every file for a changed one.
-        let time = fs::metadata(next.join("src/a.rs"))
-            .unwrap()
-            .modified()
+        let time = |dir: &Path| {
+            fs::metadata(dir.join("src/a.rs"))
+                .unwrap()
+                .modified()
+                .unwrap()
+        };
+        let first = time(&next);
+        assert_eq!(time(&ws.snapshot_keeping("asked", &keep).unwrap()), first);
+        // New content with an old time must not look like the file that was built.
+        fs::write(ws.files.join("src/a.rs"), "two").unwrap();
+        let file = fs::File::options()
+            .write(true)
+            .open(ws.files.join("src/a.rs"));
+        file.unwrap()
+            .set_modified(old - Duration::from_secs(500))
             .unwrap();
-        assert!(old.duration_since(time).unwrap_or_default() < Duration::from_secs(2));
-        assert!(time.duration_since(old).unwrap_or_default() < Duration::from_secs(2));
+        let changed = time(&ws.snapshot_keeping("asked", &keep).unwrap());
+        assert!(changed > first && changed > old + Duration::from_secs(900));
 
         // Files of the agent with the same name come first, and a proof starts from nothing.
         fs::create_dir(ws.files.join("target")).unwrap();
