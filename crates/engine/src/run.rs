@@ -825,8 +825,11 @@ const OUTLINES: &str = "\nWhat stands in the files of this task (line and name):
 /// Appends the outlines of the source files named exactly by the contract, in its order.
 /// A file without an outline, an error, or a missing file is left out without a word.
 fn add_outlines(text: &mut String, dir: &Path, contract: &Contract) {
-    let mut lines = Vec::new();
-    for path in &contract.paths {
+    let note = "[cut; use the tool `outline` for the rest]\n";
+    let budget = MAX_OUTLINES - note.len();
+    let mut body = OUTLINES.to_string();
+    let mut cut = false;
+    'files: for path in &contract.paths {
         if path.contains(['*', '?', '[', '{']) {
             continue;
         }
@@ -836,23 +839,19 @@ fn add_outlines(text: &mut String, dir: &Path, contract: &Contract) {
         if found == format!("{path} has no functions or types; use the tool read") {
             continue;
         }
-        lines.push(format!("{path}:"));
-        lines.extend(found.lines().map(str::to_owned));
-    }
-    if lines.is_empty() {
-        return;
-    }
-    let note = "[cut; use the tool `outline` for the rest]\n";
-    let budget = MAX_OUTLINES - note.len();
-    let mut body = OUTLINES.to_string();
-    let mut cut = false;
-    for line in lines {
-        if body.len() + line.len() + 1 > budget {
-            cut = true;
-            break;
+        // The name of the file goes in together with the first line below it.
+        let mut start = format!("{path}:\n");
+        for line in found.lines() {
+            if body.len() + start.len() + line.len() + 1 > budget {
+                cut = true;
+                break 'files;
+            }
+            body += &format!("{start}{line}\n");
+            start.clear();
         }
-        body.push_str(&line);
-        body.push('\n');
+    }
+    if body == OUTLINES {
+        return;
     }
     if cut {
         body.push_str(note);
@@ -1410,6 +1409,33 @@ mod tests {
             assert!(line.contains("pub fn item_"), "partial line: {line}");
         }
         assert!(lines.len() < 600, "{body}");
+    }
+
+    #[test]
+    fn a_cut_never_leaves_a_file_name_without_a_line_below_it() {
+        let mut cut_before_b = 0;
+        // The first file grows letter by letter, so the cut falls on every place once.
+        for more in 0..120 {
+            let dir = tempfile::tempdir().unwrap();
+            let files = dir.path().join("files/src");
+            fs::create_dir_all(&files).unwrap();
+            fs::write(files.join("b.rs"), "pub fn last_one_with_a_name() {}\n").unwrap();
+            let mut first: String = (0..275)
+                .map(|n| format!("fn number_{n:03}() {{}}\n"))
+                .collect();
+            first += &format!("fn {}() {{}}\n", "x".repeat(more + 1));
+            fs::write(files.join("a.rs"), first).unwrap();
+            let paths = &["src/a.rs", "src/b.rs"];
+            let prompt = prompt_for_worker(dir.path(), paths, true).unwrap();
+            let body = outline_body(&prompt);
+            let lines: Vec<_> = body.lines().collect();
+            if body.ends_with("for the rest]\n") {
+                assert!(!lines[lines.len() - 2].ends_with(".rs:"), "{more}: {body}");
+            }
+            assert!(OUTLINES.len() + body.len() <= MAX_OUTLINES, "{more}");
+            cut_before_b += usize::from(!body.contains("src/b.rs:"));
+        }
+        assert!(cut_before_b > 0, "nothing was ever cut");
     }
 
     #[test]
