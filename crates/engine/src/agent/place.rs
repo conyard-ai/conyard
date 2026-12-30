@@ -12,8 +12,9 @@ use std::{
 /// Refused are absolute paths, `..`, control characters and every link on the way, because
 /// a link could lead out. The error is for the model and says what to do instead.
 pub fn inside(root: &Path, path: &str) -> Result<PathBuf, String> {
-    let name = path.trim();
-    if name.is_empty() || name.chars().any(char::is_control) {
+    // Taken as it is: a space at the end can be part of a real name.
+    let name = path;
+    if name.trim().is_empty() || name.chars().any(char::is_control) {
         return Err("give a path relative to the project, such as src/main.rs".into());
     }
     let mut place = root.to_path_buf();
@@ -61,7 +62,7 @@ mod tests {
         for (path, place) in [
             ("src/a b.rs", "src/a b.rs"),
             ("./src//a b.rs", "src/a b.rs"),
-            (" src ", "src"),
+            ("src/end ", "src/end "),
             ("new/folder/x.rs", "new/folder/x.rs"),
             ("..hidden", "..hidden"),
         ] {
