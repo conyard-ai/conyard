@@ -382,7 +382,9 @@ pub fn run(file: &Path, dir: &Path, worker: Option<&str>) -> Result<bool, String
         priority: 0,
     })?;
     if !next(&place, &mut queue, &owner, Some(id), None).map_err(blocked_why)? {
-        println!("Task {id} waits, because another task is changing the same files.");
+        println!(
+            "Task {id} waits, because another task is changing the same files or the queue kept changing. Run the command again later."
+        );
     }
     Ok(queue.task(id)?.state == State::Review)
 }
@@ -407,7 +409,7 @@ pub fn work(watch: bool, publish: bool, only: Option<&str>) -> Result<bool, Stri
     list_from(&queue, false)?;
     if queue.tasks()?.iter().any(|t| t.state == State::Queued) && !stopping() {
         println!(
-            "\nThe queued tasks wait, because a result in review changes the same files, a worker did not answer, or its limits forbid a start."
+            "\nThe queued tasks wait, because a result in review changes the same files, a worker did not answer, its limits forbid a start, or the queue kept changing."
         );
     }
     Ok(true)
@@ -747,9 +749,14 @@ fn next(
         Ok(claim) => claim,
         Err(why) => return Err(Blocked::Ask(why)),
     };
+    // A look that was thrown away (the task changed meanwhile) leaves no wait behind:
+    // only a wait the queue recorded for this task counts.
     if let Some((id, why, pause, until)) = waiting.into_inner() {
-        println!("{}", later_line(id, &why, pause));
-        return Err(Blocked::Later(why, until));
+        let recorded = queue.task(id).map_err(Blocked::Ask)?;
+        if recorded.not_before == Some(until) && recorded.reason.as_deref() == Some(why.as_str()) {
+            println!("{}", later_line(id, &why, pause));
+            return Err(Blocked::Later(why, until));
+        }
     }
     let (Some(claim), Some((project, worker))) = (claim, chosen.into_inner()) else {
         return Ok(false);
