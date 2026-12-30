@@ -255,6 +255,34 @@ pub fn add(file: &Path, dir: &Path, worker: Option<&str>, priority: i64) -> Resu
     Ok(())
 }
 
+/// The line `conyard add --issue` prints for the issue's task.
+/// Pure: no files, no state.
+fn issue_line(number: u64, task: i64, priority: i64, new: bool, updated: bool) -> String {
+    if new {
+        return format!("Issue {number} is now task {task}, with priority P{priority}.");
+    }
+    let end = if updated {
+        "and was updated"
+    } else {
+        "and is unchanged"
+    };
+    format!("Issue {number} is already task {task}, with priority P{priority}, {end}.")
+}
+
+/// Adds a task, and tells whether it is new and whether a known one was updated by this call.
+/// Its history before and after shows that, however fast one call follows another.
+fn add_and_look(queue: &mut Queue, new: &New) -> Result<(i64, bool, bool), String> {
+    let mut before = HashMap::new();
+    for task in queue.tasks()? {
+        before.insert(task.id, queue.events(task.id)?.len());
+    }
+    let (id, is_new) = queue.add(new)?;
+    let events = queue.events(id)?;
+    let since = before.get(&id).copied().unwrap_or(events.len());
+    let updated = !is_new && events.iter().skip(since).any(|e| e.1 == "updated");
+    Ok((id, is_new, updated))
+}
+
 /// `conyard add --issue`
 pub fn add_issue(number: u64, dir: &Path, worker: Option<&str>) -> Result<(), String> {
     let place = Place::find()?;
@@ -262,20 +290,19 @@ pub fn add_issue(number: u64, dir: &Path, worker: Option<&str>) -> Result<(), St
     let project = run::open_enabled(dir, &place.conyard_home)?;
     let issue = publish::read_issue(&project.root, number)?;
     let mut queue = Queue::open(&place.conyard_home)?;
-    let (id, new) = queue.add(&New {
-        project: &project.root,
-        source: "github",
-        source_key: &number.to_string(),
-        contract: &issue.contract,
-        worker,
-        priority: issue.priority,
-    })?;
+    let (id, new, updated) = add_and_look(
+        &mut queue,
+        &New {
+            project: &project.root,
+            source: "github",
+            source_key: &number.to_string(),
+            contract: &issue.contract,
+            worker,
+            priority: issue.priority,
+        },
+    )?;
     queue.set_labels(id, &issue.labels)?;
-    let how = if new { "is now" } else { "is already" };
-    println!(
-        "Issue {number} {how} task {id}, with priority P{}.",
-        issue.priority
-    );
+    println!("{}", issue_line(number, id, issue.priority, new, updated));
     if waiting && new {
         println!("{WAITING}");
     }
@@ -1198,6 +1225,46 @@ mod tests {
             pid: 1,
             started: "x".into(),
         }
+    }
+
+    #[test]
+    fn only_the_call_that_changed_a_task_says_so() {
+        let home = tempfile::tempdir().unwrap();
+        let mut queue = Queue::open(home.path()).unwrap();
+        let mut add = |path: &str| {
+            let text = format!("goal='g'\ndone_when='d'\npaths=['{path}']\nkind='code'\n");
+            let new = New {
+                project: Path::new("/p"),
+                source: "github",
+                source_key: "7",
+                contract: &Contract::parse(&text).unwrap(),
+                worker: None,
+                priority: 2,
+            };
+            let (_, new, updated) = add_and_look(&mut queue, &new).unwrap();
+            (new, updated)
+        };
+        // All within the same second.
+        assert_eq!(add("a"), (true, false));
+        assert_eq!(add("a"), (false, false));
+        assert_eq!(add("b"), (false, true));
+        assert_eq!(add("b"), (false, false));
+    }
+
+    #[test]
+    fn issue_line_says_new_updated_and_unchanged() {
+        assert_eq!(
+            issue_line(7, 3, 2, true, false),
+            "Issue 7 is now task 3, with priority P2."
+        );
+        assert_eq!(
+            issue_line(7, 3, 2, false, true),
+            "Issue 7 is already task 3, with priority P2, and was updated."
+        );
+        assert_eq!(
+            issue_line(7, 3, 2, false, false),
+            "Issue 7 is already task 3, with priority P2, and is unchanged."
+        );
     }
 
     #[test]
