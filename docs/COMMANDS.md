@@ -65,6 +65,7 @@ conyard run task.toml
 ### conyard add
 
 Put a task from a file or from your own GitHub issue into the queue.
+A cancelled task or a rejected GitHub issue can be added again; it becomes queued with the contract given now.
 ```sh
 conyard add task.toml -p 1
 ```

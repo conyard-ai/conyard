@@ -507,12 +507,12 @@ impl Queue {
     }
 
     /// Adds a task, or returns the existing one with the same source. True when new.
-    /// A known task that was cancelled comes back: the same transaction stores the
-    /// new contract, worker and priority, sets the state to queued, clears the
-    /// reason, deletes its old publication and records an event, and returns the
-    /// same id with true. A cancelled github issue records `updated` before
-    /// `added` when its contract changed, and only `added` when it did not. A
-    /// github issue that is queued or
+    /// A known task that was cancelled, or that was rejected on github, comes back:
+    /// the same transaction stores the new contract, worker and priority, sets the
+    /// state to queued, clears the reason, deletes its old publication and records
+    /// an event, and returns the same id with true. A cancelled or rejected github
+    /// issue records `updated` before `added` when its contract changed, and only
+    /// `added` when it did not. A github issue that is queued or
     /// proposed and has no attempt yet, or that is in needs_you even when it has
     /// attempts, takes the new contract, worker and priority when one of them
     /// differs and records an `updated` event, staying in its state; a worker that
@@ -551,15 +551,15 @@ impl Queue {
                 )
                 .map_err(text)?;
             let old_state = State::parse(&old_state)?;
-            if old_state == Cancelled {
-                // A cancelled task is added again with the contract given now.
+            if old_state == Cancelled || (old_state == Rejected && new.source == "github") {
+                // A cancelled task or a rejected github issue is added again with the contract given now.
                 tx.execute(
                     "UPDATE tasks SET contract_json = ?1, worker = ?2, priority = ?3,
                      state = ?4, reason = NULL WHERE id = ?5",
                     params![contract, new.worker, new.priority, Queued.name(), id],
                 )
                 .map_err(text)?;
-                // The old branch and pull request belong to the cancelled attempt.
+                // The old branch and pull request belong to the previous attempt.
                 tx.execute("DELETE FROM publications WHERE task_id = ?1", [id])
                     .map_err(text)?;
                 if new.source == "github" && contract != old_contract {
@@ -1958,6 +1958,75 @@ mod tests {
         assert_eq!(task.state, Queued);
         assert_eq!(task.worker.as_deref(), Some("fix"));
         assert_eq!(task.priority, 5);
+    }
+
+    #[test]
+    fn adding_a_rejected_issue_again_queues_it_with_the_new_contract() {
+        let (_home, mut q) = open();
+        let id = add_again(&mut q, "10", "'a'", None, 2).0;
+        let c = claim(&mut q).unwrap();
+        q.step(&c, Checking).unwrap();
+        q.finish(&c, &ending(Review)).unwrap();
+        q.reserve(id, "conyard/10-a", "c").unwrap();
+        q.record_pull_request(id, "https://github.com/o/r/pull/7")
+            .unwrap();
+        q.decide(id, Rejected, Some("wrong approach")).unwrap();
+        assert_eq!(q.task(id).unwrap().state, Rejected);
+
+        assert_eq!(add_again(&mut q, "10", "'b'", Some("fix"), 5), (id, true));
+        let task = q.task(id).unwrap();
+        assert_eq!(task.state, Queued);
+        assert_eq!(task.reason, None);
+        assert_eq!(task.contract.paths, vec!["b".to_string()]);
+        assert_eq!(task.worker.as_deref(), Some("fix"));
+        assert_eq!(task.priority, 5);
+        assert_eq!(q.publication(id).unwrap(), None);
+        let kinds: Vec<_> = q.events(id).unwrap().into_iter().map(|e| e.1).collect();
+        assert_eq!(
+            kinds,
+            [
+                "added",
+                "running",
+                "checking",
+                "review",
+                "publishing",
+                "pull_request",
+                "rejected",
+                "updated",
+                "added"
+            ]
+        );
+        // It runs again as a new attempt, starting with the new contract.
+        assert_eq!(claim(&mut q).unwrap().n, 2);
+        assert_eq!(q.task(id).unwrap().contract.paths, vec!["b".to_string()]);
+    }
+
+    #[test]
+    fn adding_a_rejected_task_of_another_source_again_changes_nothing() {
+        let (_home, mut q) = open();
+        let id = add(&mut q, "a", "'a'", 2);
+        let c = claim(&mut q).unwrap();
+        q.step(&c, Checking).unwrap();
+        q.finish(&c, &ending(Review)).unwrap();
+        q.decide(id, Rejected, Some("wrong approach")).unwrap();
+        let kinds: Vec<_> = q.events(id).unwrap().into_iter().map(|e| e.1).collect();
+        let again = New {
+            project: Path::new("/p"),
+            source: "test",
+            source_key: "a",
+            contract: &contract("'b'"),
+            worker: Some("fix"),
+            priority: 5,
+        };
+        assert_eq!(q.add(&again).unwrap(), (id, false));
+        let task = q.task(id).unwrap();
+        assert_eq!(task.state, Rejected);
+        assert_eq!(task.reason.as_deref(), Some("wrong approach"));
+        assert_eq!(task.contract.paths, vec!["a".to_string()]);
+        assert_eq!(task.worker, None);
+        assert_eq!(task.priority, 2);
+        let after: Vec<_> = q.events(id).unwrap().into_iter().map(|e| e.1).collect();
+        assert_eq!(after, kinds);
     }
 
     #[test]
