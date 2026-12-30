@@ -1,6 +1,7 @@
 //! The engine of Conyard: it runs tasks, keeps agents locked in, and proves results.
 //! It must never depend on the web page or the command line.
 
+pub mod breaks;
 pub mod check;
 pub mod direct;
 pub mod doctor;
