@@ -61,7 +61,8 @@ impl Tools for Desk {
     }
 }
 
-type AskModel<'a> = Box<dyn Fn(&Value, Duration) -> Result<Value, Failure> + 'a>;
+/// The request, its time limit, and whether it should stop before that.
+type AskModel<'a> = Box<dyn Fn(&Value, Duration, &dyn Fn() -> bool) -> Result<Value, Failure> + 'a>;
 /// True and a text when the checks pass, false and what failed when not.
 type Check<'a> = Box<dyn Fn() -> Result<(bool, String), String> + 'a>;
 
@@ -199,7 +200,12 @@ impl Own<'_> {
         loop {
             // At least a moment, so that the limit itself is told and not a lost connection.
             let limit = self.silence.min(left()).max(Duration::from_secs(1));
-            let failure = match (self.ask_model)(body, limit) {
+            let answer = (self.ask_model)(body, limit, self.told_to_stop);
+            // A stop ends the request itself, so whatever came back does not count.
+            if (self.told_to_stop)() {
+                return Ok(Err(Stop::Told));
+            }
+            let failure = match answer {
                 Ok(answer) => return Ok(Ok(answer)),
                 Err(failure) => failure,
             };
@@ -382,7 +388,7 @@ mod tests {
     ) -> Own<'a> {
         Own {
             model: "made-up".into(),
-            ask_model: Box::new(|body, _| {
+            ask_model: Box::new(|body, _, _| {
                 asked.borrow_mut().push(body.clone());
                 answers.borrow_mut().pop().expect("no more answers")
             }),
@@ -577,5 +583,24 @@ mod tests {
         agent.start("t", &mut progress).unwrap();
         let sent = asked.borrow()[1].to_string();
         assert!(sent.contains("1 of 3 checks FAILED.") && sent.contains("1 is not 2"));
+    }
+
+    #[test]
+    fn a_stop_during_an_answer_ends_the_request_and_drops_the_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let (none, asked) = (RefCell::default(), RefCell::default());
+        let stopped = std::sync::atomic::AtomicBool::new(false);
+        let told = || stopped.load(Ordering::Relaxed);
+        let mut agent = own(&dir, &none, &asked);
+        agent.told_to_stop = &told;
+        agent.ask_model = Box::new(|_, _, stop| {
+            assert!(!stop());
+            stopped.store(true, Ordering::Relaxed);
+            assert!(stop(), "the request does not hear of the stop");
+            says("too late")
+        });
+        let mut progress = Progress::default();
+        assert_eq!(agent.start("t", &mut progress), Ok(Stop::Told));
+        assert!(!dir.path().join("events.jsonl").exists());
     }
 }
