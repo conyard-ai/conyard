@@ -4,7 +4,12 @@ use conyard_engine::{
     intake::Contract,
     queue::{Claim, Ending, New, Owner, Queue, State},
 };
-use std::{path::Path, process::Command};
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 struct Home(tempfile::TempDir);
 
@@ -17,13 +22,29 @@ impl Home {
         Queue::open(&self.0.path().join("conyard")).unwrap()
     }
 
+    fn call(&self, args: &[&str]) -> std::process::Output {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_conyard"));
+        cmd.args(args)
+            .env("HOME", self.0.path())
+            .env("CONYARD_HOME", self.0.path().join("conyard"));
+        let bin = self.0.path().join("bin");
+        if bin.is_dir() {
+            cmd.env(
+                "PATH",
+                format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+            );
+        }
+        cmd.output().unwrap()
+    }
+
     fn conyard(&self, args: &[&str]) -> String {
-        let out = Command::new(env!("CARGO_BIN_EXE_conyard"))
-            .args(args)
-            .env("CONYARD_HOME", self.0.path().join("conyard"))
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{args:?}: {:?}", out.status);
+        let out = self.call(args);
+        assert!(
+            out.status.success(),
+            "{args:?}: {:?}: {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
         String::from_utf8_lossy(&out.stdout).into_owned()
     }
 }
@@ -225,4 +246,158 @@ fn reasons_says_nothing_stopped_on_an_empty_queue() {
         home.conyard(&["list", "--reasons"]),
         "Nothing stopped in the last 30 days.\n"
     );
+}
+
+/// An enabled git project, a task file, and a local worker whose provider is missing
+/// in `opencode.json`, so it only does not answer.
+fn silent_setup(home: &Home) -> (PathBuf, PathBuf) {
+    let root = home.0.path().join("project");
+    fs::create_dir_all(root.join(".conyard")).unwrap();
+    fs::write(
+        root.join(".conyard/project.toml"),
+        "checks = ['true']\ntest_format = 'none'\n",
+    )
+    .unwrap();
+    let git = |args: &[&str]| {
+        let ok = Command::new("git")
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@localhost",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+            ])
+            .args(args)
+            .current_dir(&root)
+            .status()
+            .unwrap();
+        assert!(ok.success());
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "x"]);
+    let task = home.0.path().join("task.toml");
+    fs::write(&task, "goal='g'\ndone_when='d'\nkind='code'\npaths=['a']\n").unwrap();
+    fs::create_dir_all(home.0.path().join("conyard")).unwrap();
+    fs::write(
+        home.0.path().join("conyard/settings.toml"),
+        "[[workers]]\nname='silent'\ncli='opencode'\nmodel='no-such-provider/m'\nlocal=true\n",
+    )
+    .unwrap();
+    home.conyard(&["enable", "--yes", "--project", root.to_str().unwrap()]);
+    (root, task)
+}
+
+#[test]
+fn add_queues_a_task_for_a_silent_worker() {
+    let home = Home::new();
+    let (root, task) = silent_setup(&home);
+    let out = home.conyard(&[
+        "add",
+        task.to_str().unwrap(),
+        "--worker",
+        "silent",
+        "--project",
+        root.to_str().unwrap(),
+    ]);
+    assert!(
+        out.contains("The worker does not answer now, so the task waits."),
+        "{out}"
+    );
+    assert!(out.contains("Task 1 is queued"), "{out}");
+    let tasks = home.queue().tasks().unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].state, State::Queued);
+
+    // Added again, nothing new waits, so only the present state is told.
+    let task = task.to_str().unwrap();
+    let root = root.to_str().unwrap();
+    let again = home.conyard(&["add", task, "--worker", "silent", "--project", root]);
+    assert!(again.contains("already task 1"), "{again}");
+    assert!(!again.contains("so the task waits"), "{again}");
+    assert_eq!(tasks[0].worker.as_deref(), Some("silent"));
+}
+
+#[test]
+fn add_refuses_an_unknown_worker_and_run_ends_with_a_silent_one() {
+    let home = Home::new();
+    let (root, task) = silent_setup(&home);
+    let (root, task) = (root.to_str().unwrap(), task.to_str().unwrap());
+
+    let unknown = home.call(&["add", task, "--worker", "nobody", "--project", root]);
+    assert_eq!(unknown.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&unknown.stderr).contains("not an approved worker"));
+    assert!(home.queue().tasks().unwrap().is_empty());
+
+    let run = home.call(&["run", task, "--worker", "silent", "--project", root]);
+    assert_eq!(run.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&run.stderr).contains("silent does not answer"));
+    assert!(home.queue().tasks().unwrap().is_empty());
+}
+
+/// A stand-in for `gh` that answers with one issue owned by the user.
+fn fake_issue(home: &Home, body: &str) {
+    let bin = home.0.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(
+        bin.join("gh"),
+        "#!/bin/sh\nhere=$(dirname \"$0\")\n\
+         if [ \"$1 $2\" = 'api user' ]; then echo me; else cat \"$here/issue.json\"; fi\n",
+    )
+    .unwrap();
+    fs::set_permissions(bin.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        bin.join("issue.json"),
+        format!(r#"{{"author":{{"login":"me"}},"state":"OPEN","body":{body:?},"labels":[]}}"#),
+    )
+    .unwrap();
+}
+
+#[test]
+fn add_issue_queues_a_task_for_a_silent_worker_and_refuses_unknown() {
+    let home = Home::new();
+    let (root, _) = silent_setup(&home);
+    fake_issue(
+        &home,
+        "```toml\ngoal='g'\ndone_when='d'\nkind='code'\npaths=['a']\n```\n",
+    );
+    let root = root.to_str().unwrap();
+    let call = |args: &[&str]| {
+        let out = home.call(args);
+        let text = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+        (out.status.success(), text.into_owned())
+    };
+
+    let (ok, out) = call(&[
+        "add",
+        "--issue",
+        "7",
+        "--worker",
+        "silent",
+        "--project",
+        root,
+    ]);
+    assert!(
+        ok && out.contains("The worker does not answer now, so the task waits."),
+        "{out}"
+    );
+    assert!(out.contains("task 1"), "{out}");
+    let tasks = home.queue().tasks().unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].worker.as_deref(), Some("silent"));
+
+    let (ok, out) = call(&[
+        "add",
+        "--issue",
+        "8",
+        "--worker",
+        "nobody",
+        "--project",
+        root,
+    ]);
+    assert!(!ok && out.contains("not an approved worker"), "{out}");
+    assert_eq!(home.queue().tasks().unwrap().len(), 1);
 }
