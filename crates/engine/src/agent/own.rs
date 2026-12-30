@@ -231,7 +231,8 @@ impl Own<'_> {
             Ok(if passed {
                 "All checks pass.".into()
             } else {
-                both_ends(&text)
+                // Already short, and each failed check has its own part with its end.
+                text
             })
         } else {
             self.tools.borrow_mut().ask(&call.name, &call.arguments)?
@@ -306,21 +307,6 @@ fn offered() -> Vec<Tool> {
 fn asked_to_wait(headers: &[(String, String)]) -> Option<Duration> {
     let (_, value) = headers.iter().find(|(name, _)| name == "retry-after")?;
     value.trim().parse().ok().map(Duration::from_secs)
-}
-
-/// The beginning and the end of what failed. A compiler tells the first and most important
-/// mistake at the beginning, but a test run tells the reasons only after all its tests.
-fn both_ends(text: &str) -> String {
-    const START: usize = 2000;
-    const END: usize = 4000;
-    if text.len() <= START + END {
-        return text.into();
-    }
-    let start = &text[..text.floor_char_boundary(START)];
-    let start = start.rsplit_once('\n').map_or(start, |(whole, _)| whole);
-    let end = &text[text.ceil_char_boundary(text.len() - END)..];
-    let end = end.split_once('\n').map_or(end, |(_, whole)| whole);
-    format!("{start}\n[middle left out]\n{end}")
 }
 
 /// Leaves out old results of tools once the conversation is longer than `room`. All at once
@@ -557,11 +543,6 @@ mod tests {
         for message in &talk[2..6] {
             assert!(matches!(message, Message::Tool { result, .. } if result == LEFT_OUT));
         }
-        let long = "line ä\n".repeat(2_000);
-        let part = both_ends(&long);
-        assert!(part.len() < 6_100 && part.contains("\n[middle left out]\nline"));
-        assert_eq!(both_ends("short"), "short");
-        assert!(both_ends(&"ä".repeat(9_000)).contains("[middle left out]"));
     }
 
     #[test]
@@ -588,7 +569,7 @@ mod tests {
         let asked = RefCell::default();
         let mut agent = own(&dir, &answers, &asked);
         agent.check = Box::new(|| {
-            let passed = "test some::name ... ok\n".repeat(1_000);
+            let passed = "test some::name ... ok\n".repeat(300);
             let text = format!("1 of 3 checks FAILED.\n{passed}panicked: 1 is not 2\n");
             Ok((false, text))
         });
@@ -596,6 +577,5 @@ mod tests {
         agent.start("t", &mut progress).unwrap();
         let sent = asked.borrow()[1].to_string();
         assert!(sent.contains("1 of 3 checks FAILED.") && sent.contains("1 is not 2"));
-        assert!(sent.len() < 12_000, "{}", sent.len());
     }
 }
