@@ -2,6 +2,7 @@
 //! Never writes task state or creates files (docs/UI.md layers).
 
 use crate::{
+    grades,
     queue::{self, Queue},
     settings::Settings,
 };
@@ -47,6 +48,8 @@ pub struct Attempt {
     pub tokens_out: u64,
     pub result_reason: Option<String>,
     pub flags: Vec<String>,
+    /// The report card of a verified result; nothing when it was not verified.
+    pub card: Option<Vec<grades::Entry>>,
     pub checks: Vec<Check>,
     pub steps: Vec<Step>,
     /// True when the database knows an attempt but its `runs/<task>/<n>` folder is gone.
@@ -264,6 +267,9 @@ pub fn read(conyard_home: &Path, id: i64) -> Result<Story, String> {
         }
         let steps = parse_steps(&log, row);
         let checks = parse_checks(&check_log);
+        let card = result
+            .as_ref()
+            .and_then(|r| grades::card(&task.contract, r));
         for step in &steps {
             entries.push(Entry {
                 at: step.at,
@@ -303,6 +309,7 @@ pub fn read(conyard_home: &Path, id: i64) -> Result<Story, String> {
                         .collect()
                 })
                 .unwrap_or_default(),
+            card,
             checks,
             steps,
             logs_removed,
@@ -786,6 +793,55 @@ mod tests {
         assert!(s.attempts[0].steps.is_empty());
         assert_eq!(s.attempts[0].checks.len(), 1);
         assert!(!s.attempts[0].checks[0].passed);
+    }
+
+    #[test]
+    fn a_verified_result_carries_a_report_card_and_an_unverified_one_none() {
+        let home = tempfile::tempdir().unwrap();
+        let mut q = Queue::open(home.path()).unwrap();
+        let id = add(&mut q, "129");
+        let first = claim(&mut q, id);
+        finish(&mut q, &first, queue::State::NeedsYou, 1, None);
+        // A second attempt follows after the user sends it back to the queue.
+        q.decide(id, queue::State::Queued, None).unwrap();
+        let second = claim(&mut q, id);
+        finish(&mut q, &second, queue::State::Review, 2, None);
+        drop(q);
+
+        for (n, verified) in [(1, false), (2, true)] {
+            let dir = home
+                .path()
+                .join("runs")
+                .join(id.to_string())
+                .join(n.to_string());
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(
+                dir.join("result.json"),
+                json!({ "verified": verified, "flags": [] }).to_string(),
+            )
+            .unwrap();
+        }
+
+        let s = read(home.path(), id).unwrap();
+        assert!(s.attempts[0].card.is_none());
+        let card = s.attempts[1].card.as_ref().unwrap();
+        let got: Vec<(&str, &str)> = card
+            .iter()
+            .map(|e| (e.area.name(), e.grade.name()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("goal", "weak"),
+                ("existing behaviour", "proven"),
+                ("scope", "proven"),
+                ("code quality", "not checked"),
+                ("secrets", "weak"),
+                ("security", "not checked"),
+                ("independent review", "not checked"),
+            ]
+        );
+        assert_eq!(grades::summary(card), (Some(grades::Grade::Weak), 3));
     }
 
     #[test]

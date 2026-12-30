@@ -76,6 +76,7 @@ mod tests {
                     },
                 ],
                 steps: Vec::new(),
+                card: None,
                 logs_removed: false,
             }],
             entries: Vec::new(),
