@@ -2,6 +2,7 @@
 //! Fixed wordings come from run.rs, runner.rs, verify.rs, work.rs and refusal.rs;
 //! an unknown wording is counted as other, never shown back.
 
+pub mod step_ins;
 use crate::{queue::Queue, run::Place};
 use std::{
     collections::BTreeMap,
