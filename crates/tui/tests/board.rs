@@ -326,3 +326,20 @@ fn state_colors_and_dots_follow_ui_md() {
         assert_eq!(b[(x, y)].fg, *color, "title {}", TITLES[*i]);
     }
 }
+
+#[test]
+fn board_ends_at_widths_one_two_three_and_ten() {
+    let long = "Refactor the checkout pricing engine so tax rounding is stable across currencies and coupons";
+    let data = Overview {
+        cards: vec![card(7, State::Queued, long)],
+        workers: Vec::new(),
+    };
+    for w in [1, 2, 3, 10] {
+        let text = screen(w, 5, &data, Some(7));
+        assert!(
+            text.lines().all(|l| l.chars().all(|c| !c.is_control())),
+            "width {w}"
+        );
+    }
+    assert!(screen(10, 5, &data, Some(7)).contains("Queued (1)"));
+}

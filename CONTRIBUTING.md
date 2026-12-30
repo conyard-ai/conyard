@@ -48,6 +48,26 @@ Record a finding as an issue first, before you start work.
 Solve each issue in its own task, with its own check, in order of priority.
 Only something that blocks everybody may be fixed at once, and it still gets its issue.
 
+## Changelog
+
+A change needs a line in [CHANGELOG.md](CHANGELOG.md) when a user of Conyard can notice it: a new command or option, a result that differs, a fault fixed, or a guard made stronger. Parts that exist in the code but cannot be used yet get no line.
+
+No line is needed for tests, for refactoring that keeps the behaviour, and for the project's own workflows, such as CI, scripts and release steps.
+
+Write one sentence from the view of the user, never from the view of the code. Name what the user gets or is spared, not the files that changed. Put the line under `## [Unreleased]` in the fitting group: `Added`, `Changed`, `Fixed` or `Security`, in the pull request that makes the change. Give the number of the issue or pull request as a link, `([#123])`, with its address at the bottom of CHANGELOG.md where the other links are.
+
+Good, a line under Added:
+
+```md
+- `conyard list --open` leaves out finished tasks. ([#153])
+```
+
+Bad: it talks about the code, and describes work that needs no line at all:
+
+```md
+- Refactored the queue module and added tests for `apply`. ([#123])
+```
+
 ## The right size
 
 One task changes one behaviour, that one sentence can describe. It touches one to three files with their tests, about 100 to 200 lines, and has at most five things to prove. In our runs, changes over 400 lines were never accepted, and smaller ones failed mostly because their task left something out.

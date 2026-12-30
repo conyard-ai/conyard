@@ -2,7 +2,7 @@
 {% block content %}
 <div class="view-head">
   <h1>Board</h1>
-  <span class="hint">Amber marks active work and what needs you.</span>
+  <span class="hint">Blue is working, amber needs you.</span>
   <span class="head-counts">
     <span class="tag">{{ board.active }} running</span>
     <span class="tag{% if board.needs_you > 0 %} flag{% endif %}">{{ board.needs_you }} need you</span>

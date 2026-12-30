@@ -6,7 +6,11 @@ mod worker;
 
 use clap::{Parser, Subcommand};
 use conyard_engine::{
-    check, doctor, keycmd, project, queue::State, reasons, review, run, settings, setup, work,
+    check, doctor,
+    ideas::IdeaState,
+    keycmd, project,
+    queue::{Queue, State},
+    reasons, review, run, settings, setup, work,
 };
 use conyard_web::server;
 use std::{
@@ -182,6 +186,21 @@ enum Command {
         #[arg(long)]
         reasons: bool,
     },
+    /// Write an idea down, or mark one as done
+    Idea {
+        /// The idea, in your own words
+        #[arg(required_unless_present = "done", conflicts_with = "done", num_args = 1..)]
+        text: Vec<String>,
+        /// Mark an idea as done
+        #[arg(long, value_name = "NUMBER")]
+        done: Option<i64>,
+    },
+    /// List the open ideas
+    Ideas {
+        /// Also show done and planned ideas, with their state
+        #[arg(long)]
+        all: bool,
+    },
     /// Show one task and what happened to it
     Show { id: i64 },
     /// Put a proven patch into the project's files
@@ -288,6 +307,11 @@ fn main() -> ExitCode {
             work::list()
         }
         .map(|()| true),
+        Command::Idea { text, done } => match done {
+            Some(id) => idea_done(id),
+            None => idea_add(&text.join(" ")),
+        },
+        Command::Ideas { all } => ideas(all),
         Command::Show { id } => work::show(id).map(|()| true),
         Command::Apply { id } => work::apply(id).map(|()| true),
         Command::Reject { id, why } => {
@@ -351,6 +375,63 @@ async fn web(port: u16, show_token: bool) -> Result<bool, String> {
     }
     server::start(&home, port).await?;
     Ok(true)
+}
+
+fn idea_queue() -> Result<Queue, String> {
+    Queue::open(&run::Place::find()?.conyard_home)
+}
+
+fn idea_add(text: &str) -> Result<bool, String> {
+    let id = idea_queue()?.add_idea(text)?;
+    println!("{id}");
+    Ok(true)
+}
+
+fn idea_done(id: i64) -> Result<bool, String> {
+    idea_queue()?.change_idea_state(id, IdeaState::Done)?;
+    println!("Idea #{id} done.");
+    Ok(true)
+}
+
+fn ideas(all: bool) -> Result<bool, String> {
+    let list: Vec<_> = idea_queue()?
+        .list_ideas()?
+        .into_iter()
+        .filter(|i| all || i.state == IdeaState::Open)
+        .collect();
+    if list.is_empty() {
+        println!(
+            "{}",
+            if all {
+                "No ideas yet."
+            } else {
+                "No open ideas."
+            }
+        );
+        return Ok(true);
+    }
+    if all {
+        println!("{:>4}  {:<7}  IDEA", "ID", "STATE");
+        for idea in list {
+            println!(
+                "{:>4}  {:<7}  {}",
+                idea.id,
+                idea.state.name(),
+                first_line(&idea.text)
+            );
+        }
+    } else {
+        for idea in list {
+            println!("{:>4}  {}", idea.id, first_line(&idea.text));
+        }
+    }
+    Ok(true)
+}
+
+/// Without control characters, which could move the cursor or clear the screen.
+fn first_line(text: &str) -> String {
+    let line = text.lines().next().unwrap_or("").trim();
+    line.chars().filter(|c| !c.is_control()).collect()
 }
 
 fn status() -> Result<bool, String> {

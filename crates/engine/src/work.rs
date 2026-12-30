@@ -127,11 +127,25 @@ fn hint_line(contract: &Contract) -> Option<String> {
     contract.size_hint().map(|hint| format!("Hint: {hint}"))
 }
 
+/// One more line after adding a task whose worker only does not answer.
+const WAITING: &str = "The worker does not answer now, so the task waits.";
+
+/// Checks the worker of a new task. True only when it just does not answer, so the
+/// task may wait in the queue; any other problem refuses the add.
+fn worker_waits(place: &Place, worker: Option<&str>) -> Result<bool, String> {
+    match place.worker_or_later(worker) {
+        Ok(_) => Ok(false),
+        Err(None) => Ok(true),
+        Err(Some(why)) => Err(why),
+    }
+}
+
 /// `conyard add`
 pub fn add(file: &Path, dir: &Path, worker: Option<&str>, priority: i64) -> Result<(), String> {
     let place = Place::find()?;
+    let waiting = worker_waits(&place, worker)?;
     let mut queue = Queue::open(&place.conyard_home)?;
-    let (contract, project) = read(&place, file, dir, worker)?;
+    let (contract, project) = read(file, dir, &place.conyard_home)?;
     let key = serde_json::to_string(&contract).map_err(|e| e.to_string())?;
     let (id, new) = queue.add(&New {
         project: &project.root,
@@ -147,6 +161,9 @@ pub fn add(file: &Path, dir: &Path, worker: Option<&str>, priority: i64) -> Resu
     } else {
         println!("This is already task {id}, and it is {state}.");
     }
+    if waiting && new {
+        println!("{WAITING}");
+    }
     if let Some(line) = hint_line(&contract) {
         println!("{line}");
     }
@@ -156,7 +173,7 @@ pub fn add(file: &Path, dir: &Path, worker: Option<&str>, priority: i64) -> Resu
 /// `conyard add --issue`
 pub fn add_issue(number: u64, dir: &Path, worker: Option<&str>) -> Result<(), String> {
     let place = Place::find()?;
-    place.worker(worker)?;
+    let waiting = worker_waits(&place, worker)?;
     let project = run::open_enabled(dir, &place.conyard_home)?;
     let issue = publish::read_issue(&project.root, number)?;
     let mut queue = Queue::open(&place.conyard_home)?;
@@ -174,6 +191,9 @@ pub fn add_issue(number: u64, dir: &Path, worker: Option<&str>) -> Result<(), St
         "Issue {number} {how} task {id}, with priority P{}.",
         issue.priority
     );
+    if waiting && new {
+        println!("{WAITING}");
+    }
     if let Some(line) = hint_line(&issue.contract) {
         println!("{line}");
     }
@@ -201,7 +221,8 @@ pub fn sync() -> Result<(), String> {
 /// `conyard run`: adds a task and works on it right away. True when it is proven.
 pub fn run(file: &Path, dir: &Path, worker: Option<&str>) -> Result<bool, String> {
     let place = Place::find()?;
-    let (contract, project) = read(&place, file, dir, worker)?;
+    place.worker(worker)?;
+    let (contract, project) = read(file, dir, &place.conyard_home)?;
     let mut queue = ready(&place)?;
     let owner = owner().map_err(blocked_why)?;
     let (id, _) = queue.add(&New {
@@ -331,17 +352,11 @@ fn publish_proven(place: &Place, queue: &mut Queue) -> Result<(), String> {
     Ok(())
 }
 
-fn read(
-    place: &Place,
-    file: &Path,
-    dir: &Path,
-    worker: Option<&str>,
-) -> Result<(Contract, Project), String> {
-    place.worker(worker)?;
+fn read(file: &Path, dir: &Path, conyard_home: &Path) -> Result<(Contract, Project), String> {
     let text =
         fs::read_to_string(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
     let contract = Contract::parse(&text)?;
-    let project = run::open_enabled(dir, &place.conyard_home)?;
+    let project = run::open_enabled(dir, conyard_home)?;
     Ok((contract, project))
 }
 
@@ -495,10 +510,7 @@ fn next(
                 Ok(worker) => worker,
                 Err(Some(why)) => return Err(Blocked::Ask(why)),
                 Err(None) => {
-                    let why = format!(
-                        "{} does not answer. Is it running?",
-                        name.unwrap_or("the worker")
-                    );
+                    let why = run::silent_why(name, None);
                     let tries = Queue::open_read_only(&place.conyard_home)
                         .map_err(Blocked::Ask)?
                         .postponements(task.id)
@@ -1138,6 +1150,47 @@ mod tests {
     }
 
     #[test]
+    fn adding_waits_only_when_the_named_worker_is_silent() {
+        let mut f = Fixture::new();
+        // A local worker with no provider configured does not answer.
+        f.place.settings =
+            toml::from_str("[[workers]]\nname='mine'\ncli='opencode'\nmodel='a/b'\nlocal=true\n")
+                .unwrap();
+        assert_eq!(worker_waits(&f.place, Some("mine")), Ok(true));
+        assert!(
+            worker_waits(&f.place, Some("nobody"))
+                .unwrap_err()
+                .contains("not an approved worker")
+        );
+        assert_eq!(worker_waits(&f.place, None), Ok(true), "none answers");
+
+        // A refused login is not silence.
+        fs::write(
+            f.place.home.join("opencode.json"),
+            r#"{"providers":{"a":{"settings":{"baseURL":"http://127.0.0.1:9","apiKey":"bad\nkey"}}}}"#,
+        )
+        .unwrap();
+        assert!(
+            worker_waits(&f.place, Some("mine"))
+                .unwrap_err()
+                .contains("refused the login")
+        );
+
+        // A worker that cannot run tasks, and a ready one, are not silence either.
+        f.place.settings = toml::from_str(
+            "[[workers]]\nname='direct'\ncli='opencode'\nmodel='a/b'\ndirect=true\n\
+             [[workers]]\nname='hosted'\ncli='opencode'\nmodel='c/d'\n",
+        )
+        .unwrap();
+        assert!(
+            worker_waits(&f.place, Some("direct"))
+                .unwrap_err()
+                .contains("cannot run tasks yet")
+        );
+        assert_eq!(worker_waits(&f.place, Some("hosted")), Ok(false));
+    }
+
+    #[test]
     fn a_silent_named_worker_waits_in_the_queue_and_tries_again() {
         let mut f = Fixture::new();
         // A local worker with no provider configured does not answer.
@@ -1171,6 +1224,26 @@ mod tests {
         };
         assert!(why.contains("tried 8 times in a row"), "{why}");
         assert_eq!(f.queue.task(id).unwrap().state, State::NeedsYou);
+    }
+
+    #[test]
+    fn a_task_for_any_worker_waits_too_and_only_is_the_worker_then() {
+        let mut f = Fixture::new();
+        f.place.settings =
+            toml::from_str("[[workers]]\nname='mine'\ncli='opencode'\nmodel='a/b'\nlocal=true\n")
+                .unwrap();
+        for (key, only, words) in [
+            ("any", None, "no worker answers"),
+            ("only", Some("mine"), "mine does not answer"),
+        ] {
+            let id = f.add_for(key, None);
+            let blocked = next(&f.place, &mut f.queue, &test_owner(), Some(id), only).unwrap_err();
+            let Blocked::Later(why, _) = blocked else {
+                panic!("it should wait: {blocked:?}");
+            };
+            assert!(why.contains(words), "{why}");
+            assert_eq!(f.queue.task(id).unwrap().state, State::Queued);
+        }
     }
 
     #[test]

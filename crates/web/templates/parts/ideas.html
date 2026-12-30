@@ -1,0 +1,40 @@
+<form class="ideas-add" method="post" action="/ideas">
+  <label class="visually-hidden" for="ideas-text">New idea</label>
+  <input id="ideas-text" class="ideas-field" type="text" name="text" maxlength="{{ ideas.max_text }}" placeholder="Write an idea…" required>
+  <button type="submit" class="btn btn--primary">Add</button>
+</form>
+{% if ideas.open.is_empty() && ideas.planned.is_empty() && ideas.done.is_empty() %}
+<p class="ideas-empty" role="status">{{ ideas.empty }}</p>
+{% else %}
+<ul class="ideas-list">
+  {% for row in ideas.open %}
+  <li class="ideas-row" data-id="{{ row.id }}" data-state="{{ row.state }}">
+    <form class="ideas-check-form" method="post" action="{{ row.action }}"><button type="submit" class="ideas-check" aria-label="{{ row.name }}">{% if row.done %}✓{% endif %}</button></form>
+    <span class="ideas-id mono">#{{ row.id }}</span><span class="ideas-text">{{ row.text }}</span>
+    <time data-unix="{{ row.date }}">{{ row.label }}</time>
+  </li>
+  {% endfor %}
+  {% for row in ideas.planned %}
+  <li class="ideas-row" data-id="{{ row.id }}" data-state="{{ row.state }}">
+    <form class="ideas-check-form" method="post" action="{{ row.action }}"><button type="submit" class="ideas-check" aria-label="{{ row.name }}">{% if row.done %}✓{% endif %}</button></form>
+    <span class="ideas-id mono">#{{ row.id }}</span><span class="ideas-text">{{ row.text }}</span>
+    <span class="badge badge--amber">Planned</span>
+    <time data-unix="{{ row.date }}">{{ row.label }}</time>
+  </li>
+  {% endfor %}
+</ul>
+{% if !ideas.done.is_empty() %}
+<details class="ideas-done">
+  <summary>Done ({{ ideas.done.len() }})</summary>
+  <ul class="ideas-list">
+    {% for row in ideas.done %}
+    <li class="ideas-row" data-id="{{ row.id }}" data-state="{{ row.state }}">
+      <form class="ideas-check-form" method="post" action="{{ row.action }}"><button type="submit" class="ideas-check" aria-label="{{ row.name }}">{% if row.done %}✓{% endif %}</button></form>
+      <span class="ideas-id mono">#{{ row.id }}</span><span class="ideas-text">{{ row.text }}</span>
+      <time data-unix="{{ row.date }}">{{ row.label }}</time>
+    </li>
+    {% endfor %}
+  </ul>
+</details>
+{% endif %}
+{% endif %}

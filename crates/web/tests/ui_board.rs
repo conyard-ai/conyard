@@ -787,6 +787,33 @@ fn a_working_chip_breathes_in_work_colour_and_a_waiting_one_does_not() {
 }
 
 #[test]
+fn chip_tags_never_wrap_and_a_long_worker_name_is_cut_with_an_ellipsis() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let css = std::fs::read_to_string(dir.join("assets/board.css")).unwrap();
+    let html = board::page(&fixture()).unwrap();
+    let rule = |selector: &str| {
+        css.split('}')
+            .find(|r| r.contains(selector))
+            .unwrap_or_else(|| panic!("missing {selector}"))
+    };
+    // The tier tag and the state word stay whole; the worker name gives way.
+    for selector in [".chip .tier", ".chip .state"] {
+        let r = rule(selector);
+        assert!(r.contains("white-space: nowrap"), "{r}");
+        assert!(r.contains("flex: none"), "{r}");
+    }
+    let name = rule(".chip .wname");
+    assert!(
+        name.contains("white-space: nowrap")
+            && name.contains("overflow: hidden")
+            && name.contains("text-overflow: ellipsis"),
+        "{name}"
+    );
+    // The subtitle names the two colours the board really uses.
+    assert!(html.contains("Blue is working, amber needs you."), "{html}");
+}
+
+#[test]
 fn card_edge_and_dot_colours_come_from_state_tokens() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let board = std::fs::read_to_string(dir.join("assets/board.css")).unwrap();

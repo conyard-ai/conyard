@@ -113,6 +113,22 @@ fn until_sets_the_end_of_that_day_in_utc() {
 }
 
 #[test]
+fn the_leap_year_rule_needs_the_century_check() {
+    let home = Home::new();
+    let before = home.limits("fast");
+    // 2100 divides by 4 but not by 400: not a leap year, so 02-29 is refused.
+    let why = home.refuse(&["worker", "fast", "--until", "2100-02-29"]);
+    assert!(!why.is_empty());
+    assert_eq!(home.limits("fast"), before, "2100-02-29 changed the limits");
+    // 2400 divides by 400: a leap year, so 02-29 is a real date.
+    let out = home.ok(&["worker", "fast", "--until", "2400-02-29"]);
+    assert!(out.contains("end date: 2400-02-29"), "{out}");
+    // A plain date in a non-leap year is shown as given.
+    let out = home.ok(&["worker", "fast", "--until", "2099-12-31"]);
+    assert!(out.contains("end date: 2099-12-31"), "{out}");
+}
+
+#[test]
 fn requests_and_tokens_set_the_budget_and_clear_removes_all_limits() {
     let home = Home::new();
     let out = home.ok(&["worker", "fast", "--requests", "12", "--tokens", "500"]);
