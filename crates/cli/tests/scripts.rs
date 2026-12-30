@@ -63,8 +63,27 @@ fn a_script_with_a_syntax_error_fails_the_check() {
     let out = check_js(dir.path(), true, &["one.js", "bad.js", "two.js"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&out.stderr).contains("Syntax error in bad.js"));
-    // Without names it finds the scripts of the board by itself.
-    assert!(check_js(dir.path(), true, &[]).status.success());
+    // Without names it finds the scripts of the board by itself, from every folder.
+    fs::write(&node, "#!/bin/bash\necho \"parsed $2\"\n").unwrap();
+    let scripts = script("");
+    for (name, from) in [
+        (script("check-js.sh"), dir.path()),
+        (PathBuf::from("check-js.sh"), scripts.as_path()),
+        (PathBuf::from("./check-js.sh"), scripts.as_path()),
+    ] {
+        let out = Command::new("/bin/bash")
+            .arg(&name)
+            .current_dir(from)
+            .env("PATH", dir.path())
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{name:?}: {out:?}");
+        assert!(
+            text.contains("parsed crates/web/assets/board.js"),
+            "{name:?}: {text}"
+        );
+    }
 }
 
 #[test]
