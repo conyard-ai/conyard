@@ -592,7 +592,7 @@ fn turns(
     };
     // Checks run on a copy, so what they write never lands in the result.
     let answer = || {
-        let copy = job.ws.snapshot("asked")?;
+        let copy = (job.ws).snapshot_keeping("asked", &job.config.keep_builds)?;
         let tmp = job.ws.root.join("asked-tmp");
         if let Some(text) = check::tidy(job.config, &job.place.home, &copy, &tmp)? {
             return Ok(Report {

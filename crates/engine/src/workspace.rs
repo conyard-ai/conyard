@@ -10,11 +10,12 @@ use std::{
     time::Duration,
 };
 
-/// Copies folders and links as they are. On a Mac the copies share their storage.
+/// Copies folders and links as they are, with the times of the files, by which build tools see
+/// what changed. On a Mac the copies share their storage.
 const COPY: &str = if cfg!(target_os = "macos") {
-    "-cRP"
+    "-cRPp"
 } else {
-    "-RP"
+    "-RPp"
 };
 
 const LIMIT: Duration = Duration::from_secs(120);
@@ -303,6 +304,35 @@ impl Drop for Workspace {
     }
 }
 
+impl Workspace {
+    /// The same copy as `snapshot`, but the folders in `keep` stay from the copy before, such as
+    /// what a build tool made. So the next check builds only what changed. Only for checks that
+    /// an agent asks for: the proof always starts from nothing.
+    pub fn snapshot_keeping(&self, name: &str, keep: &[String]) -> Result<PathBuf, String> {
+        let (old, aside) = (self.root.join(name), self.root.join(format!("{name}-kept")));
+        remove(&aside)?;
+        fs::create_dir(&aside).map_err(|e| format!("cannot keep a build: {e}"))?;
+        // A link instead of a folder is not kept: it could lead somewhere else.
+        let real = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
+        // A build that cannot be kept only costs time, so no error here stops the check.
+        for (n, folder) in keep.iter().enumerate() {
+            if real(&old) && real(&old.join(folder)) {
+                let _ = fs::rename(old.join(folder), aside.join(n.to_string()));
+            }
+        }
+        let new = self.snapshot(name)?;
+        for (n, folder) in keep.iter().enumerate() {
+            // What the agent wrote there itself comes first.
+            let (from, to) = (aside.join(n.to_string()), new.join(folder));
+            if real(&from) && fs::symlink_metadata(&to).is_err() {
+                let _ = fs::rename(from, to);
+            }
+        }
+        remove(&aside)?;
+        Ok(new)
+    }
+}
+
 /// Removes a file, link or folder, without following links.
 pub fn remove(path: &Path) -> Result<(), String> {
     let result = match fs::symlink_metadata(path) {
@@ -369,6 +399,58 @@ mod tests {
         // Work that was not pushed yet must not be lost from view.
         at(&["commit", "-q", "--allow-empty", "-m", "mine"]);
         assert_eq!(main_ref(dir.path()).unwrap(), "refs/heads/main");
+    }
+
+    #[test]
+    fn a_kept_build_goes_into_the_next_copy_and_nothing_else_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::reopen(dir.path(), "base");
+        fs::create_dir_all(ws.files.join("src")).unwrap();
+        fs::write(ws.files.join("src/a.rs"), "one").unwrap();
+        let old = std::time::SystemTime::now() - Duration::from_secs(1_000);
+        let file = fs::File::options()
+            .write(true)
+            .open(ws.files.join("src/a.rs"));
+        file.unwrap().set_modified(old).unwrap();
+        let keep = ["target".to_string(), "linked".to_string()];
+        let copy = ws.snapshot_keeping("asked", &keep).unwrap();
+        // What a check leaves behind: a build, another file, and a link with a kept name.
+        fs::create_dir_all(copy.join("target/deps")).unwrap();
+        fs::write(copy.join("target/deps/built"), "slow work").unwrap();
+        fs::write(copy.join("report.txt"), "left behind").unwrap();
+        fs::write(copy.join("src/a.rs"), "changed by a check").unwrap();
+        std::os::unix::fs::symlink("/usr", copy.join("linked")).unwrap();
+
+        let next = ws.snapshot_keeping("asked", &keep).unwrap();
+        assert_eq!(next, copy, "a build tool wants the same place again");
+        let read = |name: &str| fs::read_to_string(next.join(name)).ok();
+        assert_eq!(read("target/deps/built").as_deref(), Some("slow work"));
+        assert_eq!(read("src/a.rs").as_deref(), Some("one"));
+        assert_eq!(read("report.txt"), None);
+        assert!(fs::symlink_metadata(next.join("linked")).is_err());
+        assert!(!dir.path().join("asked-kept").exists());
+        // Otherwise the build tool would take every file for a changed one.
+        let time = fs::metadata(next.join("src/a.rs"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert!(old.duration_since(time).unwrap_or_default() < Duration::from_secs(2));
+        assert!(time.duration_since(old).unwrap_or_default() < Duration::from_secs(2));
+
+        // Files of the agent with the same name come first, and a proof starts from nothing.
+        fs::create_dir(ws.files.join("target")).unwrap();
+        let mine = ws.snapshot_keeping("asked", &keep).unwrap();
+        assert!(!mine.join("target/deps").exists());
+        fs::create_dir_all(mine.join("target/deps")).unwrap();
+        fs::remove_dir(ws.files.join("target")).unwrap();
+        let proof = ws.snapshot("proof").unwrap();
+        assert!(!proof.join("target").exists());
+        assert!(
+            !ws.snapshot_keeping("asked", &[])
+                .unwrap()
+                .join("target")
+                .exists()
+        );
     }
 
     #[test]
