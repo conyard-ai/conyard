@@ -56,14 +56,14 @@ impl Worker {
         Duration::from_secs(self.time_limit_s.unwrap_or(usual))
     }
 
-    /// Fits into the context of small models too.
+    /// Fits into the context of small models too. Far less could not hold the task itself.
     pub fn room(&self) -> usize {
-        self.room.unwrap_or(160_000)
+        self.room.unwrap_or(160_000).max(10_000)
     }
 
     /// Enough for one large edit and its thinking.
     pub fn answer_tokens(&self) -> u32 {
-        self.answer_tokens.unwrap_or(16_000)
+        self.answer_tokens.unwrap_or(16_000).max(500)
     }
 
     pub fn silence(&self) -> Duration {
@@ -195,6 +195,17 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn our_own_agent_always_has_room_for_the_task() {
+        let read = |more: &str| -> Worker {
+            toml::from_str(&format!("name='w'\ncli='opencode'\nmodel='a/b'\n{more}")).unwrap()
+        };
+        let sizes = |w: Worker| (w.room(), w.answer_tokens());
+        assert_eq!(sizes(read("")), (160_000, 16_000));
+        assert_eq!(sizes(read("room=0\nanswer_tokens=0")), (10_000, 500));
+        assert_eq!(sizes(read("room=50000\nanswer_tokens=900")), (50_000, 900));
+    }
 
     #[test]
     fn at_least_one_check_may_run_and_the_file_can_say_how_many() {

@@ -204,10 +204,11 @@ impl Own<'_> {
                 Err(failure) => failure,
             };
             let again = matches!(failure.refusal, Refusal::TooFast | Refusal::ProviderDown);
-            // The provider's own word counts more, but nobody waits longer than a minute here.
+            // The provider's own word counts more. But nobody waits longer than a minute here,
+            // or than half of the time that is left, because the answer needs some too.
             let wanted = asked_to_wait(&failure.headers).unwrap_or(Duration::ZERO);
             let pause = pauses.next().map(|p| wanted.max(*p));
-            let most = left().min(Duration::from_secs(60));
+            let most = (left() / 2).min(Duration::from_secs(60));
             let pause = pause.filter(|p| again && *p < most);
             let Some(pause) = pause else {
                 progress.refusal = Some(failure.refusal);
