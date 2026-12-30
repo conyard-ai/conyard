@@ -368,6 +368,7 @@ impl Verifier<'_> {
         }
         let tests = globs(&self.config.tests)?;
         let old = self.ws.fresh(None)?;
+        let root = old.canonicalize().map_err(|e| e.to_string())?;
         for c in changes {
             if matches!(c.new_mode.as_str(), "000000" | "120000" | "160000") {
                 continue;
@@ -389,7 +390,7 @@ impl Verifier<'_> {
             let there = to.ancestors().find(|p| p.symlink_metadata().is_ok());
             let inside = there
                 .and_then(|p| p.canonicalize().ok())
-                .is_some_and(|p| p.starts_with(&old));
+                .is_some_and(|p| p.starts_with(&root));
             if !inside || !link_stays_inside(".", &c.path) {
                 return Err(format!("{} leads out of the project", c.path));
             }
@@ -485,7 +486,8 @@ impl Verifier<'_> {
 /// The old Rust file with the test module of the new one in place of its own, or None when
 /// the new one has no test module. It reads lines, not Rust: the module starts at the last
 /// `#[cfg(test)]` before a `mod` and ends at the first `}` that starts a line. Text that looks
-/// the same leads to a file that does not compile, so the tests count as "cannot run".
+/// the same leads to a file that does not compile, so the tests count as "cannot run". A module
+/// name that appears twice could be a copy inside a text, so then nothing is taken over.
 fn old_code_new_tests(old: &str, new: &str) -> Option<String> {
     let module = |text: &str| {
         let (mut at, mut start, mut end) = (0, None, None);
@@ -503,6 +505,10 @@ fn old_code_new_tests(old: &str, new: &str) -> Option<String> {
         Some(start?..end?)
     };
     let tests = &new[module(new)?];
+    let name = tests.lines().nth(1)?.trim_end_matches(['{', ' ', '\r']);
+    if new.matches(name).count() != 1 {
+        return None;
+    }
     let place = module(old).unwrap_or(old.len()..old.len());
     Some(format!(
         "{}\n{tests}{}",
@@ -627,6 +633,10 @@ mod tests {
         let new = file("fn a2() {}\n", "new", "\nfn z2() {}\n");
         let both = old_code_new_tests(&old, &new).unwrap();
         assert_eq!(both, file("fn a() {}\n\n", "new", "\nfn z() {}\n"));
+        // A copy of the module inside a text could fail in place of the real one.
+        let copy = "const T: &str = r\"\n#[cfg(test)]\nmod tests {\n    panic\n}\n\";\n";
+        let hidden = format!("{copy}#[cfg(test)]\n\nmod tests {{\n    new\n}}\n");
+        assert_eq!(old_code_new_tests(&old, &hidden), None);
         // The same words inside a text before the module are not the module.
         let text = "const T: &str = r\"\n#[cfg(test)]\nmod no {\n}\n\";\n";
         let both = old_code_new_tests(&file(text, "old", ""), &file(text, "new", "")).unwrap();
