@@ -192,18 +192,18 @@ fn take_over(json: &str, commit: &str) -> Result<Option<String>, String> {
     let Ok(list) = serde_json::from_str::<Vec<Value>>(json) else {
         return Err("GitHub's answer is not readable".into());
     };
-    for pr in list {
-        let url = pr["url"].as_str().unwrap_or("");
-        if pr["headRefOid"].as_str() == Some(commit) {
-            return Ok(Some(url.to_string()));
-        }
-        if pr["state"].as_str() == Some("OPEN") {
-            return Err(format!(
-                "{url} is open with another commit, so no new pull request can be opened"
-            ));
-        }
+    let url = |pr: &Value| pr["url"].as_str().unwrap_or("").to_string();
+    // Ours first, wherever it stands in the list.
+    if let Some(ours) = (list.iter()).find(|pr| pr["headRefOid"].as_str() == Some(commit)) {
+        return Ok(Some(url(ours)));
     }
-    Ok(None)
+    match (list.iter()).find(|pr| pr["state"].as_str() == Some("OPEN")) {
+        Some(other) => Err(format!(
+            "{} is open with another commit, so no new pull request can be opened",
+            url(other)
+        )),
+        None => Ok(None),
+    }
 }
 
 /// An index file of our own, named with the process number so no other process uses
@@ -671,6 +671,8 @@ mod tests {
         // Another open one blocks us, and its address tells the user where to look.
         let why = take_over(&format!("[{}]", pr("OPEN", other)), ours).unwrap_err();
         assert!(why.contains(url), "{why}");
+        let both = format!("[{},{}]", pr("OPEN", other), pr("MERGED", ours));
+        assert_eq!(take_over(&both, ours).unwrap().as_deref(), Some(url));
         // An unreadable answer is an error, never permission to open a second one.
         assert!(take_over("[not json", ours).is_err());
     }
