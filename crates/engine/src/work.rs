@@ -783,7 +783,7 @@ fn list_from(queue: &Queue, open_only: bool) -> Result<(), String> {
     }
     println!("{:>4}  {:<2}  {:<9}  GOAL", "ID", "P", "STATE");
     for t in tasks {
-        let goal: String = one_line(&t.contract.goal).chars().take(58).collect();
+        let goal: String = clean(one_line(&t.contract.goal)).chars().take(58).collect();
         println!(
             "{:>4}  P{}  {:<9}  {goal}",
             t.id,
@@ -791,11 +791,19 @@ fn list_from(queue: &Queue, open_only: bool) -> Result<(), String> {
             t.state.name()
         );
         if let (State::NeedsYou, Some(why)) = (t.state, &t.reason) {
-            let why: String = one_line(why).chars().take(58).collect();
+            let why: String = clean(one_line(why)).chars().take(58).collect();
             println!("{:>21}  {why}", "");
         }
     }
     Ok(())
+}
+
+/// Removes control characters from text shown to the user, keeping line breaks.
+/// Pure: no files, no state.
+fn clean(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_control() || *c == '\n')
+        .collect()
 }
 
 fn one_line(text: &str) -> &str {
@@ -942,17 +950,20 @@ pub fn show(id: i64) -> Result<(), String> {
     let t = queue.task(id)?;
     println!("Task {id} · P{} · {}", t.priority, t.state.name());
     println!("Project    {}", t.project);
-    println!("Goal       {}", t.contract.goal);
-    println!("Done when  {}", t.contract.done_when);
-    println!("Paths      {}", t.contract.paths.join(", "));
+    println!("Goal       {}", clean(&t.contract.goal));
+    println!("Done when  {}", clean(&t.contract.done_when));
+    println!("Paths      {}", clean(&t.contract.paths.join(", ")));
+    if !t.contract.not.is_empty() {
+        println!("Not        {}", clean(&t.contract.not.join(", ")));
+    }
     if let Some(why) = &t.reason {
-        println!("\n{why}");
+        println!("\n{}", clean(why));
     }
     println!();
     let events = queue.events(id)?;
     let first = events.first().map_or(0, |e| e.0);
     for (at, kind, data) in &events {
-        println!("{:>7} s  {kind:<10} {}", at - first, one_line(data));
+        println!("{:>7} s  {kind:<10} {}", at - first, clean(one_line(data)));
     }
     if matches!(t.state, State::Running | State::Checking) {
         for line in recent_steps(&place.conyard_home, id) {
@@ -1748,6 +1759,14 @@ mod tests {
         assert_eq!(lines[1], "      1 s  says       hello[31m there");
         assert!(!lines.iter().any(|l| l.contains("second line")));
         assert!(!lines.iter().any(|l| l.chars().any(char::is_control)));
+    }
+
+    #[test]
+    fn clean_removes_control_characters_and_keeps_line_breaks_and_letters() {
+        let dirty = "Fix \u{001b}[31mcaf\u{0007}é\r\nПривет 日本語\nline two";
+        let text = clean(dirty);
+        assert_eq!(text, "Fix [31mcafé\nПривет 日本語\nline two");
+        assert!(!text.chars().any(|c| c.is_control() && c != '\n'));
     }
 
     #[test]
