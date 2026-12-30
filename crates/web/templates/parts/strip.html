@@ -1,6 +1,6 @@
 <section class="worker-strip" aria-label="{{ strip.label }}">
 {% if strip.tiles.is_empty() %}
-  <p class="worker-strip__quiet">No worker is working</p>
+  <p class="worker-strip__quiet">No worker is working{% match strip.idle %}{% when Some with (idle) %}: {{ idle }}{% when None %}{% endmatch %}</p>
 {% else %}
   <div class="worker-strip__tiles">
   {% for worker in strip.tiles %}
