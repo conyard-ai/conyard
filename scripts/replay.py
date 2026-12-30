@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+"""Replays finished tasks from the commit they started at, to compare agents and settings.
+
+  replay.py pick 41 46 ...        write down the tasks, once, before the first run
+  replay.py run --worker NAME     run each task --times times, each in a Conyard of its own
+  replay.py report                show what was measured
+
+Nothing here touches the real queue: it is only read, and each run has its own copy of the
+project and its own Conyard folder. No pull request is made. All results stay on this computer.
+"""
+
+import argparse
+import json
+import os
+import shutil
+import sqlite3
+import statistics
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HOME = Path(os.environ.get("CONYARD_HOME") or Path.home() / ".conyard")
+BENCH = HOME / "benchmark"
+TASKS = BENCH / "tasks.json"
+RESULTS = BENCH / "results.jsonl"
+
+
+def toml(value):
+    """The few kinds of values that a contract holds. JSON strings are TOML strings too."""
+    if isinstance(value, dict):
+        return "{" + ", ".join(f"{k} = {toml(v)}" for k, v in value.items() if v is not None) + "}"
+    if isinstance(value, list):
+        return "[" + ", ".join(map(toml, value)) + "]"
+    return json.dumps(value).replace("\x7f", "\\u007f")
+
+
+def contract_text(contract):
+    # `after` names issues of the real queue, which this Conyard does not know.
+    return "".join(f"{k} = {toml(v)}\n" for k, v in contract.items() if v is not None and k != "after")
+
+
+def pick(args):
+    if TASKS.exists():
+        sys.exit(f"{TASKS} exists. The tasks are fixed before the first run, so it is not changed.")
+    db = sqlite3.connect(f"file:{HOME / 'conyard.db'}?mode=ro", uri=True)
+    chosen = []
+    for number in args.ids:
+        row = db.execute(
+            "SELECT t.contract_json, p.path, a.base_sha FROM tasks t JOIN projects p ON p.id = t.project_id"
+            " JOIN attempts a ON a.task_id = t.id WHERE t.id = ? AND t.state = 'merged' ORDER BY a.n LIMIT 1",
+            [number],
+        ).fetchone()
+        if not row:
+            sys.exit(f"Task {number} was not merged or has no attempt.")
+        chosen.append({"id": number, "project": row[1], "base": row[2], "contract": json.loads(row[0])})
+    BENCH.mkdir(parents=True, exist_ok=True)
+    TASKS.write_text(json.dumps({"picked": time.strftime("%Y-%m-%d"), "tasks": chosen}, indent=1))
+    print(f"{len(chosen)} tasks are written to {TASKS}.")
+
+
+def git(folder, *args):
+    subprocess.run(["git", "-C", str(folder), *args], check=True, capture_output=True, text=True)
+
+
+def prepare(task, folder, overlay):
+    """The project as it was, with a home folder for one run of Conyard."""
+    project, home = folder / "project", folder / "home"
+    subprocess.run(["git", "clone", "-q", "--no-checkout", task["project"], str(project)], check=True)
+    git(project, "checkout", "-q", "-B", "main", task["base"])
+    # Without it the later commits, which hold the answer, stay out of the way.
+    git(project, "remote", "remove", "origin")
+    if overlay:
+        shutil.copytree(overlay, project, dirs_exist_ok=True)
+        git(project, "add", "-A")
+        git(project, "-c", "user.name=replay", "-c", "user.email=replay@example.invalid", "commit", "-qm", "Overlay")
+    home.mkdir()
+    shutil.copy(HOME / "settings.toml", home / "settings.toml")
+    # The limit for checks holds for the whole computer.
+    (HOME / "slots").mkdir(exist_ok=True)
+    (home / "slots").symlink_to(HOME / "slots")
+    (folder / "task.toml").write_text(contract_text(task["contract"]))
+    return project, home
+
+
+def measure(home, output):
+    run = home / "runs/1/1"
+    try:
+        result = json.loads((run / "result.json").read_text())
+    except (OSError, ValueError):
+        return {"proven": False, "reason": output.strip().splitlines()[-1:] or ["no result"], "broken": True}
+    cached = calls = 0
+    log = run / "events.jsonl"
+    for line in log.read_text(errors="replace").splitlines() if log.exists() else []:
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        part = event.get("part") or {}
+        calls += event.get("type") == "tool_use"
+        if event.get("type") == "step_finish":
+            cached += ((part.get("tokens") or {}).get("cache") or {}).get("read") or 0
+    reason = result.get("reason")
+    return {
+        "proven": result["verified"],
+        "first_try": result["verified"] and "(turn 2)" not in output,
+        "reason": reason.splitlines()[0][:200] if reason else None,
+        "seconds": result["seconds"],
+        "tokens_in": result["tokens_in"],
+        "tokens_cached": cached,
+        "tokens_out": result["tokens_out"],
+        "calls": calls,
+        # Such a run says nothing about the agent.
+        "broken": bool(reason) and "before any change" in reason,
+    }
+
+
+def run(args):
+    tasks = json.loads(TASKS.read_text())["tasks"]
+    if args.only:
+        tasks = [t for t in tasks if t["id"] in args.only]
+    done = [json.loads(line) for line in RESULTS.read_text().splitlines()] if RESULTS.exists() else []
+    seen = {(r["label"], r["worker"], r["task"], r["time"]) for r in done}
+    version = subprocess.run([args.conyard, "--version"], capture_output=True, text=True).stdout.strip()
+    # All tasks once, then all again, so a slow hour does not hit one task only.
+    for n in range(1, args.times + 1):
+        for task in tasks:
+            key = (args.label, args.worker, task["id"], n)
+            if key in seen:
+                continue
+            folder = BENCH / "runs" / args.label / args.worker / f"{task['id']}-{n}"
+            if folder.exists():
+                shutil.rmtree(folder)  # An unfinished run of this script.
+            folder.mkdir(parents=True)
+            project, home = prepare(task, folder, args.overlay)
+            env = {**os.environ, "CONYARD_HOME": str(home)}
+            subprocess.run([args.conyard, "enable", "--yes"], cwd=project, env=env, check=True, capture_output=True)
+            command = [args.conyard, "run", str(folder / "task.toml"), "--worker", args.worker]
+            out = subprocess.run(command, cwd=project, env=env, capture_output=True, text=True)
+            output = out.stdout + out.stderr
+            (folder / "output.txt").write_text(output)
+            row = dict(zip(("label", "worker", "task", "time"), key), version=version, **measure(home, output))
+            with RESULTS.open("a") as file:
+                file.write(json.dumps(row) + "\n")
+            shutil.rmtree(project)
+            word = "proven" if row["proven"] else f"not proven: {row['reason']}"
+            print(f"{task['id']} ({n}): {word}, {row.get('seconds', 0)} s", flush=True)
+
+
+def report(_):
+    groups = {}
+    for line in RESULTS.read_text().splitlines():
+        row = json.loads(line)
+        groups.setdefault((row["label"], row["worker"]), []).append(row)
+    print(f"{'agent':24} {'runs':>4} {'first':>6} {'proven':>6} {'seconds':>8} {'new in':>9} {'reread':>10} {'out':>8} {'calls':>5}")
+    for (label, worker), rows in sorted(groups.items()):
+        good = [r for r in rows if not r["broken"]]
+        proven = [r for r in good if r["proven"]]
+        # Everything that was spent, failures too, for each proven result.
+        each = lambda name: round(sum(r[name] for r in good) / len(proven)) if proven else "-"
+        first = sum(r["first_try"] for r in good)
+        print(
+            f"{label + '/' + worker:24} {len(good):4} {first:6} {len(proven):6} {each('seconds'):>8}"
+            f" {each('tokens_in'):>9} {each('tokens_cached'):>10} {each('tokens_out'):>8} {each('calls'):>5}"
+        )
+        spread = [r["seconds"] for r in proven]
+        if len(spread) > 1:
+            print(f"{'':24} seconds of one run: {min(spread)} to {max(spread)}, middle {statistics.median(spread):.0f}")
+        if len(good) < len(rows):
+            print(f"{'':24} {len(rows) - len(good)} runs could not start and are left out")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(required=True)
+    one = commands.add_parser("pick")
+    one.add_argument("ids", type=int, nargs="+")
+    one.set_defaults(call=pick)
+    one = commands.add_parser("run")
+    one.add_argument("--worker", required=True)
+    one.add_argument("--times", type=int, default=3)
+    one.add_argument("--label", default="today", help="what is different in this round")
+    one.add_argument("--overlay", help="a folder whose files are added to the project first")
+    one.add_argument("--only", type=int, nargs="*")
+    one.add_argument("--conyard", default="conyard")
+    one.set_defaults(call=run)
+    commands.add_parser("report").set_defaults(call=report)
+    args = parser.parse_args()
+    args.call(args)
+
+
+if __name__ == "__main__":
+    main()
