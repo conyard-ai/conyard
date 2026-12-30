@@ -12,6 +12,7 @@ project and its own Conyard folder. No pull request is made. All results stay on
 import argparse
 import json
 import os
+import re
 import shutil
 import sqlite3
 import statistics
@@ -38,6 +39,24 @@ def toml(value):
 def contract_text(contract):
     # `after` names issues of the real queue, which this Conyard does not know.
     return "".join(f"{k} = {toml(v)}\n" for k, v in contract.items() if v is not None and k != "after")
+
+
+def rows():
+    """What was measured so far. A line that was cut by an interruption is left out."""
+    found = []
+    for line in filter(None, RESULTS.read_text().splitlines() if RESULTS.exists() else []):
+        try:
+            found.append(json.loads(line))
+        except ValueError:
+            print("One broken line in the results is left out.", file=sys.stderr)
+    return found
+
+
+def plain(name):
+    """A name that becomes a folder."""
+    if not re.fullmatch(r"\w[\w.-]*", name) or ".." in name:
+        raise argparse.ArgumentTypeError("only letters, digits, . _ and -")
+    return name
 
 
 def pick(args):
@@ -88,7 +107,8 @@ def measure(home, output):
     try:
         result = json.loads((run / "result.json").read_text())
     except (OSError, ValueError):
-        return {"proven": False, "reason": output.strip().splitlines()[-1:] or ["no result"], "broken": True}
+        last = (output.strip().splitlines() or ["no result"])[-1]
+        return {"proven": False, "reason": last[:200], "broken": True}
     cached = calls = 0
     log = run / "events.jsonl"
     for line in log.read_text(errors="replace").splitlines() if log.exists() else []:
@@ -102,13 +122,13 @@ def measure(home, output):
             cached += ((part.get("tokens") or {}).get("cache") or {}).get("read") or 0
     reason = result.get("reason")
     return {
-        "proven": result["verified"],
-        "first_try": result["verified"] and "(turn 2)" not in output,
+        "proven": bool(result.get("verified")),
+        "first_try": bool(result.get("verified")) and "(turn 2)" not in output,
         "reason": reason.splitlines()[0][:200] if reason else None,
-        "seconds": result["seconds"],
-        "tokens_in": result["tokens_in"],
+        "seconds": result.get("seconds", 0),
+        "tokens_in": result.get("tokens_in", 0),
         "tokens_cached": cached,
-        "tokens_out": result["tokens_out"],
+        "tokens_out": result.get("tokens_out", 0),
         "calls": calls,
         # Such a run says nothing about the agent.
         "broken": bool(reason) and "before any change" in reason,
@@ -119,8 +139,7 @@ def run(args):
     tasks = json.loads(TASKS.read_text())["tasks"]
     if args.only:
         tasks = [t for t in tasks if t["id"] in args.only]
-    done = [json.loads(line) for line in RESULTS.read_text().splitlines()] if RESULTS.exists() else []
-    seen = {(r["label"], r["worker"], r["task"], r["time"]) for r in done}
+    seen = {(r["label"], r["worker"], r["task"], r["time"]) for r in rows()}
     version = subprocess.run([args.conyard, "--version"], capture_output=True, text=True).stdout.strip()
     # All tasks once, then all again, so a slow hour does not hit one task only.
     for n in range(1, args.times + 1):
@@ -141,7 +160,8 @@ def run(args):
             (folder / "output.txt").write_text(output)
             row = dict(zip(("label", "worker", "task", "time"), key), version=version, **measure(home, output))
             with RESULTS.open("a") as file:
-                file.write(json.dumps(row) + "\n")
+                # Starts a new line itself, in case the last one was cut.
+                file.write("\n" + json.dumps(row))
             shutil.rmtree(project)
             word = "proven" if row["proven"] else f"not proven: {row['reason']}"
             print(f"{task['id']} ({n}): {word}, {row.get('seconds', 0)} s", flush=True)
@@ -149,12 +169,11 @@ def run(args):
 
 def report(_):
     groups = {}
-    for line in RESULTS.read_text().splitlines():
-        row = json.loads(line)
+    for row in rows():
         groups.setdefault((row["label"], row["worker"]), []).append(row)
     print(f"{'agent':24} {'runs':>4} {'first':>6} {'proven':>6} {'seconds':>8} {'new in':>9} {'reread':>10} {'out':>8} {'calls':>5}")
-    for (label, worker), rows in sorted(groups.items()):
-        good = [r for r in rows if not r["broken"]]
+    for (label, worker), all_runs in sorted(groups.items()):
+        good = [r for r in all_runs if not r["broken"]]
         proven = [r for r in good if r["proven"]]
         # Everything that was spent, failures too, for each proven result.
         each = lambda name: round(sum(r[name] for r in good) / len(proven)) if proven else "-"
@@ -166,8 +185,8 @@ def report(_):
         spread = [r["seconds"] for r in proven]
         if len(spread) > 1:
             print(f"{'':24} seconds of one run: {min(spread)} to {max(spread)}, middle {statistics.median(spread):.0f}")
-        if len(good) < len(rows):
-            print(f"{'':24} {len(rows) - len(good)} runs could not start and are left out")
+        if len(good) < len(all_runs):
+            print(f"{'':24} {len(all_runs) - len(good)} runs could not start and are left out")
 
 
 def main():
@@ -177,9 +196,9 @@ def main():
     one.add_argument("ids", type=int, nargs="+")
     one.set_defaults(call=pick)
     one = commands.add_parser("run")
-    one.add_argument("--worker", required=True)
+    one.add_argument("--worker", required=True, type=plain)
     one.add_argument("--times", type=int, default=3)
-    one.add_argument("--label", default="today", help="what is different in this round")
+    one.add_argument("--label", default="today", type=plain, help="what is different in this round")
     one.add_argument("--overlay", help="a folder whose files are added to the project first")
     one.add_argument("--only", type=int, nargs="*")
     one.add_argument("--conyard", default="conyard")
