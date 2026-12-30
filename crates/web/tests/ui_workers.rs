@@ -287,10 +287,11 @@ fn the_fold_is_closed_and_counts_each_state_omitting_zeros() {
         w("d", worker::State::Off),
         worker::worker("work", true, true, false, worker::State::Working, "Task #1"),
     ]);
+    let hidden = "<span class=\"visually-hidden\">Other workers: </span>";
     assert!(
-        html.contains(
-            "<details class=\"worker-fold\">\n    <summary>2 idle, 1 cooling down, 1 off</summary>"
-        ),
+        html.contains(&format!(
+            "<details class=\"worker-fold\">\n    <summary>{hidden}2 idle, 1 cooling down, 1 off</summary>"
+        )),
         "{html}"
     );
     for (state, summary) in [
@@ -300,7 +301,7 @@ fn the_fold_is_closed_and_counts_each_state_omitting_zeros() {
     ] {
         let one = strip_html(vec![w("a", state)]);
         assert!(
-            one.contains(&format!("<summary>{summary}</summary>")),
+            one.contains(&format!("<summary>{hidden}{summary}</summary>")),
             "{one}"
         );
         assert!(one.contains("No worker is working"), "{one}");
@@ -316,6 +317,24 @@ fn the_fold_is_closed_and_counts_each_state_omitting_zeros() {
     assert!(!working.contains("<details"), "{working}");
     assert!(!working.contains("No worker is working"), "{working}");
     assert_eq!(strip_html(Vec::new()).matches("<details").count(), 0);
+}
+
+#[test]
+fn the_fold_summary_names_other_workers_for_screen_readers() {
+    let html = strip_html(workers());
+    let summary = fold(&html)
+        .split_once("<summary>")
+        .unwrap()
+        .1
+        .split_once("</summary>")
+        .unwrap()
+        .0;
+    let hidden = "<span class=\"visually-hidden\">Other workers: </span>";
+    assert!(summary.starts_with(hidden), "{summary}");
+    assert_eq!(
+        summary.strip_prefix(hidden).unwrap(),
+        "1 idle, 1 cooling down, 1 off"
+    );
 }
 
 #[test]

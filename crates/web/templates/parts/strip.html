@@ -14,7 +14,7 @@
 {% endif %}
 {% if !strip.summary.is_empty() %}
   <details class="worker-fold">
-    <summary>{{ strip.summary }}</summary>
+    <summary><span class="visually-hidden">Other workers: </span>{{ strip.summary }}</summary>
     <div class="worker-strip__groups">
     {% for group in strip.groups %}
       <div class="worker-strip__group" data-group="{{ group.key }}">
