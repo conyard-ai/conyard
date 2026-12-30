@@ -7,6 +7,7 @@ use std::{
     os::unix::process::{CommandExt, ExitStatusExt},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::{Arc, Mutex, PoisonError},
     thread,
     time::{Duration, Instant},
 };
@@ -23,6 +24,10 @@ pub struct Output {
 
 /// Only these variables reach a child, so no key or token leaks into it.
 const PASSED_ON: [&str; 5] = ["HOME", "PATH", "USER", "TMPDIR", "LANG"];
+
+/// How long the output may stay open after the time limit. A program that nothing links
+/// to the one that was started can hold it open for as long as it runs.
+const LAST_WORDS: Duration = Duration::from_secs(2);
 
 /// The program with its full path. By name only, Rust has to use `fork`, and on macOS a
 /// child of a program with several threads is sometimes killed before it even starts.
@@ -118,7 +123,7 @@ pub fn run_until(
         thread::sleep(Duration::from_millis(20));
     }
     if timed_out {
-        kill_group(child.id());
+        kill_all(child.id());
     }
     // A program may close its output and keep running, so the limit applies here too.
     let status = loop {
@@ -127,29 +132,74 @@ pub fn run_until(
         }
         if !timed_out && over() {
             timed_out = true;
-            kill_group(child.id());
+            kill_all(child.id());
         }
         thread::sleep(Duration::from_millis(20));
     };
+    let last = Instant::now() + LAST_WORDS;
     Ok(Output {
         code: if timed_out { None } else { status.code() },
         timed_out,
         signal: status.signal(),
-        stdout: stdout.join().unwrap_or_default(),
-        stderr: stderr.join().unwrap_or_default(),
+        stdout: stdout.take(last),
+        stderr: stderr.take(last),
     })
 }
 
-fn collect(mut from: impl Read + Send + 'static) -> thread::JoinHandle<String> {
-    thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = from.read_to_end(&mut bytes);
-        String::from_utf8_lossy(&bytes).into_owned()
-    })
+/// What a program has written so far, read on its own thread.
+struct Collected {
+    /// None once it was taken, which also tells the thread to stop reading.
+    bytes: Arc<Mutex<Option<Vec<u8>>>>,
+    thread: thread::JoinHandle<()>,
 }
 
-fn kill_group(pid: u32) {
+impl Collected {
+    fn is_finished(&self) -> bool {
+        self.thread.is_finished()
+    }
+
+    /// Waits for the end of the output, but not longer than `last`, and takes what is there.
+    fn take(self, last: Instant) -> String {
+        while !self.is_finished() && Instant::now() < last {
+            thread::sleep(Duration::from_millis(10));
+        }
+        let mut bytes = self.bytes.lock().unwrap_or_else(PoisonError::into_inner);
+        String::from_utf8_lossy(&bytes.take().unwrap_or_default()).into_owned()
+    }
+}
+
+fn collect(mut from: impl Read + Send + 'static) -> Collected {
+    let bytes = Arc::new(Mutex::new(Some(Vec::new())));
+    let to = bytes.clone();
+    let thread = thread::spawn(move || {
+        let mut part = [0; 16 * 1024];
+        loop {
+            let n = match from.read(&mut part) {
+                Ok(0) => return,
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => return,
+            };
+            // Nobody reads on after the end, so the memory of a program left behind stays small.
+            match &mut *to.lock().unwrap_or_else(PoisonError::into_inner) {
+                Some(bytes) => bytes.extend_from_slice(&part[..n]),
+                None => return,
+            }
+        }
+    });
+    Collected { bytes, thread }
+}
+
+/// Kills the group of a program and everything it started that left the group.
+/// The program must not be collected yet, so that its id still belongs to it.
+fn kill_all(pid: u32) {
+    // Looked up first: once a parent is gone, nothing links its children to the program.
+    let family = Family::new(pid).seen;
     signal("-KILL", &[format!("-{pid}")]);
+    if !family.is_empty() {
+        let family: Vec<String> = family.iter().map(|(pid, _)| pid.to_string()).collect();
+        signal("-KILL", &family);
+    }
 }
 
 fn signal(name: &str, targets: &[String]) {
@@ -344,5 +394,43 @@ mod tests {
         let out = run("/usr/bin/env", &[], Path::new("/"), Duration::from_secs(10)).unwrap();
         assert_eq!(out.code, Some(0));
         assert!(!out.stdout.contains("CARGO"), "{}", out.stdout);
+    }
+
+    /// Starts a program in a group of its own that prints its id and keeps the output open.
+    const LEFT: &str = "/usr/bin/perl -e '$|=1; setpgrp(0,0); print \"$$\\n\"; sleep 47'";
+
+    fn gone(pid: u32) -> bool {
+        (0..50).any(|_| {
+            thread::sleep(Duration::from_millis(20));
+            started(pid).is_none()
+        })
+    }
+
+    #[test]
+    fn a_program_in_a_group_of_its_own_ends_with_the_time_limit() {
+        let start = Instant::now();
+        let script = format!("{LEFT} & wait");
+        let limit = Duration::from_secs(2);
+        let out = run("/bin/sh", &["-c", &script], Path::new("/"), limit).unwrap();
+        assert!(out.timed_out && out.code.is_none());
+        assert!(start.elapsed() < Duration::from_secs(15));
+        let pid: u32 = out.stdout.trim().parse().unwrap();
+        assert!(gone(pid), "{pid} is still there");
+    }
+
+    #[test]
+    fn a_program_nobody_can_find_any_more_does_not_hold_up_the_end() {
+        let start = Instant::now();
+        // Its parent ends at once, so nothing links it to the program that was started.
+        let script = format!("({LEFT} &); echo said; echo wrong >&2");
+        let limit = Duration::from_secs(2);
+        let out = run("/bin/sh", &["-c", &script], Path::new("/"), limit).unwrap();
+        let took = start.elapsed();
+        let pid = out.stdout.lines().find_map(|line| line.parse::<u32>().ok());
+        signal("-KILL", &[pid.unwrap().to_string()]);
+        assert!(out.timed_out && out.code.is_none());
+        assert!(took < Duration::from_secs(15), "{took:?}");
+        // What was written until then is kept.
+        assert!(out.stdout.contains("said") && out.stderr.contains("wrong"));
     }
 }
