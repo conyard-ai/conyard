@@ -226,15 +226,20 @@ fn kill_all(pid: u32) {
     let start = Instant::now();
     let mut family = Family::new(pid);
     let mut paused = HashSet::new();
-    while start.elapsed() < LAST_WORDS {
+    // A program may be in the middle of starting another one when it is told to pause, so
+    // two looks in a row must find nobody new and everybody paused.
+    let mut quiet = 0;
+    while quiet < 2 && start.elapsed() < LAST_WORDS {
         let new: Vec<String> = (family.look().into_iter())
             .filter(|pid| paused.insert(*pid))
             .map(|pid| pid.to_string())
             .collect();
         if new.is_empty() {
-            break;
+            quiet = if family.paused { quiet + 1 } else { 0 };
+        } else {
+            quiet = 0;
+            signal("-STOP", &new);
         }
-        signal("-STOP", &new);
     }
     let mut all: Vec<String> = paused.iter().map(u32::to_string).collect();
     all.push(group);
@@ -265,6 +270,8 @@ pub fn started(pid: u32) -> Option<String> {
 pub struct Family {
     root: u32,
     seen: HashSet<(u32, String)>,
+    /// Whether every living member was paused in the newest look.
+    paused: bool,
 }
 
 impl Family {
@@ -272,6 +279,7 @@ impl Family {
         let mut family = Family {
             root,
             seen: HashSet::new(),
+            paused: false,
         };
         family.look();
         family
@@ -286,6 +294,7 @@ impl Family {
             return vec![];
         };
         let text = String::from_utf8_lossy(&out.stdout);
+        let mut moving = HashSet::new();
         let all: Vec<(u32, u32, u32, String)> = text
             .lines()
             .filter_map(|line| {
@@ -294,6 +303,9 @@ impl Family {
                 let (pid, parent, group) = (number()?, number()?, number()?);
                 // A zombie has already ended and only waits to be collected.
                 let state = words.next()?;
+                if !state.starts_with('T') {
+                    moving.insert(pid);
+                }
                 let started = words.collect::<Vec<_>>().join(" ");
                 (!state.starts_with('Z')).then_some((pid, parent, group, started))
             })
@@ -312,6 +324,7 @@ impl Family {
                 }
             }
             if alive.len() == before {
+                self.paused = alive.is_disjoint(&moving);
                 return alive.into_iter().collect();
             }
         }
@@ -336,6 +349,7 @@ impl Family {
             // No process has this id, so only the saved members count.
             root: u32::MAX,
             seen: seen.collect(),
+            paused: false,
         })
     }
 
@@ -477,9 +491,10 @@ mod tests {
     fn a_program_that_starts_new_ones_all_the_time_leaves_none_behind() {
         let dir = tempfile::tempdir().unwrap();
         // The program itself leaves the group first, so pausing the group does not reach it.
+        // It ends by itself after a while: if it ever escapes, it must not fill the computer.
         // Each child does the same and notes its id before it waits.
-        let script = "$|=1; if (fork) { wait; exit } setpgrp(0,0); while (1) { if (!fork) { setpgrp(0,0); open F, '>>', 'ids'; \
-                      syswrite F, \"$$\\n\"; close F; sleep 47; exit } select undef,undef,undef,0.01 }";
+        let script = "$|=1; if (fork) { wait; exit } setpgrp(0,0); for (1..300) { if (!fork) { setpgrp(0,0); open F, '>>', 'ids'; \
+                      syswrite F, \"$$\\n\"; close F; sleep 15; exit } select undef,undef,undef,0.01 }";
         let limit = Duration::from_secs(1);
         let out = run("/usr/bin/perl", &["-e", script], dir.path(), limit).unwrap();
         assert!(out.timed_out);
