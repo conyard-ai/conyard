@@ -61,6 +61,9 @@ fn run_git(dir: &Path, args: &[&str], index: Option<&Path>) -> Result<String, St
         let name = args.iter().find(|a| !a.starts_with('-')).unwrap_or(&"");
         let why = match (out.stderr.trim(), out.code) {
             ("", Some(code)) => format!("exit code {code}"),
+            (_, None) if out.too_much => {
+                format!("it wrote more than {} MB", process::MAX_OUTPUT >> 20)
+            }
             ("", None) if out.timed_out => "it took too long".to_string(),
             ("", None) => format!("it was ended by signal {}", out.signal.unwrap_or(0)),
             (text, _) => text.to_string(),

@@ -138,6 +138,10 @@ fn command(command: &str, lock: &Lock, timeout_s: u64) -> Result<Step, String> {
     .map_err(|e| format!("cannot start a check: {e}"))?;
     let ended = match out.code {
         Some(code) => format!("exit code {code}"),
+        None if out.too_much => format!(
+            "stopped, because it wrote more than {} MB",
+            process::MAX_OUTPUT >> 20
+        ),
         None if out.timed_out => format!("stopped after {timeout_s} s"),
         None => "ended by a signal".into(),
     };
