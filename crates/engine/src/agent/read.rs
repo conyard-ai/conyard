@@ -1,6 +1,6 @@
 //! The tool `read`: a part of one file, with line numbers (docs/HARNESS.md, section 3).
 
-use std::{fs, io::ErrorKind, path::Path};
+use std::path::Path;
 
 const MAX_LINES: usize = 200;
 const MAX_CHARS: usize = 16_000;
@@ -8,27 +8,14 @@ const MAX_LINE: usize = 500;
 
 /// Reads up to `lines` lines from line `from` (counted from 1) of `path` below `root`.
 pub fn read(root: &Path, path: &str, from: usize, lines: usize) -> Result<String, String> {
-    let place = super::place::inside(root, path)?;
-    let about = fs::metadata(&place).map_err(|e| match e.kind() {
-        ErrorKind::NotFound => {
-            format!("{path} does not exist; check the path and name a file that exists")
-        }
-        _ => format!("{path} cannot be opened; name a readable file"),
-    })?;
-    if about.is_dir() {
-        return Err(format!("{path} is a folder; name a file inside it"));
-    }
-    let bytes = fs::read(&place)
-        .map_err(|_| format!("{path} cannot be read; name a readable text file"))?;
-    let binary = format!("{path} is a binary file; read a text file instead");
-    if bytes.contains(&0) {
-        return Err(binary);
-    }
-    let text = String::from_utf8(bytes).map_err(|_| binary)?;
+    let (_, text) = super::place::text(root, path)?;
     let all: Vec<&str> = text.lines().collect();
     let total = all.len();
     let start = from.max(1);
-    if total == 0 || start > total {
+    if total == 0 {
+        return Ok(format!("{path} is empty"));
+    }
+    if start > total {
         return Err(format!(
             "{path} has {total} lines; start at a line from 1 to {total}"
         ));
@@ -155,5 +142,12 @@ mod tests {
             let err = read(root, path, from, 10).unwrap_err();
             assert!(err.contains(want), "{path}: {err}");
         }
+    }
+
+    #[test]
+    fn an_empty_file_is_no_error() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "").unwrap();
+        assert_eq!(read(dir.path(), "a.txt", 1, 9).unwrap(), "a.txt is empty");
     }
 }
