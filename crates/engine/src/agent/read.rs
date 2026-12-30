@@ -134,8 +134,8 @@ mod tests {
         for (path, from, want) in [
             ("folder", 1, "folder"),
             ("missing.txt", 1, "does not exist"),
-            ("bin", 1, "binary"),
-            ("odd", 1, "binary"),
+            ("bin", 1, "no text file"),
+            ("odd", 1, "no text file"),
             ("two.txt", 3, "start at a line from 1 to 2"),
             ("../secret", 1, "leaves the project"),
         ] {
