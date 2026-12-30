@@ -146,6 +146,9 @@ CREATE TABLE publications (
     ",
 ];
 
+/// The version of the database that brought the table `done_issues`.
+const DONE_ISSUES_SINCE: i64 = 10;
+
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
     Proposed,
@@ -1427,18 +1430,24 @@ fn select(db: &Connection, rest: &str, with: impl rusqlite::Params) -> Result<Ve
 
 /// Project path and source key of every merged github task and recorded done issue.
 fn merged_issues(db: &Connection) -> Result<Vec<(String, String)>, String> {
-    db.prepare(
-        "SELECT p.path, t.source_key FROM tasks t JOIN projects p ON p.id = t.project_id
-         WHERE t.source = 'github' AND t.state = 'merged'
-         UNION
-         SELECT p.path, CAST(d.number AS TEXT) FROM done_issues d
-         JOIN projects p ON p.id = d.project_id",
-    )
-    .map_err(text)?
-    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-    .map_err(text)?
-    .collect::<Result<_, _>>()
-    .map_err(text)
+    let mut sql = "SELECT p.path, t.source_key FROM tasks t JOIN projects p ON p.id = t.project_id
+         WHERE t.source = 'github' AND t.state = 'merged'"
+        .to_string();
+    // The board only reads. Right after an update it may see a database that no other
+    // program has changed yet, and must not lose the merged tasks because of that.
+    let version: i64 = db
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .map_err(text)?;
+    if version >= DONE_ISSUES_SINCE {
+        sql += " UNION SELECT p.path, CAST(d.number AS TEXT) FROM done_issues d
+             JOIN projects p ON p.id = d.project_id";
+    }
+    db.prepare(&sql)
+        .map_err(text)?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(text)?
+        .collect::<Result<_, _>>()
+        .map_err(text)
 }
 
 /// The one rule for which task is next. The look before `base_of` and the choice under
@@ -2476,7 +2485,7 @@ mod tests {
     fn awaited_issues_lists_each_missing_after_once_in_order() {
         let (_home, mut q) = open();
         let add_other = |q: &mut Queue| {
-            let text = "goal='g'\ndone_when='d'\nkind='code'\npaths=['c']\nafter=[2, 4]";
+            let text = "goal='g'\ndone_when='d'\nkind='code'\npaths=['c']\nafter=[2, 3, 4]";
             let new = New {
                 project: Path::new("/other"),
                 source: "github",
@@ -2494,6 +2503,7 @@ mod tests {
             q.awaited_issues().unwrap(),
             [
                 ("/other".into(), 2),
+                ("/other".into(), 3),
                 ("/other".into(), 4),
                 ("/p".into(), 3),
                 ("/p".into(), 5),
@@ -2508,9 +2518,31 @@ mod tests {
         q.record_done_issue("/other", 2).unwrap();
         assert_eq!(
             q.awaited_issues().unwrap(),
-            [("/other".into(), 4), ("/p".into(), 8), ("/p".into(), 9)]
+            // Issue 3 is done in the other project only.
+            [
+                ("/other".into(), 3),
+                ("/other".into(), 4),
+                ("/p".into(), 8),
+                ("/p".into(), 9)
+            ]
         );
         assert!(claim(&mut q).is_none(), "issues 8 and 9 are still awaited");
+    }
+
+    #[test]
+    fn merged_issues_can_be_read_before_the_database_was_upgraded() {
+        let home = tempfile::tempdir().unwrap();
+        let mut db = Connection::open(home.path().join("conyard.db")).unwrap();
+        migrate(&mut db, &MIGRATIONS[..9], home.path()).unwrap();
+        db.execute_batch(
+            "INSERT INTO projects (path) VALUES ('/p');
+             INSERT INTO tasks (project_id, source, source_key, contract_json, state, priority, created_at)
+             VALUES (1, 'github', '10', '{}', 'merged', 0, 1);",
+        )
+        .unwrap();
+        drop(db);
+        let q = Queue::open_read_only(home.path()).unwrap();
+        assert_eq!(q.merged_issues().unwrap(), [("/p".into(), "10".into())]);
     }
 
     #[test]
