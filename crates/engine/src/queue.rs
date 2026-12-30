@@ -19,7 +19,7 @@ use std::{
 
 /// A running attempt renews its lease every 10 seconds.
 pub const RENEW: Duration = Duration::from_secs(10);
-const LEASE_S: i64 = 40;
+pub const LEASE_S: i64 = 40;
 /// So many interruptions of one task mean that something is wrong with it.
 const MAX_INTERRUPTED: i64 = 3;
 /// Reviewing is the slow part, so only this many pull requests wait at once.
@@ -236,6 +236,24 @@ pub enum Blocked {
 impl From<String> for Blocked {
     fn from(why: String) -> Self {
         Blocked::Ask(why)
+    }
+}
+
+/// Why an attempt stopped holding its claim: the queue no longer owns it, or the
+/// database could not be asked or written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RenewError {
+    /// Cancelled, taken over, or ended.
+    Lost(String),
+    /// The database could not be reached; trying again is allowed while the lease lasts.
+    Unavailable(String),
+}
+
+impl From<RenewError> for String {
+    fn from(err: RenewError) -> Self {
+        match err {
+            RenewError::Lost(why) | RenewError::Unavailable(why) => why,
+        }
     }
 }
 
@@ -949,17 +967,23 @@ impl Queue {
         }))
     }
 
-    /// Keeps the attempt alive. An error means it must stop: it was cancelled or replaced.
+    /// Keeps the attempt alive and returns the time its lease now lasts until.
+    /// `Lost` means the claim is gone and the attempt must stop at once; `Unavailable`
+    /// means the database could not be asked or written and may be tried again.
     /// A lease that ran out while the Mac slept is renewed if nobody took the task.
-    pub fn renew(&mut self, claim: &Claim) -> Result<(), String> {
-        let tx = self.write()?;
-        owned(&tx, claim, 0)?;
+    pub fn renew(&mut self, claim: &Claim) -> Result<i64, RenewError> {
+        let tx = self.write().map_err(RenewError::Unavailable)?;
+        if !owns(&tx, claim, 0).map_err(RenewError::Unavailable)? {
+            return Err(RenewError::Lost(lost(claim)));
+        }
+        let until = now() + LEASE_S;
         tx.execute(
             "UPDATE attempts SET lease_until = ?1 WHERE id = ?2",
-            params![now() + LEASE_S, claim.attempt],
+            params![until, claim.attempt],
         )
-        .map_err(text)?;
-        tx.commit().map_err(text)
+        .map_err(|e| RenewError::Unavailable(text(e)))?;
+        tx.commit().map_err(|e| RenewError::Unavailable(text(e)))?;
+        Ok(until)
     }
 
     /// Moves a claimed task between running and checking.
@@ -1427,23 +1451,30 @@ fn event(
 
 /// Fails unless this attempt still holds the task, with a lease that lasts until `at`.
 fn owned(tx: &Transaction, claim: &Claim, at: i64) -> Result<(), String> {
-    let live: bool = tx
-        .query_row(
-            "SELECT EXISTS (SELECT 1 FROM attempts a JOIN tasks t ON t.id = a.task_id
-             WHERE a.id = ?1 AND a.n = ?2 AND a.lease_token = ?3 AND a.state = 'running'
-               AND a.lease_until >= ?4 AND t.state IN ('running', 'checking'))",
-            params![claim.attempt, claim.n, claim.token, at],
-            |r| r.get(0),
-        )
-        .map_err(text)?;
-    if live {
+    if owns(tx, claim, at)? {
         Ok(())
     } else {
-        Err(format!(
-            "attempt {} of task {} no longer counts",
-            claim.n, claim.task.id
-        ))
+        Err(lost(claim))
     }
+}
+
+/// True when this attempt still holds the task, with a lease that lasts until `at`.
+fn owns(tx: &Transaction, claim: &Claim, at: i64) -> Result<bool, String> {
+    tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM attempts a JOIN tasks t ON t.id = a.task_id
+             WHERE a.id = ?1 AND a.n = ?2 AND a.lease_token = ?3 AND a.state = 'running'
+               AND a.lease_until >= ?4 AND t.state IN ('running', 'checking'))",
+        params![claim.attempt, claim.n, claim.token, at],
+        |r| r.get(0),
+    )
+    .map_err(text)
+}
+
+fn lost(claim: &Claim) -> String {
+    format!(
+        "attempt {} of task {} no longer counts",
+        claim.n, claim.task.id
+    )
 }
 
 /// An interruption is not a failure, but too many of them are a question for the user.
@@ -2108,6 +2139,19 @@ mod tests {
         assert!(!Proposed.can_become(Queued, By::Conyard));
         assert!(!NeedsYou.can_become(Queued, By::Conyard));
         assert!(!Proposed.can_become(Running, By::Conyard));
+    }
+
+    #[test]
+    fn renew_tells_a_lost_claim_from_an_unreachable_database() {
+        let (_home, mut q) = open();
+        let id = add(&mut q, "a", "'a'", 2);
+        let c = claim(&mut q).unwrap();
+        q.db.execute_batch("PRAGMA query_only = true").unwrap();
+        assert!(matches!(q.renew(&c), Err(RenewError::Unavailable(_))));
+        q.db.execute_batch("PRAGMA query_only = false").unwrap();
+        assert!(q.renew(&c).is_ok());
+        q.decide(id, Cancelled, None).unwrap();
+        assert!(matches!(q.renew(&c), Err(RenewError::Lost(_))));
     }
 
     #[test]
