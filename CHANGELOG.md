@@ -45,7 +45,7 @@ There is no release yet. Everything so far is collected under Unreleased and bec
 - The page of a task shows times in the time zone of the browser. ([#230])
 - Busy workers come first on the board. ([#205])
 - A worker that is off, ended or over its budget starts no task, and the task says why. ([#326])
-- Adding an issue again gives a task that needs a person the new contract, and the message says whether it was updated. ([#520], [#486])
+- Adding an issue again gives the new contract to a task that needs a person, and the message says whether it was updated. ([#520], [#486])
 - An agent is stopped for repeating a step only when the result was the same too. ([#523])
 
 ### Fixed
