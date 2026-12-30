@@ -18,7 +18,7 @@ use axum::{
 use conyard_engine::{
     overview, publish,
     queue::{Queue, State as TaskState},
-    story,
+    story, waits,
 };
 use std::{
     collections::HashSet,
@@ -147,14 +147,16 @@ async fn watch_pull_requests(home: PathBuf) {
     }
 }
 
-/// Opens the queue and asks GitHub only when a task in review has a pull request.
+/// Opens the queue and asks GitHub only when a task in review has a pull request, or a
+/// queued task waits for an issue that a person may have closed.
 fn ask_about_pull_requests(home: &Path) -> Result<(), String> {
     let cards = overview::read(home)?.cards;
     let waiting: Vec<_> = cards
         .iter()
         .map(|c| (c.state, c.pull_request.is_some()))
         .collect();
-    if !anything_to_ask(&waiting) {
+    let awaited = cards.iter().any(|c| waits_for_an_issue(c.waits.as_ref()));
+    if !awaited && !anything_to_ask(&waiting) {
         return Ok(());
     }
     publish::sync(&mut Queue::open(home)?)
@@ -165,6 +167,11 @@ fn anything_to_ask(waiting: &[(TaskState, bool)]) -> bool {
     waiting
         .iter()
         .any(|(state, has_pr)| *state == TaskState::Review && *has_pr)
+}
+
+/// Only a wait for an issue can end on GitHub; the others end in the queue itself.
+fn waits_for_an_issue(waits: Option<&waits::Reason>) -> bool {
+    matches!(waits, Some(waits::Reason::After(_)))
 }
 
 /// The stable part of an error, before the details that change between tries.
@@ -447,6 +454,19 @@ mod tests {
             (TaskState::Running, true),
             (TaskState::Review, true)
         ]));
+    }
+
+    #[test]
+    fn only_a_wait_for_an_issue_is_a_reason_to_ask_github() {
+        assert!(waits_for_an_issue(Some(&waits::Reason::After(12))));
+        for other in [
+            waits::Reason::Until(100),
+            waits::Reason::Held(7, "src/a.rs".into()),
+            waits::Reason::FreeWorker,
+        ] {
+            assert!(!waits_for_an_issue(Some(&other)), "{other:?}");
+        }
+        assert!(!waits_for_an_issue(None));
     }
 
     #[test]
