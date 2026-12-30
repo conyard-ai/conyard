@@ -203,6 +203,57 @@ fn a_reviews_only_worker_has_its_own_symbol_and_legend() {
 }
 
 #[test]
+fn idle_worker_line_says_why_and_comes_before_the_legend() {
+    let mut held = card(70, State::Queued, "Fix board layout");
+    held.waits = Some(waits::Reason::Held(
+        50,
+        "crates/web/assets/board.css".into(),
+    ));
+    let reviews = Overview {
+        cards: vec![
+            card(50, State::Review, "First"),
+            card(51, State::Review, "Second"),
+            card(52, State::Review, "Third"),
+            held,
+        ],
+        workers: vec![
+            worker_kind("own-w", true, true, "idle", None),
+            worker("host-w", false, "idle", None),
+        ],
+    };
+    let text = screen(240, 40, &reviews, None);
+    assert!(
+        text.contains("· 3 results wait for your review · ◆ own agent  ↗ other program"),
+        "{text}"
+    );
+    let empty = Overview {
+        cards: Vec::new(),
+        workers: vec![worker("local-w", true, "idle", None)],
+    };
+    let text = screen(160, 40, &empty, None);
+    assert!(
+        text.contains("Workers: ↗ local-w local idle - · No task is ready to start"),
+        "{text}"
+    );
+}
+
+#[test]
+fn running_or_checking_card_leaves_the_worker_line_as_before() {
+    for state in [State::Running, State::Checking] {
+        let data = Overview {
+            cards: vec![card(12, state, "Replace queries")],
+            workers: vec![worker("local-w", true, "working", Some(12))],
+        };
+        let text = screen(160, 40, &data, None);
+        assert!(
+            text.contains("Workers: ↗ local-w local working #12"),
+            "{text}"
+        );
+        assert!(!text.contains('·'), "{text}");
+    }
+}
+
+#[test]
 fn worker_line_keeps_its_marks_in_a_narrow_window() {
     let data = Overview {
         cards: Vec::new(),
