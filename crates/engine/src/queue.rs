@@ -24,6 +24,8 @@ pub const LEASE_S: i64 = 40;
 const MAX_INTERRUPTED: i64 = 3;
 /// Reviewing is the slow part, so only this many pull requests wait at once.
 const MAX_WAITING: i64 = 5;
+/// How often a claim looks again when the queue changed while its worker was asked.
+const CLAIM_TRIES: usize = 3;
 
 /// One step per version. Never change a step that was released; add a new one.
 const MIGRATIONS: [&str; 9] = [
@@ -840,64 +842,41 @@ impl Queue {
         owner: &Owner,
         base_of: impl Fn(&Task) -> Result<(String, String), Blocked>,
     ) -> Result<Option<Claim>, String> {
+        for _ in 0..CLAIM_TRIES {
+            if let Some(claim) = self.claim_once(only, worker, owner, &base_of)? {
+                return Ok(claim);
+            }
+        }
+        // The queue changed on every look. Give up for now: the next look tries again.
+        Ok(None)
+    }
+
+    /// One look: read the next task, ask its worker with no lock held, then choose again
+    /// under the write lock. Only the same task, with the same contract and worker, is
+    /// started or recorded. The result is `None` when the queue changed meanwhile (nothing
+    /// was recorded), `Some(None)` when nothing starts now, and `Some(Some(claim))` when a
+    /// task starts.
+    fn claim_once(
+        &mut self,
+        only: Option<i64>,
+        worker: Option<(&str, &str)>,
+        owner: &Owner,
+        base_of: impl Fn(&Task) -> Result<(String, String), Blocked>,
+    ) -> Result<Option<Option<Claim>>, String> {
+        let seen = {
+            let look = self.db.transaction().map_err(text)?;
+            next_task(&look, only, worker, now())?
+        };
+        let Some(seen) = seen else {
+            return Ok(Some(None));
+        };
+        let found = base_of(&seen);
         let tx = self.write()?;
-        let at = now();
-        // A result that waits for review counts too: a second change of the same files
-        // would start from old code and conflict with it. A task the user asks for by
-        // number runs anyway.
-        let busy = select(
-            &tx,
-            "WHERE t.state IN ('running', 'checking', 'review')",
-            [],
-        )?;
-        let waiting = select(
-            &tx,
-            "WHERE t.state = 'queued' ORDER BY t.priority, t.id",
-            [],
-        )?;
-        // An issue in `after` is done only when a github task for it in the same
-        // project was merged. An issue with no task is not done.
-        let merged: Vec<(String, String)> = tx
-            .prepare(
-                "SELECT p.path, t.source_key FROM tasks t JOIN projects p ON p.id = t.project_id
-                 WHERE t.source = 'github' AND t.state = 'merged'",
-            )
-            .map_err(text)?
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-            .map_err(text)?
-            .collect::<Result<_, _>>()
-            .map_err(text)?;
-        let next = waiting
-            .into_iter()
-            .filter(|t| match worker {
-                None => true,
-                Some((name, model)) => t.worker.as_deref().is_none_or(|w| w == name || w == model),
-            })
-            .find(|t| {
-                let blocks = |b: &&Task| {
-                    (only.is_none() || b.state != Review)
-                        && b.project == t.project
-                        && overlap(&b.contract.paths, &t.contract.paths)
-                };
-                // A task the user asks for by number is not held back by `after`.
-                let waits = only.is_none()
-                    && t.contract.after.iter().any(|n| {
-                        !merged
-                            .iter()
-                            .any(|(p, k)| p == &t.project && k == &n.to_string())
-                    });
-                // A postponed task waits for its time, unless the user named it.
-                // It must not hold back the tasks behind it.
-                let too_early = only.is_none() && t.not_before.is_some_and(|until| until > at);
-                only.is_none_or(|id| id == t.id)
-                    && busy.iter().find(blocks).is_none()
-                    && !waits
-                    && !too_early
-            });
-        let Some(task) = next else {
+        let chosen = next_task(&tx, only, worker, now())?;
+        let Some(task) = chosen.filter(|t| same_task(t, &seen)) else {
             return Ok(None);
         };
-        let (worker, base) = match base_of(&task) {
+        let (worker, base) = match found {
             Ok(found) => found,
             Err(Blocked::Ask(why)) => {
                 // It cannot start, so it must not block the tasks behind it.
@@ -914,7 +893,7 @@ impl Queue {
                 .map_err(text)?;
                 event(&tx, task.id, None, "postponed", &why)?;
                 tx.commit().map_err(text)?;
-                return Ok(None);
+                return Ok(Some(None));
             }
             Err(Blocked::Limited(why, until)) => {
                 tx.execute(
@@ -926,7 +905,7 @@ impl Queue {
                     event(&tx, task.id, None, "limited", &why)?;
                 }
                 tx.commit().map_err(text)?;
-                return Ok(None);
+                return Ok(Some(None));
             }
         };
         let n: i64 = tx
@@ -959,12 +938,12 @@ impl Queue {
         let attempt = tx.last_insert_rowid();
         change(&tx, task.id, Some(attempt), Running, By::Conyard, None)?;
         tx.commit().map_err(text)?;
-        Ok(Some(Claim {
+        Ok(Some(Some(Claim {
             task,
             attempt,
             n,
             token,
-        }))
+        })))
     }
 
     /// Keeps the attempt alive and returns the time its lease now lasts until.
@@ -1366,6 +1345,67 @@ fn select(db: &Connection, rest: &str, with: impl rusqlite::Params) -> Result<Ve
     Ok(tasks)
 }
 
+/// The one rule for which task is next. The look before `base_of` and the choice under
+/// the write lock both call it, so they cannot disagree.
+fn next_task(
+    db: &Connection,
+    only: Option<i64>,
+    worker: Option<(&str, &str)>,
+    at: i64,
+) -> Result<Option<Task>, String> {
+    // A result that waits for review counts too: a second change of the same files
+    // would start from old code and conflict with it. A task the user asks for by
+    // number runs anyway.
+    let busy = select(db, "WHERE t.state IN ('running', 'checking', 'review')", [])?;
+    let waiting = select(db, "WHERE t.state = 'queued' ORDER BY t.priority, t.id", [])?;
+    // An issue in `after` is done only when a github task for it in the same
+    // project was merged. An issue with no task is not done.
+    let merged: Vec<(String, String)> = db
+        .prepare(
+            "SELECT p.path, t.source_key FROM tasks t JOIN projects p ON p.id = t.project_id
+             WHERE t.source = 'github' AND t.state = 'merged'",
+        )
+        .map_err(text)?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(text)?
+        .collect::<Result<_, _>>()
+        .map_err(text)?;
+    Ok(waiting
+        .into_iter()
+        .filter(|t| match worker {
+            None => true,
+            Some((name, model)) => t.worker.as_deref().is_none_or(|w| w == name || w == model),
+        })
+        .find(|t| {
+            let blocks = |b: &&Task| {
+                (only.is_none() || b.state != Review)
+                    && b.project == t.project
+                    && overlap(&b.contract.paths, &t.contract.paths)
+            };
+            // A task the user asks for by number is not held back by `after`.
+            let waits = only.is_none()
+                && t.contract.after.iter().any(|n| {
+                    !merged
+                        .iter()
+                        .any(|(p, k)| p == &t.project && k == &n.to_string())
+                });
+            // A postponed task waits for its time, unless the user named it.
+            // It must not hold back the tasks behind it.
+            let too_early = only.is_none() && t.not_before.is_some_and(|until| until > at);
+            only.is_none_or(|id| id == t.id)
+                && busy.iter().find(blocks).is_none()
+                && !waits
+                && !too_early
+        }))
+}
+
+/// The same task with the same contract and worker: the only kind of task a claim may use.
+fn same_task(a: &Task, b: &Task) -> bool {
+    a.id == b.id
+        && a.worker == b.worker
+        && serde_json::to_value(&a.contract).ok() == serde_json::to_value(&b.contract).ok()
+}
+
 /// The one place where the limit on waiting pull requests is checked.
 fn has_room(db: &Connection) -> Result<(), String> {
     let waiting: i64 = db
@@ -1516,6 +1556,7 @@ pub(crate) fn overlap(a: &[String], b: &[String]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::{Cell, RefCell};
 
     fn contract(paths: &str) -> Contract {
         let text = format!("goal='g'\ndone_when='d'\nkind='code'\npaths=[{paths}]");
@@ -1976,6 +2017,138 @@ mod tests {
             State::Queued,
             "{other} must wait for its own worker"
         );
+    }
+
+    fn one_owner() -> Owner {
+        Owner {
+            pid: 1,
+            started: "x".into(),
+        }
+    }
+
+    /// A look is slow: another connection writes meanwhile, as another Conyard would.
+    #[test]
+    fn another_connection_may_write_while_a_task_is_looked_at() {
+        let (home, mut q) = open();
+        let first = add(&mut q, "first", "'src/a.rs'", 0);
+        let other = RefCell::new(Queue::open(home.path()).unwrap());
+        let written = RefCell::new(None);
+        let claim = q
+            .claim(None, &one_owner(), |_| {
+                // Under the old lock this write waited out the busy timeout and failed.
+                let late = add(&mut other.borrow_mut(), "late", "'src/late.rs'", 5);
+                *written.borrow_mut() = Some(late);
+                Ok(("w".into(), "sha".into()))
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(claim.task.id, first);
+        let late = written.into_inner().unwrap();
+        assert_eq!(q.task(late).unwrap().state, State::Queued);
+    }
+
+    #[test]
+    fn a_task_cancelled_during_its_look_is_not_started_and_keeps_no_reason() {
+        let (home, mut q) = open();
+        let gone = add(&mut q, "gone", "'src/a.rs'", 0);
+        let next = add(&mut q, "next", "'src/b.rs'", 1);
+        let other = RefCell::new(Queue::open(home.path()).unwrap());
+        let claim = q
+            .claim(None, &one_owner(), |task| {
+                if task.id != gone {
+                    return Ok(("w".into(), "sha".into()));
+                }
+                other
+                    .borrow_mut()
+                    .decide(gone, State::Cancelled, None)
+                    .unwrap();
+                Err(Blocked::Ask("the look said no".into()))
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(claim.task.id, next);
+        let task = q.task(gone).unwrap();
+        assert_eq!(task.state, State::Cancelled);
+        assert_eq!(task.reason, None, "the look's reason must not reach it");
+    }
+
+    #[test]
+    fn a_task_changed_during_its_look_is_judged_again() {
+        let (home, mut q) = open();
+        let first = add(&mut q, "first", "'src/a.rs'", 0);
+        let other = RefCell::new(Queue::open(home.path()).unwrap());
+        let looks = Cell::new(0);
+        let claim = q
+            .claim(None, &one_owner(), |task| {
+                looks.set(looks.get() + 1);
+                if looks.get() == 1 {
+                    // Another Conyard moves the task to another worker while this one asks.
+                    other
+                        .borrow()
+                        .db
+                        .execute("UPDATE tasks SET worker = 'bob' WHERE id = ?1", [task.id])
+                        .unwrap();
+                    return Err(Blocked::Ask("the old worker said no".into()));
+                }
+                Ok(("w".into(), "sha".into()))
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(claim.task.id, first);
+        assert_eq!(claim.task.worker.as_deref(), Some("bob"));
+        assert_eq!(looks.get(), 2);
+        assert_eq!(q.task(first).unwrap().reason, None);
+    }
+
+    #[test]
+    fn a_second_conyard_that_claims_it_first_wins() {
+        let (home, mut q) = open();
+        let task = add(&mut q, "task", "'src/a.rs'", 0);
+        let other = RefCell::new(Queue::open(home.path()).unwrap());
+        let theirs = RefCell::new(None);
+        let mine = q
+            .claim(None, &one_owner(), |_| {
+                // The other Conyard looks, asks and claims while this one is still asking.
+                let claimed = other
+                    .borrow_mut()
+                    .claim(None, &one_owner(), |_| Ok(("w".into(), "sha".into())))
+                    .unwrap();
+                *theirs.borrow_mut() = claimed;
+                Ok(("w".into(), "sha".into()))
+            })
+            .unwrap();
+        assert_eq!(theirs.into_inner().unwrap().task.id, task);
+        assert!(
+            mine.is_none(),
+            "{task} is already running in the other Conyard"
+        );
+        assert_eq!(q.task(task).unwrap().state, State::Running);
+    }
+
+    #[test]
+    fn a_task_that_keeps_changing_ends_the_look_with_none() {
+        let (home, mut q) = open();
+        let task = add(&mut q, "task", "'src/a.rs'", 0);
+        let other = RefCell::new(Queue::open(home.path()).unwrap());
+        let looks = Cell::new(0);
+        let mine = q
+            .claim(None, &one_owner(), |seen| {
+                looks.set(looks.get() + 1);
+                let worker = format!("w{}", looks.get());
+                other
+                    .borrow()
+                    .db
+                    .execute(
+                        "UPDATE tasks SET worker = ?2 WHERE id = ?1",
+                        rusqlite::params![seen.id, worker],
+                    )
+                    .unwrap();
+                Ok(("w".into(), "sha".into()))
+            })
+            .unwrap();
+        assert!(mine.is_none());
+        assert_eq!(looks.get(), CLAIM_TRIES);
+        assert_eq!(q.task(task).unwrap().state, State::Queued);
     }
 
     #[test]

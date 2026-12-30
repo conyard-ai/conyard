@@ -747,9 +747,14 @@ fn next(
         Ok(claim) => claim,
         Err(why) => return Err(Blocked::Ask(why)),
     };
+    // A look that was thrown away (the task changed meanwhile) leaves no wait behind:
+    // only a wait the queue recorded for this task counts.
     if let Some((id, why, pause, until)) = waiting.into_inner() {
-        println!("{}", later_line(id, &why, pause));
-        return Err(Blocked::Later(why, until));
+        let recorded = queue.task(id).map_err(Blocked::Ask)?;
+        if recorded.not_before == Some(until) && recorded.reason.as_deref() == Some(why.as_str()) {
+            println!("{}", later_line(id, &why, pause));
+            return Err(Blocked::Later(why, until));
+        }
     }
     let (Some(claim), Some((project, worker))) = (claim, chosen.into_inner()) else {
         return Ok(false);
