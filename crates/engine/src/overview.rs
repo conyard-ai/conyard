@@ -1,6 +1,8 @@
 //! Read-only view of tasks and workers for the board (docs/UI.md).
 //! Never writes: broken or missing files leave the board partial, not in error.
 
+pub mod tail;
+
 use crate::{
     check,
     queue::{self, Queue},
