@@ -2,11 +2,15 @@
 
 use std::{
     fs::File,
-    io::{Read, Seek, SeekFrom},
+    io::{ErrorKind, Read, Seek, SeekFrom},
     path::PathBuf,
 };
 
-/// Follows one growing file from a remembered byte position.
+/// A line longer than this is given out in parts, so a file without line ends fills no memory.
+const MAX_LINE: usize = 1024 * 1024;
+
+/// Follows one growing file from a remembered byte position. The file may only grow or start
+/// again: one that was replaced by a longer one cannot be told from one that grew.
 #[derive(Debug, Clone)]
 pub struct Tail {
     path: PathBuf,
@@ -29,10 +33,16 @@ impl Tail {
     /// `max_bytes` are read from the file now. A missing file is not an error,
     /// and a file shorter than the remembered position is read from the start.
     pub fn read(&mut self, max_bytes: usize) -> Vec<String> {
-        let Ok(mut file) = File::open(&self.path) else {
-            self.at = 0;
-            self.pending.clear();
-            return Vec::new();
+        let mut file = match File::open(&self.path) {
+            Ok(file) => file,
+            Err(e) => {
+                // Only a file that is gone starts again. After any other error it goes on.
+                if e.kind() == ErrorKind::NotFound {
+                    self.at = 0;
+                    self.pending.clear();
+                }
+                return Vec::new();
+            }
         };
         let Ok(meta) = file.metadata() else {
             return Vec::new();
@@ -61,12 +71,11 @@ impl Tail {
             start = end + 1;
         }
         self.pending.drain(..start);
+        if self.pending.len() > MAX_LINE {
+            lines.push(String::from_utf8_lossy(&self.pending).into_owned());
+            self.pending.clear();
+        }
         lines
-    }
-
-    /// Alias for `read` that names what it returns.
-    pub fn lines(&mut self, max_bytes: usize) -> Vec<String> {
-        self.read(max_bytes)
     }
 }
 
@@ -131,9 +140,44 @@ mod tests {
         fs::write(&path, "abc\ndef\nghi\n").unwrap();
         let mut tail = Tail::new(&path);
         assert_eq!(tail.read(5), ["abc"]);
-        assert_eq!(tail.lines(5), ["def"]);
+        assert_eq!(tail.read(5), ["def"]);
         assert_eq!(tail.read(100), ["ghi"]);
         assert_eq!(tail.read(1), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_line_end_of_two_characters_is_taken_off_also_when_it_is_split() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log");
+        fs::write(&path, "one\r\ntwo\r\n").unwrap();
+        let mut tail = Tail::new(&path);
+        assert!(tail.read(4).is_empty());
+        assert_eq!(tail.read(100), ["one", "two"]);
+    }
+
+    #[test]
+    fn a_file_without_line_ends_does_not_fill_the_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log");
+        fs::write(&path, "x".repeat(MAX_LINE + 5)).unwrap();
+        let mut tail = Tail::new(&path);
+        assert!(tail.read(MAX_LINE).is_empty());
+        assert_eq!(tail.read(100)[0].len(), MAX_LINE + 5);
+        assert!(tail.pending.is_empty());
+    }
+
+    #[test]
+    fn an_error_that_passes_does_not_repeat_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log");
+        fs::write(&path, "one\n").unwrap();
+        let mut tail = Tail::new(&path);
+        assert_eq!(tail.read(100), ["one"]);
+        // A file is no folder, so this path fails with another error than a missing file.
+        tail.path = path.join("inside");
+        assert!(tail.read(100).is_empty());
+        tail.path = path;
+        assert!(tail.read(100).is_empty());
     }
 
     #[test]
