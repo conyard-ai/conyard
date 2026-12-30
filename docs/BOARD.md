@@ -24,7 +24,7 @@ Every page shares one frame. The top bar holds the Conyard mark, the page name, 
 
 ## The board page
 
-The board page itself shows three counts in its header: how many tasks are running, how many need you, how many are ready for review. The word **Live** means the page updates itself as tasks change. Below it, a strip shows each worker and what it is doing now.
+The board page itself shows three counts in its header: how many tasks are running, how many need you, how many are ready for review. The word **Live** means the page updates itself as tasks change. Below it, a strip shows each worker and what it is doing now. The folded line counts the remaining workers by state; opening it shows them in two groups, and live updates keep it open or closed as you left it.
 
 Seven columns follow, in this order:
 
