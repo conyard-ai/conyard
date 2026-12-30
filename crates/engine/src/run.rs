@@ -27,7 +27,6 @@ use std::{
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    sync::Arc,
     thread,
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
@@ -473,7 +472,9 @@ fn own<'a>(job: &Job<'a>) -> Result<(Own<'a>, PathBuf), String> {
     let asked = socket.clone();
     let agent = Own {
         model,
-        ask_model: Arc::new(move |body, limit| endpoint.send(body, limit).map(|a| a.0)),
+        ask_model: Box::new(move |body, limit, stop| {
+            endpoint.send_until(body, limit, stop).map(|a| a.0)
+        }),
         tools: RefCell::new(Box::new(desk)),
         check: Box::new(move || own::ask_check(&asked)),
         time_limit: job.worker.time_limit(),

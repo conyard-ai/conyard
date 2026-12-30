@@ -61,14 +61,15 @@ impl Tools for Desk {
     }
 }
 
-type AskModel = Arc<dyn Fn(&Value, Duration) -> Result<Value, Failure> + Send + Sync + 'static>;
+/// The request, its time limit, and whether it should stop before that.
+type AskModel<'a> = Box<dyn Fn(&Value, Duration, &dyn Fn() -> bool) -> Result<Value, Failure> + 'a>;
 /// True and a text when the checks pass, false and what failed when not.
 type Check<'a> = Box<dyn Fn() -> Result<(bool, String), String> + 'a>;
 
 pub struct Own<'a> {
     /// Its name as the provider knows it.
     pub model: String,
-    pub ask_model: AskModel,
+    pub ask_model: AskModel<'a>,
     pub tools: RefCell<Box<dyn Tools + 'a>>,
     pub check: Check<'a>,
     pub time_limit: Duration,
@@ -199,25 +200,11 @@ impl Own<'_> {
         loop {
             // At least a moment, so that the limit itself is told and not a lost connection.
             let limit = self.silence.min(left()).max(Duration::from_secs(1));
-            // The request runs apart, so a stop does not have to wait for the model.
-            let ask = self.ask_model.clone();
-            let request = body.clone();
-            let handle = thread::spawn(move || (ask)(&request, limit));
-            let answer = loop {
-                if (self.told_to_stop)() {
-                    return Ok(Err(Stop::Told));
-                }
-                if handle.is_finished() {
-                    let answer = handle
-                        .join()
-                        .map_err(|_| "the request to the model panicked".to_string())?;
-                    if (self.told_to_stop)() {
-                        return Ok(Err(Stop::Told));
-                    }
-                    break answer;
-                }
-                thread::sleep(Duration::from_millis(100));
-            };
+            let answer = (self.ask_model)(body, limit, self.told_to_stop);
+            // A stop ends the request itself, so whatever came back does not count.
+            if (self.told_to_stop)() {
+                return Ok(Err(Stop::Told));
+            }
             let failure = match answer {
                 Ok(answer) => return Ok(Ok(answer)),
                 Err(failure) => failure,
@@ -368,7 +355,6 @@ fn shorten(talk: &mut [Message], room: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
 
     const NEVER: &(dyn Fn() -> bool + Sync) = &|| false;
 
@@ -406,17 +392,15 @@ mod tests {
 
     /// An agent whose model gives these answers, last one first, and keeps what it was asked.
     fn own<'a>(
-        dir: &'a tempfile::TempDir,
-        answers: Arc<Mutex<Vec<Result<Value, Failure>>>>,
-        asked: Arc<Mutex<Vec<Value>>>,
+        dir: &tempfile::TempDir,
+        answers: &'a RefCell<Vec<Result<Value, Failure>>>,
+        asked: &'a RefCell<Vec<Value>>,
     ) -> Own<'a> {
-        let ask_answers = answers.clone();
-        let ask_asked = asked.clone();
         Own {
             model: "made-up".into(),
-            ask_model: Arc::new(move |body, _| {
-                ask_asked.lock().unwrap().push(body.clone());
-                ask_answers.lock().unwrap().pop().expect("no more answers")
+            ask_model: Box::new(|body, _, _| {
+                asked.borrow_mut().push(body.clone());
+                answers.borrow_mut().pop().expect("no more answers")
             }),
             tools: RefCell::new(Box::new(Fake)),
             check: Box::new(|| Ok((true, "long output".into()))),
@@ -436,19 +420,16 @@ mod tests {
     fn run(answers: Vec<Result<Value, Failure>>) -> (Stop, Progress, Vec<Value>, String) {
         let dir = tempfile::tempdir().unwrap();
         let (answers, asked) = (
-            Arc::new(Mutex::new(answers.into_iter().rev().collect())),
-            Arc::new(Mutex::default()),
+            RefCell::new(answers.into_iter().rev().collect()),
+            RefCell::default(),
         );
         let mut progress = Progress::default();
-        let stop = own(&dir, answers.clone(), asked.clone())
+        let stop = own(&dir, &answers, &asked)
             .start("the task", &mut progress)
             .unwrap();
-        assert!(
-            answers.lock().unwrap().is_empty(),
-            "answers are left: {answers:?}"
-        );
+        assert!(answers.borrow().is_empty(), "answers are left: {answers:?}");
         let log = std::fs::read_to_string(dir.path().join("events.jsonl")).unwrap_or_default();
-        (stop, progress, asked.lock().unwrap().clone(), log)
+        (stop, progress, asked.take(), log)
     }
 
     #[test]
@@ -485,16 +466,13 @@ mod tests {
     #[test]
     fn the_next_turn_goes_on_in_the_same_conversation() {
         let dir = tempfile::tempdir().unwrap();
-        let answers = Arc::new(Mutex::new(vec![says("second"), says("first")]));
-        let asked = Arc::new(Mutex::default());
-        let agent = own(&dir, answers.clone(), asked.clone());
+        let answers = RefCell::new(vec![says("second"), says("first")]);
+        let asked = RefCell::default();
+        let agent = own(&dir, &answers, &asked);
         let mut progress = Progress::default();
         agent.start("task", &mut progress).unwrap();
         agent.resume("rejected: x", &mut progress).unwrap();
-        let talk: Vec<Value> = asked.lock().unwrap()[1]["messages"]
-            .as_array()
-            .unwrap()
-            .clone();
+        let talk: Vec<Value> = asked.borrow()[1]["messages"].as_array().unwrap().clone();
         let said: Vec<_> = talk[1..].iter().map(|m| &m["content"]).collect();
         assert_eq!(said, ["task", "first", "rejected: x"]);
     }
@@ -552,15 +530,15 @@ mod tests {
     fn it_stops_when_told_when_time_is_over_and_when_the_desk_is_gone() {
         let dir = tempfile::tempdir().unwrap();
         let mut progress = Progress::default();
-        let (none, asked) = (Arc::new(Mutex::default()), Arc::new(Mutex::default()));
-        let mut agent = own(&dir, none.clone(), asked.clone());
+        let (none, asked) = (RefCell::default(), RefCell::default());
+        let mut agent = own(&dir, &none, &asked);
         agent.told_to_stop = &|| true;
         assert_eq!(agent.start("t", &mut progress), Ok(Stop::Told));
-        let mut agent = own(&dir, none.clone(), asked.clone());
+        let mut agent = own(&dir, &none, &asked);
         agent.time_limit = Duration::ZERO;
         assert_eq!(agent.start("t", &mut progress), Ok(Stop::Time));
-        let one = Arc::new(Mutex::new(vec![calls("read", json!({"path": "gone"}))]));
-        let agent = own(&dir, one, asked);
+        let one = RefCell::new(vec![calls("read", json!({"path": "gone"}))]);
+        let agent = own(&dir, &one, &asked);
         assert!(agent.start("t", &mut progress).is_err());
     }
 
@@ -605,43 +583,21 @@ mod tests {
     }
 
     #[test]
-    fn a_stop_during_a_slow_answer_ends_start_and_resume_in_under_a_second() {
-        use std::sync::atomic::{AtomicBool, AtomicUsize};
-
+    fn a_stop_during_an_answer_ends_the_request_and_drops_the_answer() {
         let dir = tempfile::tempdir().unwrap();
-        let stopped = Arc::new(AtomicBool::new(false));
-        let tell = stopped.clone();
-        let calls = Arc::new(AtomicUsize::new(0));
-        let seen = calls.clone();
-        let mut progress = Progress::default();
-        let is_stopped = || stopped.load(Ordering::Relaxed);
-        let mut agent = own(&dir, Arc::new(Mutex::default()), Arc::new(Mutex::default()));
-        agent.ask_model = Arc::new(move |_, _| {
-            seen.fetch_add(1, Ordering::Relaxed);
-            tell.store(true, Ordering::Relaxed);
-            thread::sleep(Duration::from_secs(10));
+        let (none, asked) = (RefCell::default(), RefCell::default());
+        let stopped = std::sync::atomic::AtomicBool::new(false);
+        let told = || stopped.load(Ordering::Relaxed);
+        let mut agent = own(&dir, &none, &asked);
+        agent.told_to_stop = &told;
+        agent.ask_model = Box::new(|_, _, stop| {
+            assert!(!stop());
+            stopped.store(true, Ordering::Relaxed);
+            assert!(stop(), "the request does not hear of the stop");
             says("too late")
         });
-        agent.told_to_stop = &is_stopped;
-        let start = Instant::now();
-        assert_eq!(agent.start("t", &mut progress), Ok(Stop::Told));
-        stopped.store(false, Ordering::Relaxed);
-        assert_eq!(agent.resume("again", &mut progress), Ok(Stop::Told));
-        assert!(
-            start.elapsed() < Duration::from_secs(1),
-            "{:?}",
-            start.elapsed()
-        );
-        assert_eq!(calls.load(Ordering::Relaxed), 2);
-        assert!(!dir.path().join("events.jsonl").exists());
-    }
-
-    #[test]
-    fn a_panic_in_the_request_is_an_error() {
-        let dir = tempfile::tempdir().unwrap();
         let mut progress = Progress::default();
-        let mut agent = own(&dir, Arc::new(Mutex::default()), Arc::new(Mutex::default()));
-        agent.ask_model = Arc::new(|_, _| panic!("the request broke"));
-        assert!(agent.start("t", &mut progress).is_err());
+        assert_eq!(agent.start("t", &mut progress), Ok(Stop::Told));
+        assert!(!dir.path().join("events.jsonl").exists());
     }
 }
