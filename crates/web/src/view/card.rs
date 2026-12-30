@@ -1,6 +1,6 @@
 //! Pure view model for one task card (docs/UI.md).
 
-use crate::view::parts;
+use crate::view::{parts, worker};
 use conyard_engine::{overview, queue, waits};
 
 /// Why a queued task waits and when it goes on.
@@ -24,6 +24,8 @@ pub struct CardView {
     pub label: &'static str,
     pub tone: &'static str,
     pub worker: Option<String>,
+    /// How the worker runs this task, filled from the workers of the overview.
+    pub mark: Option<worker::Mark>,
     pub local: Option<bool>,
     pub chip_word: &'static str,
     pub working: bool,
@@ -198,6 +200,7 @@ pub fn from_card(card: &overview::Card) -> CardView {
         label: parts::state_label(card.state),
         tone: parts::state_tone(card.state),
         worker: card.worker.clone(),
+        mark: None,
         local: card.local,
         chip_word,
         working,
