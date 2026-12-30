@@ -17,6 +17,8 @@ pub fn search(root: &Path, text: &str, folder: Option<&str>) -> Result<String, S
     if text.trim().is_empty() {
         return Err("search has no text; give a word or phrase to look for".into());
     }
+    // Models often name the project itself this way.
+    let folder = folder.filter(|f| !matches!(f.trim(), "" | "." | "./" | "/"));
     let start = match folder {
         Some(folder) => {
             let place = inside(root, folder)?;
@@ -51,11 +53,8 @@ pub fn search(root: &Path, text: &str, folder: Option<&str>) -> Result<String, S
     let mut out = Vec::new();
     let (mut rest, mut rest_files, mut other_case) = (0, 0, 0);
     for name in &names {
-        // `inside` checks every part on the way: no links, escapes or control characters.
-        let Ok(path) = inside(root, name) else {
-            continue;
-        };
-        let Some(body) = read_text(&path) else {
+        // The names come from the walk, which follows no link, so they need no second look.
+        let Some(body) = read_text(&root.join(name)) else {
             continue;
         };
         let mut has_rest = false;
@@ -99,7 +98,9 @@ fn walk(dir: &Path, prefix: &str, names: &mut Vec<String>) {
         if kind.is_symlink() {
             continue;
         }
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+        // A line break in a name would look like another hit.
+        let name = entry.file_name().to_str().map(str::to_owned);
+        let Some(name) = name.filter(|n| !n.chars().any(char::is_control)) else {
             continue;
         };
         if kind.is_dir() {
@@ -209,5 +210,17 @@ mod tests {
         assert!(got.contains("2 times in another case"), "{got}");
         let why = search(&root, "   ", None).unwrap_err();
         assert!(why.contains("no text") && why.contains("give"), "{why}");
+    }
+
+    #[test]
+    fn the_project_itself_can_be_named_and_odd_names_are_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "word\n").unwrap();
+        std::fs::write(dir.path().join("b\nfake.rs:1: x"), "word\n").unwrap();
+        for folder in [None, Some(""), Some("."), Some("./"), Some("/")] {
+            let found = search(dir.path(), "word", folder).unwrap();
+            assert_eq!(found, "a.txt:1: word", "{folder:?}");
+        }
+        assert!(search(dir.path(), "word", Some("..")).is_err());
     }
 }
