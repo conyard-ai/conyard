@@ -783,7 +783,7 @@ fn list_from(queue: &Queue, open_only: bool) -> Result<(), String> {
     }
     println!("{:>4}  {:<2}  {:<9}  GOAL", "ID", "P", "STATE");
     for t in tasks {
-        let goal: String = one_line(&t.contract.goal).chars().take(58).collect();
+        let goal: String = clean(one_line(&t.contract.goal)).chars().take(58).collect();
         println!(
             "{:>4}  P{}  {:<9}  {goal}",
             t.id,
@@ -791,11 +791,21 @@ fn list_from(queue: &Queue, open_only: bool) -> Result<(), String> {
             t.state.name()
         );
         if let (State::NeedsYou, Some(why)) = (t.state, &t.reason) {
-            let why: String = one_line(why).chars().take(58).collect();
+            let why: String = clean(one_line(why)).chars().take(58).collect();
             println!("{:>21}  {why}", "");
         }
     }
     Ok(())
+}
+
+/// Removes control characters from text shown to the user, keeping line breaks. A tab
+/// becomes a space.
+/// Pure: no files, no state.
+fn clean(text: &str) -> String {
+    text.chars()
+        .map(|c| if c == '\t' { ' ' } else { c })
+        .filter(|c| !c.is_control() || *c == '\n')
+        .collect()
 }
 
 fn one_line(text: &str) -> &str {
@@ -897,7 +907,7 @@ fn result_lines(text: &str) -> Vec<String> {
         .flatten()
         .filter_map(Value::as_str)
     {
-        lines.push(format!("Look closer: {flag}"));
+        lines.push(format!("Look closer: {}", clean(flag).replace('\n', " ")));
     }
     let worker = result["worker"].as_str().unwrap_or("an unknown worker");
     let count = |name: &str| result[name].as_u64().unwrap_or(0);
@@ -941,18 +951,21 @@ pub fn show(id: i64) -> Result<(), String> {
     let queue = Queue::open(&place.conyard_home)?;
     let t = queue.task(id)?;
     println!("Task {id} · P{} · {}", t.priority, t.state.name());
-    println!("Project    {}", t.project);
-    println!("Goal       {}", t.contract.goal);
-    println!("Done when  {}", t.contract.done_when);
-    println!("Paths      {}", t.contract.paths.join(", "));
+    println!("Project    {}", clean(&t.project));
+    println!("Goal       {}", clean(&t.contract.goal));
+    println!("Done when  {}", clean(&t.contract.done_when));
+    println!("Paths      {}", clean(&t.contract.paths.join(", ")));
+    if !t.contract.not.is_empty() {
+        println!("Not        {}", clean(&t.contract.not.join(", ")));
+    }
     if let Some(why) = &t.reason {
-        println!("\n{why}");
+        println!("\n{}", clean(why));
     }
     println!();
     let events = queue.events(id)?;
     let first = events.first().map_or(0, |e| e.0);
     for (at, kind, data) in &events {
-        println!("{:>7} s  {kind:<10} {}", at - first, one_line(data));
+        println!("{:>7} s  {kind:<10} {}", at - first, clean(one_line(data)));
     }
     if matches!(t.state, State::Running | State::Checking) {
         for line in recent_steps(&place.conyard_home, id) {
@@ -960,7 +973,7 @@ pub fn show(id: i64) -> Result<(), String> {
         }
     }
     if let Some(patch) = queue.patch(id)? {
-        println!("\nPatch: {patch}");
+        println!("\nPatch: {}", clean(&patch));
     }
     // A missing or unreadable result.json is silent, never an error.
     if let Some(dir) = newest_run(&place.conyard_home, id) {
@@ -1751,6 +1764,14 @@ mod tests {
     }
 
     #[test]
+    fn clean_removes_control_characters_and_keeps_line_breaks_and_letters() {
+        let dirty = "Fix\t\u{001b}[31mcaf\u{0007}é\r\nПривет 日本語\nline two";
+        let text = clean(dirty);
+        assert_eq!(text, "Fix [31mcafé\nПривет 日本語\nline two");
+        assert!(!text.chars().any(|c| c.is_control() && c != '\n'));
+    }
+
+    #[test]
     fn result_lines_lists_each_flag_and_the_worker() {
         use serde_json::json;
         let text = json!({
@@ -1783,6 +1804,8 @@ mod tests {
 
     #[test]
     fn result_lines_of_broken_json_are_empty() {
+        let odd = r#"{"worker":"w","flags":["it deletes a\u001b[2J\nb"]}"#;
+        assert_eq!(result_lines(odd)[0], "Look closer: it deletes a[2J b");
         assert!(result_lines("not json at all").is_empty());
         assert!(result_lines("").is_empty());
         assert!(result_lines("{\"worker\": \"local\", \"flags\": [").is_empty());
