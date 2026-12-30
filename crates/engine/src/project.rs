@@ -40,10 +40,26 @@ pub struct Config {
     pub test_format: TestFormat,
     #[serde(default)]
     pub protected: Vec<String>,
+    /// Folders at the top of the project that a build tool fills, such as `target`. Between the
+    /// checks that an agent asks for in one attempt they stay, so only changes are built again.
+    /// The proof never uses them.
+    #[serde(default)]
+    pub keep_builds: Vec<String>,
     #[serde(default = "default_timeout")]
     pub timeout_s: u64,
     #[serde(default = "default_max_diff")]
     pub max_diff_lines: u64,
+}
+
+/// One name without a way to another folder, and none that Conyard or git uses.
+fn is_plain_name(name: &str) -> bool {
+    let mut parts = Path::new(name).components();
+    let plain = matches!(parts.next(), Some(std::path::Component::Normal(n)) if n == name);
+    // Many file systems take .Git for .git.
+    let ours = [".git", ".conyard"]
+        .iter()
+        .any(|o| name.eq_ignore_ascii_case(o));
+    plain && parts.next().is_none() && !ours && !name.contains(char::is_control)
 }
 
 fn yes() -> bool {
@@ -88,6 +104,11 @@ impl Project {
         for list in [&config.tests, &config.protected] {
             globs(list)?;
         }
+        if let Some(odd) = config.keep_builds.iter().find(|k| !is_plain_name(k)) {
+            return Err(format!(
+                "{FILE}: `keep_builds` takes names of folders at the top of the project, not {odd:?}"
+            ));
+        }
         let config_id = git(&root, &["rev-parse", &at])?.trim().to_string();
         Ok(Project {
             root,
@@ -110,6 +131,9 @@ impl Project {
         // The user approves tidy commands too, so they are shown with the checks.
         lines.extend(c.fix.iter().map(|x| format!("Tidy      {x}")));
         lines.extend(c.checks.iter().map(|x| format!("Check     {x}")));
+        if !c.keep_builds.is_empty() {
+            lines.push(format!("Kept      {}", c.keep_builds.join(", ")));
+        }
         lines.push(format!("Protected {}", c.protected.join(", ")));
         // Control characters could hide part of a command from the reader.
         let shown = |l: &String| l.chars().flat_map(visible).collect::<String>();
@@ -364,5 +388,17 @@ mod tests {
     fn hidden_characters_are_shown() {
         let shown: String = "a\u{1b}[2K\u{202e}".chars().flat_map(visible).collect();
         assert!(!shown.contains('\u{1b}') && !shown.contains('\u{202e}'));
+    }
+
+    #[test]
+    fn only_a_folder_at_the_top_can_be_kept_for_the_next_check() {
+        for good in ["target", "node_modules", ".cache"] {
+            assert!(is_plain_name(good), "{good}");
+        }
+        for odd in [
+            "", ".", "..", "../x", "a/b", "/tmp", "target/", ".git", ".Conyard", "x\n",
+        ] {
+            assert!(!is_plain_name(odd), "{odd:?}");
+        }
     }
 }

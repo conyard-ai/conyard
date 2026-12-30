@@ -3,18 +3,25 @@
 
 use crate::process;
 use std::{
+    collections::{HashMap, hash_map::DefaultHasher},
     ffi::OsStr,
     fs,
+    hash::Hasher,
+    io::Read,
     path::{Component, Path, PathBuf},
-    sync::atomic::{AtomicU32, Ordering},
-    time::Duration,
+    sync::{
+        Mutex,
+        atomic::{AtomicU32, Ordering},
+    },
+    time::{Duration, SystemTime},
 };
 
-/// Copies folders and links as they are. On a Mac the copies share their storage.
+/// Copies folders and links as they are, with the times of the files, by which build tools see
+/// what changed. On a Mac the copies share their storage.
 const COPY: &str = if cfg!(target_os = "macos") {
-    "-cRP"
+    "-cRPp"
 } else {
-    "-RP"
+    "-RPp"
 };
 
 const LIMIT: Duration = Duration::from_secs(120);
@@ -134,6 +141,8 @@ pub struct Workspace {
     git_dir: PathBuf,
     pub base: String,
     copies: AtomicU32,
+    /// What stood in each file at the last check that kept its build, as a short number.
+    seen: Mutex<HashMap<PathBuf, u64>>,
 }
 
 impl Workspace {
@@ -149,6 +158,7 @@ impl Workspace {
             root,
             base: base.to_string(),
             copies: 0.into(),
+            seen: Mutex::default(),
         };
         for dir in [&ws.files, &ws.bin, &ws.private] {
             fs::create_dir(dir).map_err(io)?;
@@ -172,6 +182,7 @@ impl Workspace {
             root: root.into(),
             base: base.to_string(),
             copies: AtomicU32::new(0),
+            seen: Mutex::default(),
         }
     }
 
@@ -303,6 +314,82 @@ impl Drop for Workspace {
     }
 }
 
+impl Workspace {
+    /// The same copy as `snapshot`, but the folders in `keep` stay from the copy before, such as
+    /// what a build tool made. So the next check builds only what changed. Only for checks that
+    /// an agent asks for: the proof always starts from nothing.
+    pub fn snapshot_keeping(&self, name: &str, keep: &[String]) -> Result<PathBuf, String> {
+        if keep.is_empty() {
+            return self.snapshot(name);
+        }
+        let (old, aside) = (self.root.join(name), self.root.join(format!("{name}-kept")));
+        remove(&aside)?;
+        fs::create_dir(&aside).map_err(|e| format!("cannot keep a build: {e}"))?;
+        // A link instead of a folder is not kept: it could lead somewhere else.
+        let real = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
+        // A build that cannot be kept only costs time, so no error here stops the check.
+        for (n, folder) in keep.iter().enumerate() {
+            if real(&old) && real(&old.join(folder)) {
+                let _ = fs::rename(old.join(folder), aside.join(n.to_string()));
+            }
+        }
+        let new = self.snapshot(name)?;
+        // Without right times a build tool could take old work for new, so then nothing is kept.
+        let keep = if self.renew_times(&new) { keep } else { &[] };
+        for (n, folder) in keep.iter().enumerate() {
+            // What the agent wrote there itself comes first.
+            let (from, to) = (aside.join(n.to_string()), new.join(folder));
+            if real(&from) && fs::symlink_metadata(&to).is_err() {
+                let _ = fs::rename(from, to);
+            }
+        }
+        remove(&aside)?;
+        Ok(new)
+    }
+
+    /// Gives every file with other content than at the check before the time of now. A build
+    /// tool trusts the times, and a file with new content may still have an old one. False when
+    /// that was not possible for every such file.
+    fn renew_times(&self, copy: &Path) -> bool {
+        fn walk(dir: &Path, found: &mut Vec<PathBuf>) {
+            for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+                match entry.file_type() {
+                    Ok(kind) if kind.is_dir() => walk(&entry.path(), found),
+                    Ok(kind) if kind.is_file() => found.push(entry.path()),
+                    _ => {}
+                }
+            }
+        }
+        let mut files = Vec::new();
+        walk(copy, &mut files);
+        let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut now_seen, mut all) = (HashMap::new(), true);
+        let now = SystemTime::now();
+        for path in files {
+            // Opened for reading only, so that a file without permission to write works too.
+            let Ok(mut file) = fs::File::open(&path) else {
+                all = false;
+                continue;
+            };
+            let mut bytes = Vec::new();
+            if file.read_to_end(&mut bytes).is_err() {
+                all = false;
+                continue;
+            }
+            let mut hash = DefaultHasher::new();
+            hash.write(&bytes);
+            let name = path.strip_prefix(copy).unwrap_or(&path).to_path_buf();
+            let number = hash.finish();
+            if seen.get(&name) != Some(&number) {
+                all &= file.set_modified(now).is_ok();
+            }
+            now_seen.insert(name, number);
+        }
+        *seen = now_seen;
+        all
+    }
+}
+
 /// Removes a file, link or folder, without following links.
 pub fn remove(path: &Path) -> Result<(), String> {
     let result = match fs::symlink_metadata(path) {
@@ -369,6 +456,99 @@ mod tests {
         // Work that was not pushed yet must not be lost from view.
         at(&["commit", "-q", "--allow-empty", "-m", "mine"]);
         assert_eq!(main_ref(dir.path()).unwrap(), "refs/heads/main");
+    }
+
+    #[test]
+    fn a_kept_build_goes_into_the_next_copy_and_nothing_else_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::reopen(dir.path(), "base");
+        fs::create_dir_all(ws.files.join("src")).unwrap();
+        fs::write(ws.files.join("src/a.rs"), "one").unwrap();
+        let old = std::time::SystemTime::now() - Duration::from_secs(1_000);
+        let file = fs::File::options()
+            .write(true)
+            .open(ws.files.join("src/a.rs"));
+        file.unwrap().set_modified(old).unwrap();
+        let keep = ["target".to_string(), "linked".to_string()];
+        let copy = ws.snapshot_keeping("asked", &keep).unwrap();
+        // What a check leaves behind: a build, another file, and a link with a kept name.
+        fs::create_dir_all(copy.join("target/deps")).unwrap();
+        fs::write(copy.join("target/deps/built"), "slow work").unwrap();
+        fs::write(copy.join("report.txt"), "left behind").unwrap();
+        fs::write(copy.join("src/a.rs"), "changed by a check").unwrap();
+        std::os::unix::fs::symlink("/usr", copy.join("linked")).unwrap();
+
+        let next = ws.snapshot_keeping("asked", &keep).unwrap();
+        assert_eq!(next, copy, "a build tool wants the same place again");
+        let read = |name: &str| fs::read_to_string(next.join(name)).ok();
+        assert_eq!(read("target/deps/built").as_deref(), Some("slow work"));
+        assert_eq!(read("src/a.rs").as_deref(), Some("one"));
+        assert_eq!(read("report.txt"), None);
+        assert!(fs::symlink_metadata(next.join("linked")).is_err());
+        assert!(!dir.path().join("asked-kept").exists());
+        // Otherwise the build tool would take every file for a changed one.
+        let time = |dir: &Path| {
+            fs::metadata(dir.join("src/a.rs"))
+                .unwrap()
+                .modified()
+                .unwrap()
+        };
+        let first = time(&next);
+        assert_eq!(time(&ws.snapshot_keeping("asked", &keep).unwrap()), first);
+        // New content with an old time must not look like the file that was built.
+        fs::write(ws.files.join("src/a.rs"), "two").unwrap();
+        let file = fs::File::options()
+            .write(true)
+            .open(ws.files.join("src/a.rs"));
+        file.unwrap()
+            .set_modified(old - Duration::from_secs(500))
+            .unwrap();
+        let changed = time(&ws.snapshot_keeping("asked", &keep).unwrap());
+        assert!(changed > first && changed > old + Duration::from_secs(900));
+
+        // The same for a file without permission to write.
+        fs::write(ws.files.join("src/a.rs"), "three").unwrap();
+        let file = fs::File::options()
+            .write(true)
+            .open(ws.files.join("src/a.rs"));
+        file.unwrap().set_modified(old).unwrap();
+        let closed = std::os::unix::fs::PermissionsExt::from_mode(0o444);
+        fs::set_permissions(ws.files.join("src/a.rs"), closed).unwrap();
+        let locked = ws.snapshot_keeping("asked", &keep).unwrap();
+        assert!(time(&locked) >= changed && locked.join("target/deps/built").exists());
+
+        // Files of the agent with the same name come first, and a proof starts from nothing.
+        fs::create_dir(ws.files.join("target")).unwrap();
+        let mine = ws.snapshot_keeping("asked", &keep).unwrap();
+        assert!(!mine.join("target/deps").exists());
+        fs::create_dir_all(mine.join("target/deps")).unwrap();
+        fs::remove_dir(ws.files.join("target")).unwrap();
+        let proof = ws.snapshot("proof").unwrap();
+        assert!(!proof.join("target").exists());
+        assert!(
+            !ws.snapshot_keeping("asked", &[])
+                .unwrap()
+                .join("target")
+                .exists()
+        );
+    }
+
+    #[test]
+    fn a_build_is_dropped_when_a_changed_file_cannot_be_told_as_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::reopen(dir.path(), "base");
+        fs::create_dir_all(&ws.files).unwrap();
+        let keep = ["target".to_string()];
+        let copy = ws.snapshot_keeping("asked", &keep).unwrap();
+        fs::create_dir(copy.join("target")).unwrap();
+        fs::write(copy.join("closed"), "x").unwrap();
+        assert!(ws.renew_times(&copy));
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o000);
+        fs::set_permissions(copy.join("closed"), mode).unwrap();
+        // The owner of a test on a build server may be allowed to read everything.
+        if fs::read(copy.join("closed")).is_err() {
+            assert!(!ws.renew_times(&copy));
+        }
     }
 
     #[test]
