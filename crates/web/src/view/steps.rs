@@ -3,8 +3,8 @@
 
 use crate::view::parts;
 
-/// Every event kind `queue.rs` writes: the six lifecycle kinds and all nine states.
-pub const KNOWN_KINDS: [&str; 16] = [
+/// Every event kind `queue.rs` writes, plus the note when GitHub cannot be asked.
+pub const KNOWN_KINDS: [&str; 17] = [
     "added",
     "proposed",
     "queued",
@@ -21,12 +21,14 @@ pub const KNOWN_KINDS: [&str; 16] = [
     "updated",
     "postponed",
     "limited",
+    "not_asked",
 ];
 
 /// Plain text word for a kind; unknown kinds keep their own word instead of panicking.
 pub fn kind_label(kind: &str) -> &str {
     match kind {
         "added" => "Added",
+        "not_asked" => "Not asked",
         "publishing" => "Publishing",
         "pull_request" => "Pull request",
         "reviewed" => "Reviewed",
@@ -124,6 +126,7 @@ mod tests {
             "pull_request",
             "reviewed",
             "updated",
+            "not_asked",
         ];
         expected.extend(parts::ALL_STATES.iter().map(|s| s.name()));
         expected.sort_unstable();

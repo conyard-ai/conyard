@@ -822,7 +822,13 @@ mod needs_lock {
 here=$(dirname "$0")
 case "$1 $2" in
 "api user") echo me ;;
-"issue view") cat "$here/issue.json" ;;
+"issue view")
+    case "$*" in
+      *"closedByPullRequestsReferences"*)
+        cat "$here/ask.json" 2>/dev/null ||
+          printf '{"state":"OPEN","url":"https://example.test/issues/7","closedByPullRequestsReferences":[]}\n' ;;
+      *) cat "$here/issue.json" ;;
+    esac ;;
 "pr list") cat "$here/pr" 2>/dev/null || echo '[]' ;;
 "pr create")
     [ -e "$here/offline" ] && { echo "no network" >&2; exit 1; }

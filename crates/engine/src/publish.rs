@@ -168,6 +168,17 @@ pub fn publish(place: &Place, queue: &mut Queue, id: i64) -> Result<Published, S
     let url = match take_over(&answer, &place_kept.commit)? {
         Some(url) => url,
         None => {
+            if let Some(number) = issue.as_deref() {
+                let own = OwnPr {
+                    task: id,
+                    url: place_kept.url.as_deref(),
+                    branch: Some(branch),
+                    commit: Some(&place_kept.commit),
+                };
+                if let Some(question) = ask_needed(root, number, &own)? {
+                    return Err(question);
+                }
+            }
             let main = crate::workspace::main_ref(root)?;
             let main = main.trim_start_matches("refs/heads/");
             let main = main.trim_start_matches("refs/remotes/origin/");
@@ -207,6 +218,85 @@ fn take_over(json: &str, commit: &str) -> Result<Option<String>, String> {
         )),
         None => Ok(None),
     }
+}
+
+/// What identifies the pull request of one task, so it is never taken for another one.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct OwnPr<'a> {
+    pub task: i64,
+    pub url: Option<&'a str>,
+    pub branch: Option<&'a str>,
+    pub commit: Option<&'a str>,
+}
+
+/// Asks GitHub for the state of an issue and the pull requests that say they close it.
+/// `Ok(None)` means the work is still needed; `Ok(Some(question))` is the one plain
+/// question to ask a person, with the link; `Err` means the answer could not be read.
+pub fn ask_needed(root: &Path, number: &str, own: &OwnPr<'_>) -> Result<Option<String>, String> {
+    let fields = "state,url,closedByPullRequestsReferences";
+    let args = ["issue", "view", number, "--json", fields];
+    still_needed(&tool("gh", &args, root)?, own)
+}
+
+/// Reads one `gh issue view ... --json state,url,closedByPullRequestsReferences` answer.
+/// Only open or merged pull requests count, and never the pull request of the task itself.
+/// Pure: no files, no clock.
+pub fn still_needed(json: &str, own: &OwnPr<'_>) -> Result<Option<String>, String> {
+    let bad = || "GitHub's answer is not readable".to_string();
+    let v: Value = serde_json::from_str(json).map_err(|_| bad())?;
+    let state = v["state"].as_str().ok_or_else(bad)?;
+    let link = v["url"].as_str().unwrap_or("");
+    if state != "OPEN" {
+        return Ok(Some(format!(
+            "{link} is closed. Is this work still needed?"
+        )));
+    }
+    let empty: [Value; 0] = [];
+    let prs = match v.get("closedByPullRequestsReferences") {
+        None | Some(Value::Null) => &empty[..],
+        Some(Value::Array(list)) => list.as_slice(),
+        _ => return Err(bad()),
+    };
+    for pr in prs {
+        // gh may leave out the state; when it is there, only open or merged count.
+        let pr_state = pr["state"].as_str();
+        if pr_state.is_some_and(|s| !matches!(s, "OPEN" | "MERGED")) || is_own(pr, own) {
+            continue;
+        }
+        let url = pr["url"].as_str().unwrap_or("");
+        return Ok(Some(format!(
+            "{url} says it closes this issue. Is this work still needed?"
+        )));
+    }
+    Ok(None)
+}
+
+/// Whether GitHub's pull request entry is the one this task opened itself.
+fn is_own(pr: &Value, own: &OwnPr<'_>) -> bool {
+    let prefix = format!("conyard/{}-", own.task);
+    if pr["headRefName"]
+        .as_str()
+        .is_some_and(|b| b.starts_with(&prefix) || Some(b) == own.branch)
+    {
+        return true;
+    }
+    if let Some(url) = own.url
+        && pr["url"].as_str() == Some(url)
+    {
+        return true;
+    }
+    if let Some(commit) = own.commit
+        && pr["headRefOid"].as_str() == Some(commit)
+    {
+        return true;
+    }
+    own.url
+        .and_then(|url| url.rsplit('/').next())
+        .is_some_and(|n| {
+            pr["number"]
+                .as_u64()
+                .is_some_and(|found| found.to_string() == n)
+        })
 }
 
 /// An index file of our own, named with the process number so no other process uses
@@ -678,6 +768,96 @@ mod tests {
         assert_eq!(take_over(&both, ours).unwrap().as_deref(), Some(url));
         // An unreadable answer is an error, never permission to open a second one.
         assert!(take_over("[not json", ours).is_err());
+    }
+
+    #[test]
+    fn an_open_issue_with_no_other_pull_request_still_needs_the_work() {
+        let own = OwnPr::default();
+        let open = serde_json::json!({"state": "OPEN", "url": "https://github.com/o/r/issues/7",
+            "closedByPullRequestsReferences": []})
+        .to_string();
+        assert_eq!(still_needed(&open, &own).unwrap(), None);
+
+        // A closed pull request that said it closes the issue does not block new work.
+        let closed_pr =
+            serde_json::json!({"state": "OPEN", "url": "https://github.com/o/r/issues/7",
+            "closedByPullRequestsReferences": [{"state": "CLOSED",
+                "url": "https://github.com/o/r/pull/8"}]})
+            .to_string();
+        assert_eq!(still_needed(&closed_pr, &own).unwrap(), None);
+    }
+
+    #[test]
+    fn a_closed_issue_or_another_pull_request_asks_one_plain_question_with_the_link() {
+        let own = OwnPr {
+            task: 1,
+            url: Some("https://github.com/o/r/pull/6"),
+            branch: Some("conyard/1-fix-it"),
+            commit: Some("aaaa"),
+        };
+        let issue = "https://github.com/o/r/issues/7";
+        let closed = serde_json::json!({"state": "CLOSED", "url": issue,
+            "closedByPullRequestsReferences": []})
+        .to_string();
+        let question = still_needed(&closed, &own).unwrap().unwrap();
+        assert!(
+            question.contains(issue) && question.ends_with('?'),
+            "{question}"
+        );
+
+        for state in [Some("OPEN"), Some("MERGED"), None] {
+            let other = "https://github.com/o/r/pull/9";
+            let mut pr = serde_json::json!({"url": other, "number": 9,
+                "headRefName": "someone/elses", "headRefOid": "bbbb"});
+            if let Some(state) = state {
+                pr["state"] = serde_json::json!(state);
+            }
+            let answer = serde_json::json!({"state": "OPEN", "url": issue,
+                "closedByPullRequestsReferences": [pr]})
+            .to_string();
+            let question = still_needed(&answer, &own).unwrap().unwrap();
+            assert!(
+                question.contains(other) && question.ends_with('?'),
+                "{question}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_pull_request_of_this_task_does_not_stop_the_work() {
+        let own = OwnPr {
+            task: 1,
+            url: Some("https://github.com/o/r/pull/6"),
+            branch: Some("conyard/1-fix-it"),
+            commit: Some("aaaa"),
+        };
+        let issue = "https://github.com/o/r/issues/7";
+        for pr in [
+            serde_json::json!({"state": "OPEN", "url": "https://github.com/o/r/pull/6",
+                "number": 6, "headRefName": "other", "headRefOid": "bbbb"}),
+            serde_json::json!({"state": "MERGED", "url": "https://github.com/o/r/pull/12",
+                "number": 12, "headRefName": "conyard/1-fix-it", "headRefOid": "bbbb"}),
+            serde_json::json!({"state": "OPEN", "url": "https://github.com/o/r/pull/13",
+                "number": 13, "headRefName": "other", "headRefOid": "aaaa"}),
+        ] {
+            let answer = serde_json::json!({"state": "OPEN", "url": issue,
+                "closedByPullRequestsReferences": [pr]})
+            .to_string();
+            assert_eq!(still_needed(&answer, &own).unwrap(), None, "{answer}");
+        }
+    }
+
+    #[test]
+    fn an_unreadable_issue_answer_is_an_error() {
+        let own = OwnPr::default();
+        for answer in [
+            "{not json",
+            "{}",
+            r#"{"state": 7, "url": "https://github.com/o/r/issues/7"}"#,
+            r#"{"state": "OPEN", "closedByPullRequestsReferences": "oops"}"#,
+        ] {
+            assert!(still_needed(answer, &own).is_err(), "{answer}");
+        }
     }
 
     #[test]

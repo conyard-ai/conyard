@@ -644,6 +644,73 @@ fn owner() -> Result<Owner, Blocked> {
     })
 }
 
+/// Writes one history event without changing a task's state.
+fn record_note(queue: &Queue, id: i64, kind: &str, data: &str) -> Result<(), String> {
+    queue
+        .db
+        .execute(
+            "INSERT INTO events (task_id, attempt_id, at, kind, data) VALUES (?1, NULL, ?2, ?3, ?4)",
+            rusqlite::params![id, unix_now(), kind, data],
+        )
+        .map(|_| ())
+        .map_err(|e| format!("the task database failed: {e}"))
+}
+
+/// Asks GitHub whether the next queued issue task still needs work, before the claim
+/// takes the database lock. A task without an issue asks nothing. When GitHub cannot
+/// be reached, starting goes on and the history gets one `not_asked` event.
+fn ask_before_start(
+    queue: &mut Queue,
+    owner: &Owner,
+    id: Option<i64>,
+    named: Option<(&str, &str)>,
+) -> Result<(), Blocked> {
+    let at = unix_now();
+    let candidate = queue.tasks()?.into_iter().find(|t| {
+        t.state == State::Queued
+            && id.is_none_or(|id| id == t.id)
+            && named.is_none_or(|(name, model)| {
+                t.worker.as_deref().is_none_or(|w| w == name || w == model)
+            })
+            && (id.is_some() || t.not_before.is_none_or(|until| until <= at))
+    });
+    let Some(task) = candidate else { return Ok(()) };
+    let (source, number) = queue.source(task.id)?;
+    if source != "github" {
+        return Ok(());
+    }
+    let known = queue.publication(task.id)?;
+    let own = publish::OwnPr {
+        task: task.id,
+        url: known.as_ref().and_then(|p| p.url.as_deref()),
+        branch: known.as_ref().map(|p| p.branch.as_str()),
+        commit: known.as_ref().map(|p| p.commit.as_str()),
+    };
+    match publish::ask_needed(Path::new(&task.project), &number, &own) {
+        Ok(None) => Ok(()),
+        Ok(Some(question)) => {
+            // The queue's own transition sends it to a person and keeps its saved work.
+            let why = match queue.claim_only(Some(task.id), None, owner, |_| {
+                Err(Blocked::Ask(question.clone()))
+            }) {
+                Err(why) => why,
+                Ok(_) => format!("task {} needs you: {question}", task.id),
+            };
+            Err(Blocked::Ask(why))
+        }
+        Err(why) => {
+            let told = queue
+                .events(task.id)?
+                .last()
+                .is_some_and(|e| e.1 == "not_asked" && e.2 == why);
+            if !told {
+                record_note(queue, task.id, "not_asked", &why)?;
+            }
+            Ok(())
+        }
+    }
+}
+
 /// Runs the next task. False when none may run now. `only` is the worker named
 /// by `--only`: tasks that name another worker are left queued and block nothing.
 /// A worker that does not answer waits after `later_pause`; one whose limits
@@ -656,6 +723,14 @@ fn next(
     only: Option<&str>,
 ) -> Result<bool, Blocked> {
     let named = named(place, only)?;
+    ask_before_start(
+        queue,
+        owner,
+        id,
+        named
+            .as_ref()
+            .map(|(name, model)| (name.as_str(), model.as_str())),
+    )?;
     let chosen = RefCell::new(None);
     let waiting = RefCell::new(None);
     let claim = match queue.claim_only(
