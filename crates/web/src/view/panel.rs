@@ -4,6 +4,7 @@
 use crate::view::{checks, diff, parts};
 use askama::Template;
 use conyard_engine::{
+    grades::{self, Grade},
     queue::State,
     story::{Explanation, Kind, Story, explain},
 };
@@ -66,6 +67,24 @@ pub struct LogEntry {
     pub text: String,
 }
 
+/// One row of the report card: area, grade as a word, and its evidence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReportRow {
+    pub area: &'static str,
+    pub grade: &'static str,
+    /// An existing tag tone of the page; the grade is always a word too.
+    pub tone: &'static str,
+    pub evidence: String,
+}
+
+/// The report card of the newest attempt that has one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Report {
+    /// The worst grade and the number of areas not checked, on one line.
+    pub line: String,
+    pub rows: Vec<ReportRow>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Panel {
     pub id: i64,
@@ -97,6 +116,8 @@ pub struct Panel {
     pub ended: Option<Time>,
     pub note: Option<String>,
     pub attempts: Vec<AttemptView>,
+    /// Nothing when no attempt has a card; then the section is left out.
+    pub report: Option<Report>,
     pub checks: Vec<checks::CheckView>,
     pub diff: diff::Diff,
     pub entries: Vec<LogEntry>,
@@ -152,6 +173,40 @@ fn stopped_explanation(story: &Story) -> Option<Explanation> {
             next: e.next.replace("ID", &id),
         }
     })
+}
+
+fn tone(grade: Grade) -> &'static str {
+    match grade {
+        Grade::Proven => "ok",
+        Grade::Weak => "flag",
+        Grade::Failed => "bad",
+        Grade::NotChecked => "muted",
+    }
+}
+
+/// The card of the newest attempt that has one; a task without one shows nothing.
+fn report(story: &Story) -> Option<Report> {
+    let entries = story.attempts.iter().rev().find_map(|a| a.card.as_ref())?;
+    let (worst, not_checked) = grades::summary(entries);
+    let areas = if not_checked == 1 {
+        "1 area not checked".to_string()
+    } else {
+        format!("{not_checked} areas not checked")
+    };
+    let line = format!(
+        "Worst grade: {} · {areas}",
+        worst.map_or("none", Grade::name)
+    );
+    let rows = entries
+        .iter()
+        .map(|e| ReportRow {
+            area: e.area.name(),
+            grade: e.grade.name(),
+            tone: tone(e.grade),
+            evidence: e.evidence.clone(),
+        })
+        .collect();
+    Some(Report { line, rows })
 }
 
 fn model(story: &Story) -> Panel {
@@ -229,6 +284,7 @@ fn model(story: &Story) -> Panel {
             .map(|at| time(at, base)),
         note: story.note.clone(),
         attempts,
+        report: report(story),
         checks: checks::from_story(story),
         diff: diff::from_patch(story.patch.as_deref().unwrap_or("")),
         entries,
@@ -329,6 +385,7 @@ mod tests {
                     at: 36_100,
                     text: "edit src/tax.rs".into(),
                 }],
+                card: None,
                 logs_removed: false,
             }],
             entries: vec![

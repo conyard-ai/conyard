@@ -43,6 +43,7 @@ fn story() -> Story {
                 at: 36_100,
                 text: "edit src/tax.rs".into(),
             }],
+            card: None,
             logs_removed: false,
         }],
         entries: vec![

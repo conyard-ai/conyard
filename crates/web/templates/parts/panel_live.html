@@ -64,6 +64,20 @@
   {% endfor %}{% endif %}
 </section>
 
+{% match panel.report %}{% when Some with (r) %}
+<section class="sect" aria-labelledby="report-h">
+  <h2 id="report-h">Report card</h2>
+  <p class="hint">{{ r.line }}</p>
+  <div class="contract">
+    <dl>
+      {% for row in r.rows %}<dt>{{ row.area }}</dt>
+      <dd><span class="tag {{ row.tone }}">{{ row.grade }}</span> {{ row.evidence }}</dd>
+      {% endfor %}
+    </dl>
+  </div>
+</section>
+{% when None %}{% endmatch %}
+
 <section class="sect" aria-labelledby="checks-h">
   <h2 id="checks-h">Checks with output</h2>
   {% if panel.checks.is_empty() %}<p class="hint">No recorded checks yet.</p>{% else %}
