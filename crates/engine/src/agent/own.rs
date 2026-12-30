@@ -229,8 +229,10 @@ impl Own<'_> {
                 Ok(answer) => return Ok(Ok(answer)),
                 Err(failure) => failure,
             };
-            // A request that got only the last seconds failed because the time is over.
-            if left() <= Duration::from_secs(1) {
+            // No answer to a request that got only the last seconds: the time is over. A refusal
+            // with its own reason, such as a wrong key, is still told as that.
+            let no_answer = failure.refusal == Refusal::ProviderDown;
+            if no_answer && left() <= Duration::from_secs(1) {
                 return Ok(Err(Stop::Time));
             }
             let again = matches!(failure.refusal, Refusal::TooFast | Refusal::ProviderDown);
@@ -790,6 +792,13 @@ mod tests {
         assert_eq!(agent.start("t", &mut progress), Ok(Stop::Time));
         // Otherwise the task would be postponed and start again from nothing.
         assert_eq!(progress.refusal, None);
+        agent.ask_model = Box::new(|_, _, _| {
+            thread::sleep(Duration::from_millis(300));
+            fails(Refusal::WrongKey)
+        });
+        let stop = agent.start("t", &mut progress);
+        assert!(matches!(stop, Ok(Stop::Crash(_))), "{stop:?}");
+        assert_eq!(progress.refusal, Some(Refusal::WrongKey));
     }
 
     #[test]
