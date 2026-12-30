@@ -48,11 +48,6 @@ pub const PAUSES: [Duration; 3] = [
 ];
 /// This many of the newest messages are never shortened.
 const FRESH: usize = 8;
-/// Letters of a conversation that small and large models both hold. A setting for each
-/// worker follows with step G of the plan.
-pub const ROOM: usize = 160_000;
-/// Enough for one large edit and its thinking.
-pub const ANSWER_TOKENS: u32 = 16_000;
 const LEFT_OUT: &str = "[left out to save room; use the tool again if you need it]";
 
 /// Whoever runs the tools: the desk, or a made-up one in tests.
@@ -143,10 +138,16 @@ impl Own<'_> {
                     continue;
                 }
             };
+            // Without numbers from the provider an estimate, so that the limit still holds.
+            let about = |text: &str| text.len() as u64 / 4;
             let cached = reply.tokens_read_again.unwrap_or(0);
+            let tokens_in = reply.tokens_in.unwrap_or_else(|| about(&body.to_string()));
+            let tokens_out = reply
+                .tokens_out
+                .unwrap_or_else(|| about(&answer.to_string()));
             let tokens = json!({
-                "input": reply.tokens_in.unwrap_or(0).saturating_sub(cached),
-                "output": reply.tokens_out.unwrap_or(0),
+                "input": tokens_in.saturating_sub(cached),
+                "output": tokens_out,
                 "reasoning": 0,
                 "cache": {"read": cached, "write": 0},
             });
@@ -203,17 +204,21 @@ impl Own<'_> {
                 Err(failure) => failure,
             };
             let again = matches!(failure.refusal, Refusal::TooFast | Refusal::ProviderDown);
-            let pause = pauses.next().filter(|p| again && **p < left());
+            // The provider's own word counts more, but nobody waits longer than a minute here.
+            let wanted = asked_to_wait(&failure.headers).unwrap_or(Duration::ZERO);
+            let pause = pauses.next().map(|p| wanted.max(*p));
+            let most = left().min(Duration::from_secs(60));
+            let pause = pause.filter(|p| again && *p < most);
             let Some(pause) = pause else {
                 progress.refusal = Some(failure.refusal);
                 return Ok(Err(Stop::Crash(self.secrets.hide(&failure.why))));
             };
             let start = Instant::now();
-            while start.elapsed() < *pause {
+            while start.elapsed() < pause {
                 if (self.told_to_stop)() {
                     return Ok(Err(Stop::Told));
                 }
-                thread::sleep(Duration::from_millis(100).min(*pause));
+                thread::sleep(Duration::from_millis(100).min(pause));
             }
         }
     }
@@ -294,6 +299,12 @@ fn offered() -> Vec<Tool> {
         schema: json!({"type": "object", "properties": {}}),
     });
     tools
+}
+
+/// The seconds in a `Retry-After` header.
+fn asked_to_wait(headers: &[(String, String)]) -> Option<Duration> {
+    let (_, value) = headers.iter().find(|(name, _)| name == "retry-after")?;
+    value.trim().parse().ok().map(Duration::from_secs)
 }
 
 /// The beginning of what failed. The first mistake is often the reason for the others.
@@ -424,7 +435,8 @@ mod tests {
         ]);
         assert_eq!(stop, Stop::Finished);
         assert_eq!((progress.steps, progress.answer.as_str()), (3, "all done"));
-        assert_eq!((progress.tokens_in, progress.tokens_out), (40, 7));
+        // Three answers came without numbers, so an estimate counts for them.
+        assert!(progress.tokens_in > 40 && progress.tokens_out > 7);
         assert_eq!(progress.unknown_events, 0);
         assert!(progress.session.is_some());
         let last = asked.last().unwrap()["messages"].as_array().unwrap();
@@ -544,5 +556,22 @@ mod tests {
         let part = first_part(&long);
         assert!(part.len() < 5_100 && part.ends_with("fix these first]"));
         assert_eq!(first_part("short"), "short");
+    }
+
+    #[test]
+    fn a_provider_that_asks_for_a_long_pause_ends_the_attempt_for_now() {
+        let long = Err(Failure {
+            refusal: Refusal::TooFast,
+            why: "slow down".into(),
+            headers: vec![("retry-after".into(), "3600".into())],
+        });
+        let start = Instant::now();
+        let (stop, progress, asked, _) = run(vec![long]);
+        assert!(matches!(stop, Stop::Crash(_)) && asked.len() == 1);
+        assert_eq!(progress.refusal, Some(Refusal::TooFast));
+        assert!(start.elapsed() < Duration::from_secs(5));
+        let header = |v: &str| asked_to_wait(&[("retry-after".into(), v.into())]);
+        assert_eq!(header(" 7 "), Some(Duration::from_secs(7)));
+        assert_eq!((header("soon"), asked_to_wait(&[])), (None, None));
     }
 }

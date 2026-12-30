@@ -23,6 +23,7 @@
 # name = "provider"                    # the first part of the model's name
 # address = "https://api.example.com/v1"
 # key_starts = "abc-"                  # optional: how its keys begin
+# session_header = "x-session"         # optional: if it wants a number for each conversation
 #
 # [[workers]]
 # name = "direct"
@@ -39,6 +40,8 @@
 # cli = "opencode"
 # model = "provider/model"
 # own_agent = true
+# room = 160000                        # letters of a conversation; less for a small context
+# answer_tokens = 16000                # longest answer
 #
 # How models read pull requests. These are the usual values.
 #

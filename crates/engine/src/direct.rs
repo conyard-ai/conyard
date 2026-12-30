@@ -10,7 +10,7 @@ use crate::{
     settings::{self, Worker},
 };
 use serde_json::{Value, json};
-use std::{path::Path, time::Duration};
+use std::{io::Read, path::Path, time::Duration};
 
 const CURL: &str = "/usr/bin/curl";
 
@@ -21,6 +21,8 @@ pub struct Endpoint {
     pub key: Option<String>,
     pub model: String,
     pub thinking: Option<String>,
+    /// A header of the provider and the number of this conversation.
+    pub session: Option<(String, String)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -67,6 +69,10 @@ impl Endpoint {
                 key: run::own_key(place, provider)?,
                 model: model.into(),
                 thinking: worker.thinking.clone(),
+                session: match &known.session_header {
+                    Some(header) => Some((header.clone(), conversation()?)),
+                    None => None,
+                },
             });
         }
         // A server of the user may already stand in their own config, with its key.
@@ -79,10 +85,11 @@ impl Endpoint {
                 key: entry.key().map(String::from),
                 model: model.into(),
                 thinking: worker.thinking.clone(),
+                session: None,
             });
         }
         Err(format!(
-            "{} works directly, but settings.toml has no provider {provider} with an address",
+            "{} is asked without another program, but settings.toml has no provider {provider} with an address",
             worker.name
         ))
     }
@@ -208,11 +215,23 @@ impl Endpoint {
             option("header", "Content-Type: application/json")?,
             option("data-binary", &body.to_string())?,
         ];
+        if let Some((header, number)) = &self.session {
+            lines.push(option("header", &format!("{header}: {number}"))?);
+        }
         if let Some(key) = &self.key {
             lines.push(option("header", &format!("Authorization: Bearer {key}"))?);
         }
         Ok(lines.concat())
     }
+}
+
+/// A number for one conversation. It is random, so it says nothing about the user.
+fn conversation() -> Result<String, String> {
+    let mut bytes = [0u8; 16];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .map_err(|e| format!("cannot make a number for the conversation: {e}"))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// One line of curl's settings. A line break inside would start another setting.
@@ -255,6 +274,7 @@ mod tests {
             key: key.map(String::from),
             model: "made-up/model".into(),
             thinking: None,
+            session: None,
         }
     }
 
@@ -329,6 +349,19 @@ mod tests {
         e.thinking = Some("low".into());
         let text = sent(&e).unwrap();
         assert!(text.contains(r#"\"reasoning_effort\":\"low\""#), "{text}");
+    }
+
+    #[test]
+    fn a_provider_that_wants_it_gets_one_number_for_a_conversation() {
+        let mut e = endpoint("https://a.example", None);
+        assert!(!sent(&e).unwrap().contains("x-session"));
+        let number = conversation().unwrap();
+        assert!(number.len() == 32 && number != conversation().unwrap());
+        e.session = Some(("x-session".into(), number.clone()));
+        let line = format!("header = \"x-session: {number}\"\n");
+        assert!(sent(&e).unwrap().contains(&line));
+        e.session = Some(("x\nurl".into(), number));
+        assert!(sent(&e).is_err());
     }
 
     #[test]

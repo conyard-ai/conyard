@@ -34,6 +34,10 @@ pub struct Worker {
     /// trial: it is used only for tasks that name this worker.
     #[serde(default)]
     pub own_agent: bool,
+    /// For our own agent: letters of a conversation before old results of tools are left out.
+    room: Option<usize>,
+    /// For our own agent: the longest answer in tokens, with its thinking.
+    answer_tokens: Option<u32>,
     /// How much a direct model thinks, in the provider's own word such as `low`. Without
     /// it the provider decides.
     pub thinking: Option<String>,
@@ -50,6 +54,16 @@ impl Worker {
     pub fn time_limit(&self) -> Duration {
         let usual = if self.local { 2400 } else { 900 };
         Duration::from_secs(self.time_limit_s.unwrap_or(usual))
+    }
+
+    /// Fits into the context of small models too.
+    pub fn room(&self) -> usize {
+        self.room.unwrap_or(160_000)
+    }
+
+    /// Enough for one large edit and its thinking.
+    pub fn answer_tokens(&self) -> u32 {
+        self.answer_tokens.unwrap_or(16_000)
     }
 
     pub fn silence(&self) -> Duration {
@@ -72,6 +86,8 @@ pub struct Provider {
     pub address: String,
     /// How its keys begin, so that `conyard key add` can suggest it.
     pub key_starts: Option<String>,
+    /// The name of a header in which it wants one number for each conversation.
+    pub session_header: Option<String>,
 }
 
 /// `[reviews]`: how models read pull requests. The defaults stand only here.

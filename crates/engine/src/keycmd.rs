@@ -166,6 +166,7 @@ mod tests {
             name: name.into(),
             address: "https://a.example".into(),
             key_starts: start.map(String::from),
+            session_header: None,
         };
         let known = [
             provider("one", Some("ab-")),
