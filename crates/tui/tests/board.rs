@@ -45,6 +45,7 @@ fn worker(name: &str, local: bool, state: &'static str, task: Option<i64>) -> Wo
     WorkerInfo {
         name: name.into(),
         local,
+        own_agent: false,
         state,
         tasks: task.into_iter().collect(),
     }

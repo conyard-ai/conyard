@@ -64,6 +64,8 @@ pub struct Card {
 pub struct WorkerInfo {
     pub name: String,
     pub local: bool,
+    /// Conyard's own agent or a direct model runs this worker.
+    pub own_agent: bool,
     /// "working" or "idle".
     pub state: &'static str,
     /// Every task this worker is running or checking now.
@@ -264,6 +266,7 @@ fn workers(settings: &Settings, cards: &[Card]) -> Vec<WorkerInfo> {
             WorkerInfo {
                 name: w.name.clone(),
                 local: w.local,
+                own_agent: w.own_agent || w.direct,
                 state: if tasks.is_empty() { "idle" } else { "working" },
                 tasks,
             }
@@ -535,6 +538,26 @@ mod tests {
         assert_eq!(view.workers[0].tasks, vec![running]);
         assert_eq!(view.workers[1].state, "idle");
         assert!(view.workers[1].tasks.is_empty());
+    }
+
+    #[test]
+    fn own_agent_covers_both_own_agent_and_direct_workers() {
+        let home = tempfile::tempdir().unwrap();
+        let settings = "[[workers]]\nname='own-w'\ncli='opencode'\nmodel='a/b'\nown_agent=true\n\
+                        [[workers]]\nname='direct-w'\ncli='claude'\nmodel='c/d'\ndirect=true\n\
+                        [[workers]]\nname='other-w'\ncli='opencode'\nmodel='e/f'\n";
+        fs::write(home.path().join("settings.toml"), settings).unwrap();
+
+        let view = read(home.path()).unwrap();
+        let flags: Vec<_> = view
+            .workers
+            .iter()
+            .map(|w| (w.name.as_str(), w.own_agent))
+            .collect();
+        assert_eq!(
+            flags,
+            [("own-w", true), ("direct-w", true), ("other-w", false)]
+        );
     }
 
     #[test]

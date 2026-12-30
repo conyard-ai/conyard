@@ -7,3 +7,4 @@
   </div>
 {% endfor %}
 </section>
+{% match strip.legend %}{% when Some with (legend) %}<p class="worker-strip__legend">{{ legend }}</p>{% when None %}{% endmatch %}

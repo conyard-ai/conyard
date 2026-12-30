@@ -99,12 +99,14 @@ fn fixture() -> overview::Overview {
             overview::WorkerInfo {
                 name: "local-w".into(),
                 local: true,
+                own_agent: true,
                 state: "working",
                 tasks: vec![311],
             },
             overview::WorkerInfo {
                 name: "host-w".into(),
                 local: false,
+                own_agent: false,
                 state: "idle",
                 tasks: Vec::new(),
             },
@@ -358,6 +360,7 @@ fn the_worker_strip_shows_every_task_a_worker_does() {
     many.workers.push(overview::WorkerInfo {
         name: "third-w".into(),
         local: false,
+        own_agent: false,
         state: "working",
         tasks: vec![10, 12],
     });
@@ -905,4 +908,55 @@ fn a_changed_card_flashes_in_the_colour_of_its_new_state() {
     for soft in ["--ok-soft", "--amber-soft", "--work-soft"] {
         assert!(reduced.contains(&format!("var({soft})")), "{reduced}");
     }
+}
+
+#[test]
+fn the_strip_marks_both_kinds_and_explains_them_only_when_both_are_present() {
+    let info = |name: &str, own_agent| overview::WorkerInfo {
+        name: name.into(),
+        local: true,
+        own_agent,
+        state: "idle",
+        tasks: Vec::new(),
+    };
+    let own = "<span class=\"worker-chip__mark worker-chip__mark--own\" title=\"Conyard&#39;s own agent\"><span aria-hidden=\"true\">◆</span><span class=\"visually-hidden\">Conyard&#39;s own agent</span></span>";
+    let other = "<span class=\"worker-chip__mark worker-chip__mark--other\" title=\"through another program\"><span aria-hidden=\"true\">↗</span><span class=\"visually-hidden\">through another program</span></span>";
+    let legend = "<p class=\"worker-strip__legend\">◆ Conyard&#39;s own agent · ↗ through another program</p>";
+
+    for workers in [
+        vec![info("own-w", true), info("other-w", false)],
+        vec![info("other-w", false), info("own-w", true)],
+    ] {
+        let data = overview::Overview {
+            cards: Vec::new(),
+            workers,
+        };
+        let html = board::page(&data).unwrap();
+        assert!(html.contains(own), "{html}");
+        assert!(html.contains(other), "{html}");
+        assert_eq!(html.matches(legend).count(), 1, "{html}");
+        assert!(board::live(&data).unwrap().contains(legend));
+    }
+
+    let only_own = overview::Overview {
+        cards: Vec::new(),
+        workers: vec![info("own-w", true), info("own-2", true)],
+    };
+    let html = board::page(&only_own).unwrap();
+    assert_eq!(html.matches(own).count(), 2, "{html}");
+    assert!(
+        !html.contains(other) && !html.contains("worker-strip__legend"),
+        "{html}"
+    );
+
+    let only_other = overview::Overview {
+        cards: Vec::new(),
+        workers: vec![info("other-w", false)],
+    };
+    let html = board::page(&only_other).unwrap();
+    assert!(html.contains(other), "{html}");
+    assert!(
+        !html.contains(own) && !html.contains("worker-strip__legend"),
+        "{html}"
+    );
 }
