@@ -258,7 +258,7 @@ pub fn page(data: &overview::Overview) -> Result<String, String> {
         .map_err(|e| format!("cannot render the board: {e}"))
 }
 
-/// Only the strip and the columns inside `#live`, for a live update.
+/// The head counts, strip and columns inside `#live`, for a live update.
 pub fn live(data: &overview::Overview) -> Result<String, String> {
     let (board, now) = (&board(data), current(data));
     let strip = &strip_of(data, &now);
