@@ -65,7 +65,10 @@
 .chip { display: flex; align-items: center; justify-content: space-between; gap: 4px;
   padding: 5px 6px; background: var(--surface-2); border: 1px solid var(--line-2);
   border-radius: 5px; font-size: 10px; }
-.chip .state { font-size: 10px; white-space: nowrap; }
+.chip .tier { white-space: nowrap; flex: none; }
+.chip .state { font-size: 10px; white-space: nowrap; flex: none; }
+/* A long worker name is cut with an ellipsis, never wrapping the chip. */
+.chip .wname { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .extra { margin-top: 7px; padding-top: 7px; border-top: 1px solid var(--line-2); font-size: 10px; }
 .step-line { font-family: var(--mono); color: var(--muted); white-space: nowrap;
   overflow: hidden; text-overflow: ellipsis; }
