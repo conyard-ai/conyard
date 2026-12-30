@@ -9,6 +9,8 @@ pub const OWN_SYMBOL: &str = "◆";
 pub const OWN_TEXT: &str = "Conyard's own agent";
 pub const OTHER_SYMBOL: &str = "↗";
 pub const OTHER_TEXT: &str = "through another program";
+pub const REVIEWS_SYMBOL: &str = "◇";
+pub const REVIEWS_TEXT: &str = "only reviews";
 
 /// Headings of the two groups in the strip, each with its symbol (docs/UI.md).
 pub const OWN_HEADING: &str = "◆ Conyard's own harness";
@@ -22,12 +24,19 @@ pub struct Mark {
     pub key: &'static str,
 }
 
-pub fn mark(own_agent: bool) -> Mark {
+/// A worker of Conyard's own agent, one that only reviews, or one that runs through another program.
+pub fn mark(own_agent: bool, reviews_only: bool) -> Mark {
     if own_agent {
         Mark {
             symbol: OWN_SYMBOL,
             text: OWN_TEXT,
             key: "own",
+        }
+    } else if reviews_only {
+        Mark {
+            symbol: REVIEWS_SYMBOL,
+            text: REVIEWS_TEXT,
+            key: "reviews",
         }
     } else {
         Mark {
@@ -91,14 +100,20 @@ pub struct Chip<'a> {
 }
 
 /// Pure constructor: an own machine is "local", anything else is "hosted".
-pub fn chip<'a>(name: &'a str, local: bool, own_agent: bool, state: State) -> Chip<'a> {
+pub fn chip<'a>(
+    name: &'a str,
+    local: bool,
+    own_agent: bool,
+    reviews_only: bool,
+    state: State,
+) -> Chip<'a> {
     Chip {
         name,
         tier: if local { LOCAL } else { HOSTED },
         word: state.word(),
         key: state.key(),
         tone: state.tone(),
-        mark: mark(own_agent),
+        mark: mark(own_agent, reviews_only),
     }
 }
 
@@ -113,11 +128,12 @@ pub fn worker<'a>(
     name: &'a str,
     local: bool,
     own_agent: bool,
+    reviews_only: bool,
     state: State,
     current: &'a str,
 ) -> Worker<'a> {
     Worker {
-        chip: chip(name, local, own_agent, state),
+        chip: chip(name, local, own_agent, reviews_only, state),
         current,
     }
 }
@@ -221,12 +237,12 @@ mod tests {
 
     #[test]
     fn chip_names_the_tier_and_the_state() {
-        let local = chip("local-coder", true, true, State::Working);
+        let local = chip("local-coder", true, true, false, State::Working);
         assert_eq!(
             (local.name, local.tier, local.word),
             ("local-coder", LOCAL, "working")
         );
-        let hosted = chip("fast-hosted", false, false, State::CoolingDown);
+        let hosted = chip("fast-hosted", false, false, false, State::CoolingDown);
         assert_eq!(
             (hosted.name, hosted.tier, hosted.word),
             ("fast-hosted", HOSTED, "cooling down")
@@ -235,39 +251,60 @@ mod tests {
 
     #[test]
     fn a_chip_marks_how_the_worker_runs() {
-        let own = chip("own-w", true, true, State::Idle);
+        let own = chip("own-w", true, true, false, State::Idle);
         assert_eq!(
             (own.mark.symbol, own.mark.text, own.mark.key),
             (OWN_SYMBOL, OWN_TEXT, "own")
         );
-        let other = chip("other-w", false, false, State::Idle);
+        let other = chip("other-w", false, false, false, State::Idle);
         assert_eq!(
             (other.mark.symbol, other.mark.text, other.mark.key),
             (OTHER_SYMBOL, OTHER_TEXT, "other")
+        );
+        let reviews = chip("review-w", false, false, true, State::Idle);
+        assert_eq!(
+            (reviews.mark.symbol, reviews.mark.text, reviews.mark.key),
+            (REVIEWS_SYMBOL, REVIEWS_TEXT, "reviews")
         );
     }
 
     #[test]
     fn strip_groups_workers_with_working_tiles_before_chips() {
         let s = strip(vec![
-            worker("spare-local", true, true, State::Off, "off · no slot"),
-            worker("idle-hosted", false, false, State::Idle, "No task"),
+            worker(
+                "spare-local",
+                true,
+                true,
+                false,
+                State::Off,
+                "off · no slot",
+            ),
+            worker("idle-hosted", false, false, false, State::Idle, "No task"),
             worker(
                 "strong-hosted",
+                false,
                 false,
                 false,
                 State::CoolingDown,
                 "52% window",
             ),
-            worker("own-coder", true, true, State::Working, "Task #311 running"),
+            worker(
+                "own-coder",
+                true,
+                true,
+                false,
+                State::Working,
+                "Task #311 running",
+            ),
             worker(
                 "fast-hosted",
+                false,
                 false,
                 false,
                 State::Working,
                 "Task #313 checking",
             ),
-            worker("idle-local", true, true, State::Idle, "No task"),
+            worker("idle-local", true, true, false, State::Idle, "No task"),
         ]);
         assert_eq!(s.label, STRIP_LABEL);
         assert_eq!(
@@ -300,8 +337,17 @@ mod tests {
 
     #[test]
     fn strip_leaves_out_an_empty_group_and_keeps_idle_workers_as_chips() {
-        let own = || worker("own-w", true, true, State::Idle, "No task");
-        let other = || worker("other-w", false, false, State::CoolingDown, "52% window");
+        let own = || worker("own-w", true, true, false, State::Idle, "No task");
+        let other = || {
+            worker(
+                "other-w",
+                false,
+                false,
+                false,
+                State::CoolingDown,
+                "52% window",
+            )
+        };
         for (list, want, sum) in [
             (vec![own(), own()], vec!["own"], "2 idle"),
             (vec![other()], vec!["other"], "1 cooling down"),
@@ -312,7 +358,7 @@ mod tests {
                 "1 idle, 1 cooling down",
             ),
             (
-                vec![worker("w", true, true, State::Working, "Task #1")],
+                vec![worker("w", true, true, false, State::Working, "Task #1")],
                 Vec::new(),
                 "",
             ),
