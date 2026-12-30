@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs,
     os::unix::fs::PermissionsExt,
-    path::Path,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -1293,6 +1294,20 @@ impl Queue {
     }
 }
 
+/// A counter for the copies this process makes. With the time and the process id, two
+/// programs opening the same older database never write to the same file, also not when
+/// the system gives out an old process id again.
+static BACKUP_N: AtomicU64 = AtomicU64::new(0);
+
+fn backup_path(home: &Path, version: usize) -> PathBuf {
+    let n = BACKUP_N.fetch_add(1, Ordering::Relaxed);
+    home.join(format!(
+        "conyard-backup-v{version}-{}-{}-{n}.db",
+        now(),
+        std::process::id()
+    ))
+}
+
 fn migrate(db: &mut Connection, steps: &[&str], home: &Path) -> Result<(), String> {
     let version = |db: &Connection| -> Result<usize, String> {
         let v: i64 = db
@@ -1307,16 +1322,25 @@ fn migrate(db: &mut Connection, steps: &[&str], home: &Path) -> Result<(), Strin
     if at == steps.len() {
         return Ok(());
     }
-    if at > 0 && at < steps.len() {
-        let copy = home.join(format!("conyard-backup-v{at}-{}.db", now()));
+    let copy = if at > 0 {
+        let copy = backup_path(home, at);
         db.execute("VACUUM INTO ?1", [copy.display().to_string()])
             .map_err(text)?;
-    }
+        Some(copy)
+    } else {
+        None
+    };
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(text)?;
-    // Another process may have done it while this one waited.
-    for (i, step) in steps.iter().enumerate().skip(version(&tx)?) {
+    // Another process may have done it while this one made the copy.
+    let at = version(&tx)?;
+    if at >= steps.len()
+        && let Some(copy) = copy
+    {
+        let _ = fs::remove_file(copy);
+    }
+    for (i, step) in steps.iter().enumerate().skip(at) {
         tx.execute_batch(step).map_err(text)?;
         tx.pragma_update(None, "user_version", (i + 1) as i64)
             .map_err(text)?;
@@ -3065,5 +3089,104 @@ mod tests {
             q.known_left().unwrap(),
             [("a".into(), a, 10), ("b".into(), b, 20)]
         );
+    }
+
+    #[test]
+    fn the_name_of_a_copy_holds_its_version_time_and_process() {
+        let (first, second) = (
+            backup_path(Path::new("/h"), 4),
+            backup_path(Path::new("/h"), 4),
+        );
+        assert_ne!(first, second);
+        let name = first.file_name().unwrap().to_str().unwrap().to_string();
+        let parts: Vec<&str> = name.trim_end_matches(".db").split('-').collect();
+        assert_eq!(parts[..3], ["conyard", "backup", "v4"]);
+        assert!(now() - parts[3].parse::<i64>().unwrap() < 60, "{name}");
+        assert_eq!(parts[4], std::process::id().to_string());
+    }
+
+    #[test]
+    fn four_programs_can_open_the_same_older_database_at_once() {
+        use std::sync::{Arc, Barrier};
+        use std::thread;
+
+        for _ in 0..3 {
+            let home = tempfile::tempdir().unwrap();
+            let path = home.path().join("conyard.db");
+            let mut db = Connection::open(&path).unwrap();
+            db.busy_timeout(Duration::from_secs(10)).unwrap();
+            db.pragma_update(None, "journal_mode", "WAL").unwrap();
+            migrate(&mut db, &MIGRATIONS[..4], home.path()).unwrap();
+            drop(db);
+
+            let barrier = Arc::new(Barrier::new(4));
+            let handles: Vec<_> = (0..4)
+                .map(|_| {
+                    let home = home.path().to_path_buf();
+                    let barrier = barrier.clone();
+                    thread::spawn(move || {
+                        barrier.wait();
+                        Queue::open(&home)
+                    })
+                })
+                .collect();
+            for (i, handle) in handles.into_iter().enumerate() {
+                handle
+                    .join()
+                    .unwrap()
+                    .unwrap_or_else(|e| panic!("open {i} failed: {e}"));
+            }
+
+            let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+            let version: i64 = db
+                .pragma_query_value(None, "user_version", |r| r.get(0))
+                .unwrap();
+            assert_eq!(version, MIGRATIONS.len() as i64);
+            // Any step running twice would fail on a duplicate column or table.
+            let tables: i64 = db
+                .query_row(
+                    "SELECT count(*) FROM sqlite_master WHERE type = 'table'
+                     AND name IN ('provider_keys', 'provider_left', 'worker_limits', 'ideas')",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(tables, 4, "the later migrations ran once");
+            let columns: i64 = db
+                .query_row(
+                    "SELECT count(*) FROM pragma_table_info('tasks')
+                     WHERE name IN ('not_before', 'labels')",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(columns, 2);
+            drop(db);
+
+            let backups: Vec<_> = fs::read_dir(home.path())
+                .unwrap()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .starts_with("conyard-backup-v4-")
+                })
+                .collect();
+            assert!(backups.len() <= 4, "each program makes at most one copy");
+            let old_copies = backups
+                .iter()
+                .filter(|p| {
+                    let copy =
+                        Connection::open_with_flags(p, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+                    let v: i64 = copy
+                        .pragma_query_value(None, "user_version", |r| r.get(0))
+                        .unwrap();
+                    v == 4
+                })
+                .count();
+            assert!(old_copies >= 1, "no copy of the old version is left");
+        }
     }
 }
