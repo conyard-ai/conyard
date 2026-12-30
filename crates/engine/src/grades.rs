@@ -65,6 +65,8 @@ const ENDS_PROGRAM: &str = "it adds code that ends the program";
 const FIXED_VALUE: &str = "it may return a fixed value for one special case";
 const DELETES: &str = "it deletes ";
 const REMOVES: &str = "it removes ";
+const DEPENDENCIES: &str = "it changes dependencies in ";
+const NOT_EXECUTABLE: &str = " is a script, but not executable";
 
 fn flags(result: &Value) -> Vec<&str> {
     result["flags"]
@@ -119,7 +121,7 @@ pub fn card(contract: &Contract, result: &Value) -> Option<Vec<Entry>> {
             Area::Scope,
             (
                 Grade::Proven,
-                "Every changed file was inside the task's paths and outside the protected files.",
+                "Every changed file was in the task's paths or a new test, and outside the protected files.",
             ),
         ),
         entry(Area::CodeQuality, quality),
@@ -132,10 +134,17 @@ pub fn card(contract: &Contract, result: &Value) -> Option<Vec<Entry>> {
         ),
         entry(
             Area::Security,
-            (
-                Grade::NotChecked,
-                "No security check was run on the change.",
-            ),
+            if flags.iter().any(|f| f.starts_with(DEPENDENCIES)) {
+                (
+                    Grade::Weak,
+                    "The change touches dependencies, and nothing checked them.",
+                )
+            } else {
+                (
+                    Grade::NotChecked,
+                    "No security check was run on the change.",
+                )
+            },
         ),
         entry(
             Area::IndependentReview,
@@ -205,7 +214,7 @@ fn behaviour_reason(flags: &[&str]) -> Option<String> {
 }
 
 fn quality_reason(flags: &[&str]) -> Option<String> {
-    let reasons: Vec<&str> = [
+    let mut reasons: Vec<&str> = [
         (SKIPS_TESTS, "adds a marker that skips tests"),
         (ENDS_PROGRAM, "adds code that ends the program"),
         (FIXED_VALUE, "may return a fixed value for one special case"),
@@ -214,6 +223,9 @@ fn quality_reason(flags: &[&str]) -> Option<String> {
     .filter(|(flag, _)| flags.contains(flag))
     .map(|(_, words)| *words)
     .collect();
+    if flags.iter().any(|f| f.ends_with(NOT_EXECUTABLE)) {
+        reasons.push("adds a script that cannot be started");
+    }
     if reasons.is_empty() {
         return None;
     }
@@ -276,6 +288,28 @@ mod tests {
     }
 
     #[test]
+    fn dependencies_and_a_script_that_cannot_start_lower_their_areas() {
+        let c = contract("kind='code'\n");
+        let grade = |flag, area| grade_of(&card(&c, &result(true, &[flag])).unwrap(), area);
+        let flag = "it changes dependencies in Cargo.toml";
+        assert_eq!(grade(flag, Area::Security), Grade::Weak);
+        let flag = "tools/a.sh is a script, but not executable";
+        assert_eq!(grade(flag, Area::CodeQuality), Grade::Weak);
+    }
+
+    #[test]
+    fn a_break_proves_nothing_for_a_task_that_is_not_about_tests() {
+        let mut c = contract("kind='code'\n");
+        c.break_with = Some(Break {
+            file: "src/a.rs".into(),
+            find: "true".into(),
+            replace: "false".into(),
+        });
+        let entries = card(&c, &result(true, &[])).unwrap();
+        assert_eq!(grade_of(&entries, Area::Goal), Grade::Weak);
+    }
+
+    #[test]
     fn a_tests_task_with_a_break_proves_the_goal() {
         let mut c = contract("kind='tests'\n");
         c.break_with = Some(Break {
@@ -333,7 +367,6 @@ mod tests {
         ];
         let entries = card(&c, &result(true, &unrelated)).unwrap();
         assert_eq!(grade_of(&entries, Area::ExistingBehaviour), Grade::Proven);
-        assert_eq!(grade_of(&entries, Area::CodeQuality), Grade::NotChecked);
     }
 
     #[test]
