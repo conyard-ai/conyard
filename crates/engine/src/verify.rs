@@ -36,6 +36,60 @@ pub struct Accepted {
     pub changes: Vec<Change>,
     pub report: Report,
     pub flags: Vec<String>,
+    /// What the new tests do on the old code. None when nobody asked, as for documents.
+    pub without_change: Option<WithoutChange>,
+}
+
+/// What happens to the new tests when the change is taken back and they stay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WithoutChange {
+    NoNewTest,
+    /// At least one ran and failed, twice, so it checks what the change does.
+    Fail,
+    /// The same tests on the same old code gave two different results.
+    Unsteady,
+    /// They cannot even run, for example because a new function is missing.
+    CannotRun,
+    Pass,
+}
+
+impl WithoutChange {
+    /// The word kept in `result.json`.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::NoNewTest => "no new test",
+            Self::Fail => "fail",
+            Self::Unsteady => "unsteady",
+            Self::CannotRun => "cannot run",
+            Self::Pass => "pass",
+        }
+    }
+
+    fn of(report: &Report, new_tests: &[&String]) -> Self {
+        let results: Vec<_> = new_tests.iter().map(|t| report.tests.get(*t)).collect();
+        if results.is_empty() {
+            Self::NoNewTest
+        } else if results.contains(&Some(&Status::Fail)) {
+            Self::Fail
+        } else if results.iter().all(|r| *r == Some(&Status::Pass)) {
+            Self::Pass
+        } else {
+            Self::CannotRun
+        }
+    }
+
+    /// A failure counts only when one and the same test failed both times.
+    fn confirmed(self, first: &Report, again: &Report, new_tests: &[&String]) -> Self {
+        let failed = |r: &Report, t: &String| r.tests.get(t) == Some(&Status::Fail);
+        if new_tests
+            .iter()
+            .any(|t| failed(first, t) && failed(again, t))
+        {
+            self
+        } else {
+            Self::Unsteady
+        }
+    }
 }
 
 fn no(reason: impl Into<String>) -> Result<Verdict, String> {
@@ -105,6 +159,27 @@ impl Verifier<'_> {
         {
             return no(reason);
         }
+        // Names are needed to tell the new tests apart. For a bug fix it is proven above.
+        let mut without_change = None;
+        if self.contract.kind == TaskKind::Code && !self.baseline.tests.is_empty() {
+            let found = if self.contract.bug {
+                WithoutChange::Fail
+            } else {
+                // This only informs, so its trouble must not stop good work.
+                self.without_change(&changes, &new_tests)
+                    .unwrap_or_else(|e| {
+                        flags.push(format!("the new tests could not run on the old code: {e}"));
+                        WithoutChange::CannotRun
+                    })
+            };
+            if found == WithoutChange::Pass {
+                flags.push("the new tests also pass without the change".into());
+            }
+            if found == WithoutChange::Unsteady {
+                flags.push("a new test gives different results on the same code".into());
+            }
+            without_change = Some(found);
+        }
         if self.contract.kind == TaskKind::Tests {
             if new_tests.is_empty() {
                 return no("no new test ran and passed");
@@ -125,6 +200,7 @@ impl Verifier<'_> {
             changes,
             report,
             flags,
+            without_change,
         }))
     }
 
@@ -280,6 +356,58 @@ impl Verifier<'_> {
         }))
     }
 
+    /// Runs the new tests on the old code. Unlike for a bug fix, tests that stand in the
+    /// same file as the code are kept too.
+    fn without_change(
+        &self,
+        changes: &[Change],
+        new_tests: &[&String],
+    ) -> Result<WithoutChange, String> {
+        if new_tests.is_empty() {
+            return Ok(WithoutChange::NoNewTest);
+        }
+        let tests = globs(&self.config.tests)?;
+        let old = self.ws.fresh(None)?;
+        let root = old.canonicalize().map_err(|e| e.to_string())?;
+        for c in changes {
+            if matches!(c.new_mode.as_str(), "000000" | "120000" | "160000") {
+                continue;
+            }
+            let to = old.join(&c.path);
+            let text = self.ws.blob(&c.new_blob)?;
+            let text = if tests.is_match(&c.path) {
+                text
+            } else if c.path.ends_with(".rs")
+                && let Ok(before) = fs::read_to_string(&to)
+                && let Some(text) = old_code_new_tests(&before, &text)
+            {
+                text
+            } else {
+                continue;
+            };
+            // A link in the project could lead the write out of the copy. The nearest thing
+            // that is there decides, before any folder is made.
+            let there = to.ancestors().find(|p| p.symlink_metadata().is_ok());
+            let inside = there
+                .and_then(|p| p.canonicalize().ok())
+                .is_some_and(|p| p.starts_with(&root));
+            if !inside || !link_stays_inside(".", &c.path) {
+                return Err(format!("{} leads out of the project", c.path));
+            }
+            let folder = to.parent().unwrap_or(&old);
+            fs::create_dir_all(folder).map_err(|e| format!("cannot copy {}: {e}", c.path))?;
+            fs::write(&to, text).map_err(|e| format!("cannot copy {}: {e}", c.path))?;
+        }
+        let first = self.check(&old, "without-change")?;
+        let found = WithoutChange::of(&first, new_tests);
+        if found != WithoutChange::Fail {
+            return Ok(found);
+        }
+        // A test that fails by chance proves nothing, so the same one must fail again.
+        let again = self.check(&old, "without-change-again")?;
+        Ok(found.confirmed(&first, &again, new_tests))
+    }
+
     /// The new tests must fail when the named behaviour is broken.
     fn break_not_caught(&self, new_tests: &[&String]) -> Result<Option<String>, String> {
         let Some(b) = &self.contract.break_with else {
@@ -355,6 +483,43 @@ impl Verifier<'_> {
     }
 }
 
+/// The old Rust file with the test module of the new one in place of its own, or None when
+/// the new one has no test module. It reads lines, not Rust: the module starts at the last
+/// `#[cfg(test)]` before a `mod` and ends at the first `}` that starts a line. Text that looks
+/// the same leads to a file that does not compile, so the tests count as "cannot run". A module
+/// name that appears twice, however it is spaced, could be a copy inside a text, so then nothing
+/// is taken over. This guards against mistakes. A test written to deceive can always tell old
+/// code from new, so a grade alone never replaces a look at the tests.
+fn old_code_new_tests(old: &str, new: &str) -> Option<String> {
+    let module = |text: &str| {
+        let (mut at, mut start, mut end) = (0, None, None);
+        let mut lines = text.split_inclusive('\n').peekable();
+        while let Some(line) = lines.next() {
+            let opens = |l: &&str| l.starts_with("mod ") && l.trim_end().ends_with('{');
+            if line.trim_end() == "#[cfg(test)]" && lines.peek().is_some_and(opens) {
+                (start, end) = (Some(at), None);
+            }
+            at += line.len();
+            if line.trim_end() == "}" && start.is_some() && end.is_none() {
+                end = Some(at);
+            }
+        }
+        Some(start?..end?)
+    };
+    let tests = &new[module(new)?];
+    let packed = |text: &str| text.split_whitespace().collect::<String>();
+    let name = packed(tests.lines().nth(1)?.split('{').next()?);
+    if packed(new).matches(&name).count() != 1 {
+        return None;
+    }
+    let place = module(old).unwrap_or(old.len()..old.len());
+    Some(format!(
+        "{}\n{tests}{}",
+        &old[..place.start],
+        &old[place.end..]
+    ))
+}
+
 /// The folder of a pattern such as `tests/**`.
 fn test_folder(pattern: &str) -> Option<&str> {
     let folder = pattern.strip_suffix("/**").or(pattern.strip_suffix('/'))?;
@@ -426,6 +591,78 @@ fn plain_scripts(patch: &str) -> Vec<String> {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn new_tests_without_the_change_fail_pass_or_cannot_run() {
+        let (a, b) = ("a".to_string(), "b".to_string());
+        let of = |tests: &[(&str, Status)]| WithoutChange::of(&report(false, tests), &[&a, &b]);
+        assert_eq!(
+            of(&[("a", Status::Pass), ("b", Status::Fail)]),
+            WithoutChange::Fail
+        );
+        assert_eq!(
+            of(&[("a", Status::Pass), ("b", Status::Pass)]),
+            WithoutChange::Pass
+        );
+        // One that is missing or shows no result proves nothing in either direction.
+        assert_eq!(of(&[("a", Status::Pass)]), WithoutChange::CannotRun);
+        assert_eq!(of(&[]), WithoutChange::CannotRun);
+        assert_eq!(
+            WithoutChange::of(&report(true, &[]), &[]),
+            WithoutChange::NoNewTest
+        );
+    }
+
+    #[test]
+    fn a_new_test_must_fail_twice_on_the_old_code() {
+        let (a, b) = ("a".to_string(), "b".to_string());
+        let told = |first: &[(&str, Status)], again: &[(&str, Status)]| {
+            let (first, again) = (report(false, first), report(false, again));
+            WithoutChange::Fail.confirmed(&first, &again, &[&a, &b])
+        };
+        let a_fails = [("a", Status::Fail), ("b", Status::Pass)];
+        let b_fails = [("a", Status::Pass), ("b", Status::Fail)];
+        assert_eq!(told(&a_fails, &a_fails), WithoutChange::Fail);
+        assert_eq!(told(&a_fails, &b_fails), WithoutChange::Unsteady);
+        assert_eq!(told(&a_fails, &[]), WithoutChange::Unsteady);
+    }
+
+    #[test]
+    fn code_after_the_test_module_stays_as_it_was() {
+        let file = |code: &str, test: &str, after: &str| {
+            format!("{code}\n#[cfg(test)]\nmod tests {{\n    {test}\n}}\n{after}")
+        };
+        let old = file("fn a() {}\n", "old", "\nfn z() {}\n");
+        let new = file("fn a2() {}\n", "new", "\nfn z2() {}\n");
+        let both = old_code_new_tests(&old, &new).unwrap();
+        assert_eq!(both, file("fn a() {}\n\n", "new", "\nfn z() {}\n"));
+        // A copy of the module inside a text could fail in place of the real one.
+        let copy = "const T: &str = r\"\n#[cfg(test)]\nmod tests {\n    panic\n}\n\";\n";
+        for name in ["mod tests", "mod  tests", "mod\ttests", "pub mod tests"] {
+            let hidden = format!("{copy}#[cfg(test)]\n\n{name} {{\n    new\n}}\n");
+            assert_eq!(old_code_new_tests(&old, &hidden), None, "{name:?}");
+        }
+        // The same words inside a text before the module are not the module.
+        let text = "const T: &str = r\"\n#[cfg(test)]\nmod no {\n}\n\";\n";
+        let both = old_code_new_tests(&file(text, "old", ""), &file(text, "new", "")).unwrap();
+        assert_eq!(both, file(&format!("{text}\n"), "new", ""));
+    }
+
+    #[test]
+    fn the_old_code_gets_only_the_test_module_of_the_new_file() {
+        let old = "fn a() -> i32 { 1 }\n#[cfg(test)]\nuse x::y;\n\n#[cfg(test)]\nmod tests {\n    old\n}\n";
+        let new = "fn a() -> i32 { 2 }\n\n#[cfg(test)]\nmod tests {\n    new\n}\n";
+        assert_eq!(
+            old_code_new_tests(old, new).unwrap(),
+            "fn a() -> i32 { 1 }\n#[cfg(test)]\nuse x::y;\n\n\n#[cfg(test)]\nmod tests {\n    new\n}\n"
+        );
+        assert_eq!(
+            old_code_new_tests("fn a() {}\n", new).unwrap(),
+            "fn a() {}\n\n#[cfg(test)]\nmod tests {\n    new\n}\n"
+        );
+        assert_eq!(old_code_new_tests(old, "fn a() {}\n"), None);
+        assert_eq!(old_code_new_tests(old, "#[cfg(test)]\nmod tests;\n"), None);
+    }
 
     fn report(passed: bool, tests: &[(&str, Status)]) -> Report {
         Report {

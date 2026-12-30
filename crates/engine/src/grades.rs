@@ -95,7 +95,21 @@ pub fn card(contract: &Contract, result: &Value) -> Option<Vec<Entry>> {
             "The new test failed when the named behaviour was broken.",
         )
     } else {
-        (Grade::Weak, "No test was shown to fail without the change.")
+        // The words of `WithoutChange` in `verify.rs`.
+        match result["without_change"].as_str() {
+            Some("fail") => (Grade::Proven, "A new test fails without the change."),
+            Some("unsteady") => (
+                Grade::Weak,
+                "A new test gives different results on the same code, so it proves nothing.",
+            ),
+            Some("cannot run") => (
+                Grade::Weak,
+                "The new tests cannot run without the change, so they need it, but none was shown to notice a mistake in it.",
+            ),
+            Some("pass") => (Grade::Weak, "The new tests also pass without the change."),
+            Some("no new test") => (Grade::Weak, "No new test shows what the change does."),
+            _ => (Grade::Weak, "No test was shown to fail without the change."),
+        }
     };
 
     let behaviour = match behaviour_reason(&flags) {
@@ -307,6 +321,26 @@ mod tests {
         });
         let entries = card(&c, &result(true, &[])).unwrap();
         assert_eq!(grade_of(&entries, Area::Goal), Grade::Weak);
+    }
+
+    #[test]
+    fn only_a_new_test_that_fails_without_the_change_proves_the_goal() {
+        use crate::verify::WithoutChange::{CannotRun, Fail, NoNewTest, Pass, Unsteady};
+        let c = contract("kind='code'\n");
+        let mut told = Vec::new();
+        for (found, grade) in [
+            (Fail, Grade::Proven),
+            (Unsteady, Grade::Weak),
+            (CannotRun, Grade::Weak),
+            (Pass, Grade::Weak),
+            (NoNewTest, Grade::Weak),
+        ] {
+            let result = json!({"verified": true, "without_change": found.word()});
+            let goal = card(&c, &result).unwrap().remove(0);
+            assert_eq!((goal.area, goal.grade), (Area::Goal, grade), "{found:?}");
+            assert!(!told.contains(&goal.evidence), "{found:?}");
+            told.push(goal.evidence);
+        }
     }
 
     #[test]

@@ -184,6 +184,32 @@ mod needs_lock {
         ]);
     }
 
+    #[test]
+    fn a_feature_records_what_its_new_tests_do_on_the_old_code() {
+        let cases = [
+            ("fix", "fail"),
+            ("no_test", "no new test"),
+            ("empty_test", "pass"),
+        ];
+        std::thread::scope(|scope| {
+            for (behaviour, found) in cases {
+                scope.spawn(move || {
+                    let s = Setup::new(behaviour);
+                    s.write("task.toml", &BUG.replace("bug=true\n", ""));
+                    s.enable();
+                    let (code, output) = s.run();
+                    assert_eq!(code, Some(0), "{behaviour}: {output}");
+                    let looked = output.contains("Look closer: the new tests also pass without");
+                    assert_eq!(looked, found == "pass", "{behaviour}: {output}");
+                    let result = s.dir.path().join("home/runs/1/1/result.json");
+                    let result = fs::read_to_string(result).unwrap();
+                    let line = format!("\"without_change\": \"{found}\"");
+                    assert!(result.contains(&line), "{behaviour}: {result}");
+                });
+            }
+        });
+    }
+
     /// Every file below this folder that holds the text.
     fn files_with(dir: &Path, text: &str) -> Vec<String> {
         let mut found = Vec::new();
