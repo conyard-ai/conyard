@@ -7,6 +7,7 @@ use std::{
     ffi::OsStr,
     fs,
     hash::Hasher,
+    io::Read,
     path::{Component, Path, PathBuf},
     sync::{
         Mutex,
@@ -318,6 +319,9 @@ impl Workspace {
     /// what a build tool made. So the next check builds only what changed. Only for checks that
     /// an agent asks for: the proof always starts from nothing.
     pub fn snapshot_keeping(&self, name: &str, keep: &[String]) -> Result<PathBuf, String> {
+        if keep.is_empty() {
+            return self.snapshot(name);
+        }
         let (old, aside) = (self.root.join(name), self.root.join(format!("{name}-kept")));
         remove(&aside)?;
         fs::create_dir(&aside).map_err(|e| format!("cannot keep a build: {e}"))?;
@@ -330,7 +334,8 @@ impl Workspace {
             }
         }
         let new = self.snapshot(name)?;
-        self.renew_times(&new)?;
+        // Without right times a build tool could take old work for new, so then nothing is kept.
+        let keep = if self.renew_times(&new) { keep } else { &[] };
         for (n, folder) in keep.iter().enumerate() {
             // What the agent wrote there itself comes first.
             let (from, to) = (aside.join(n.to_string()), new.join(folder));
@@ -343,8 +348,9 @@ impl Workspace {
     }
 
     /// Gives every file with other content than at the check before the time of now. A build
-    /// tool trusts the times, and a file with new content may still have an old one.
-    fn renew_times(&self, copy: &Path) -> Result<(), String> {
+    /// tool trusts the times, and a file with new content may still have an old one. False when
+    /// that was not possible for every such file.
+    fn renew_times(&self, copy: &Path) -> bool {
         fn walk(dir: &Path, found: &mut Vec<PathBuf>) {
             for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
                 match entry.file_type() {
@@ -357,26 +363,30 @@ impl Workspace {
         let mut files = Vec::new();
         walk(copy, &mut files);
         let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
-        let mut now_seen = HashMap::new();
+        let (mut now_seen, mut all) = (HashMap::new(), true);
         let now = SystemTime::now();
         for path in files {
-            // What cannot be read counts as changed.
-            let number = fs::read(&path).ok().map(|bytes| {
-                let mut hash = DefaultHasher::new();
-                hash.write(&bytes);
-                hash.finish()
-            });
+            // Opened for reading only, so that a file without permission to write works too.
+            let Ok(mut file) = fs::File::open(&path) else {
+                all = false;
+                continue;
+            };
+            let mut bytes = Vec::new();
+            if file.read_to_end(&mut bytes).is_err() {
+                all = false;
+                continue;
+            }
+            let mut hash = DefaultHasher::new();
+            hash.write(&bytes);
             let name = path.strip_prefix(copy).unwrap_or(&path).to_path_buf();
-            if number.is_none() || seen.get(&name).copied() != number {
-                let file = fs::File::options().append(true).open(&path);
-                let _ = file.and_then(|f| f.set_modified(now));
+            let number = hash.finish();
+            if seen.get(&name) != Some(&number) {
+                all &= file.set_modified(now).is_ok();
             }
-            if let Some(number) = number {
-                now_seen.insert(name, number);
-            }
+            now_seen.insert(name, number);
         }
         *seen = now_seen;
-        Ok(())
+        all
     }
 }
 
@@ -496,6 +506,17 @@ mod tests {
         let changed = time(&ws.snapshot_keeping("asked", &keep).unwrap());
         assert!(changed > first && changed > old + Duration::from_secs(900));
 
+        // The same for a file without permission to write.
+        fs::write(ws.files.join("src/a.rs"), "three").unwrap();
+        let file = fs::File::options()
+            .write(true)
+            .open(ws.files.join("src/a.rs"));
+        file.unwrap().set_modified(old).unwrap();
+        let closed = std::os::unix::fs::PermissionsExt::from_mode(0o444);
+        fs::set_permissions(ws.files.join("src/a.rs"), closed).unwrap();
+        let locked = ws.snapshot_keeping("asked", &keep).unwrap();
+        assert!(time(&locked) >= changed && locked.join("target/deps/built").exists());
+
         // Files of the agent with the same name come first, and a proof starts from nothing.
         fs::create_dir(ws.files.join("target")).unwrap();
         let mine = ws.snapshot_keeping("asked", &keep).unwrap();
@@ -510,6 +531,24 @@ mod tests {
                 .join("target")
                 .exists()
         );
+    }
+
+    #[test]
+    fn a_build_is_dropped_when_a_changed_file_cannot_be_told_as_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::reopen(dir.path(), "base");
+        fs::create_dir_all(&ws.files).unwrap();
+        let keep = ["target".to_string()];
+        let copy = ws.snapshot_keeping("asked", &keep).unwrap();
+        fs::create_dir(copy.join("target")).unwrap();
+        fs::write(copy.join("closed"), "x").unwrap();
+        assert!(ws.renew_times(&copy));
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o000);
+        fs::set_permissions(copy.join("closed"), mode).unwrap();
+        // The owner of a test on a build server may be allowed to read everything.
+        if fs::read(copy.join("closed")).is_err() {
+            assert!(!ws.renew_times(&copy));
+        }
     }
 
     #[test]
