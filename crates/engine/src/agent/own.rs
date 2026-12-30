@@ -58,12 +58,10 @@ tool. Change something only if a point is still missing.";
 const CLEAN: &str = "All checks pass on the untouched code. Nothing was changed yet.";
 /// Reads, outlines and searches without a working change before one hint is added.
 const LOOK: usize = 20;
-/// The start of that hint, so it stays known when a long result is left out.
-const HINT_START: &str = "\n\n[HINT: ";
 /// Added once at the end of the result of that many reads and searches without a change.
 fn hint() -> String {
     format!(
-        "{HINT_START}you have looked at {LOOK} places without a change. Make the change now, \
+        "\n\n[HINT: you have looked at {LOOK} places without a change. Make the change now, \
 or say what is missing]"
     )
 }
@@ -189,10 +187,10 @@ impl Own<'_> {
             if let Some(stop) = self.log("step_finish", json!({"tokens": tokens}), progress)? {
                 return Ok(stop);
             }
-            let calls = reply.calls.clone();
+            let calls = with_own_ids(reply.calls, &self.talk.borrow());
             self.talk.borrow_mut().push(Message::Assistant {
                 text: reply.text,
-                calls: reply.calls,
+                calls: calls.clone(),
                 thinking: reply.thinking,
             });
             if calls.is_empty() {
@@ -271,7 +269,10 @@ impl Own<'_> {
 
     /// Whether a long result still stands in the conversation, letter by letter.
     fn has(&self, text: &str) -> bool {
-        let same = |m: &Message| matches!(m, Message::Tool { result, .. } if result == text);
+        let same = |m: &Message| {
+            matches!(m, Message::Tool { result, .. }
+            if result.strip_suffix(&hint()).unwrap_or(result) == text)
+        };
         text.len() > SMALL && self.talk.borrow().iter().any(same)
     }
 
@@ -375,6 +376,26 @@ fn offered() -> Vec<Tool> {
     tools
 }
 
+/// The calls, each with an id that no other call of the conversation has. Some models give the
+/// same one twice, and then nobody could tell which result belongs to which call.
+fn with_own_ids(mut calls: Vec<Call>, talk: &[Message]) -> Vec<Call> {
+    let earlier = talk.iter().filter_map(|m| match m {
+        Message::Assistant { calls, .. } => Some(calls),
+        _ => None,
+    });
+    let mut used: std::collections::HashSet<String> =
+        earlier.flatten().map(|c| c.id.clone()).collect();
+    for call in &mut calls {
+        let given = call.id.clone();
+        let mut n = used.len();
+        while !used.insert(call.id.clone()) {
+            call.id = format!("{given}-{n}");
+            n += 1;
+        }
+    }
+    calls
+}
+
 /// The seconds in a `Retry-After` header.
 fn asked_to_wait(headers: &[(String, String)]) -> Option<Duration> {
     let (_, value) = headers.iter().find(|(name, _)| name == "retry-after")?;
@@ -437,7 +458,7 @@ fn hint_due(talk: &[Message], name: &str) -> bool {
             calls = new;
         } else if let Message::Tool { id, result } = message {
             let name = calls.iter().find(|c| c.id == *id).map(|c| c.name.as_str());
-            hinted |= result.contains(HINT_START);
+            hinted |= result.ends_with(&hint());
             match name {
                 Some("edit" | "write") if !result.starts_with("Refused: ") => return false,
                 Some("read" | "outline" | "search") => seen += 1,
@@ -529,7 +550,11 @@ fn shorten(talk: &mut [Message], room: usize) {
                     let (name, given) = call.clone().unwrap_or_default();
                     let name: String = name.chars().take(NOTE_NAME).collect();
                     let given: String = given.chars().take(150).collect();
-                    let tail = result.find(HINT_START).map_or("", |at| &result[at..]);
+                    let tail = if result.ends_with(&hint()) {
+                        hint()
+                    } else {
+                        String::new()
+                    };
                     *result = format!(
                         "[{name} {given}: left out to save room; ask again only if you need it]{tail}"
                     );
@@ -694,7 +719,7 @@ mod tests {
         let (_, _, asked, _) = run(steps);
         let said = tool_results(&asked);
         assert_eq!(said.len(), 19);
-        assert!(said.iter().all(|s| !s.contains(HINT_START)));
+        assert!(said.iter().all(|s| !s.contains("[HINT: ")));
     }
 
     #[test]
@@ -704,7 +729,7 @@ mod tests {
         let (_, _, asked, _) = run(steps);
         let said = tool_results(&asked);
         assert_eq!(said.len(), 20);
-        assert!(said[..19].iter().all(|s| !s.contains(HINT_START)));
+        assert!(said[..19].iter().all(|s| !s.contains("[HINT: ")));
         assert!(said[19].starts_with("outline f19"));
         assert!(said[19].ends_with(&hint()));
         assert!(hint().contains("20 places without a change"));
@@ -720,7 +745,7 @@ mod tests {
         steps.push(says("done"));
         let (_, _, asked, _) = run(steps);
         let said = tool_results(&asked);
-        assert_eq!(said.iter().filter(|s| s.contains(HINT_START)).count(), 1);
+        assert_eq!(said.iter().filter(|s| s.contains("[HINT: ")).count(), 1);
         assert!(said[20].ends_with(&hint()));
 
         // A working write in the attempt stops it for good.
@@ -731,7 +756,7 @@ mod tests {
         let (_, _, asked, _) = run(steps);
         let said = tool_results(&asked);
         assert_eq!(said.len(), 31);
-        assert!(said.iter().all(|s| !s.contains(HINT_START)));
+        assert!(said.iter().all(|s| !s.contains("[HINT: ")));
     }
 
     #[test]
@@ -744,7 +769,7 @@ mod tests {
         let hinted: Vec<_> = said
             .iter()
             .enumerate()
-            .filter(|(_, s)| s.contains(HINT_START))
+            .filter(|(_, s)| s.contains("[HINT: "))
             .map(|(n, _)| n)
             .collect();
         assert_eq!(hinted, [19]);
@@ -765,7 +790,7 @@ mod tests {
         agent.resume("rejected: x", &mut progress).unwrap();
         let said = tool_results(&asked.borrow());
         assert_eq!(said.len(), 20);
-        assert_eq!(said.iter().filter(|s| s.contains(HINT_START)).count(), 1);
+        assert_eq!(said.iter().filter(|s| s.contains("[HINT: ")).count(), 1);
         assert!(said[19].ends_with(&hint()));
     }
 
@@ -1226,5 +1251,54 @@ mod tests {
         ));
         shorten(&mut talk, 400);
         assert!(matches!(&talk[1], Message::Assistant { thinking: None, text, .. } if text == "x"));
+    }
+
+    #[test]
+    fn the_same_id_twice_never_mixes_up_two_calls() {
+        let two = |a: &str, b: &str| {
+            let call = |name: &str| {
+                json!({"id": "same", "function": {"name": name,
+                    "arguments": json!({"path": "x"}).to_string()}})
+            };
+            Ok(json!({"choices": [{"message": {"tool_calls": [call(a), call(b)]}}]}))
+        };
+        // A working edit comes second under the same id, so the many reads after it get no hint.
+        let mut list = vec![two("read", "edit"), two("read", "read")];
+        list.extend(looks(LOOK + 5));
+        list.push(says("done"));
+        let (_, _, asked, _) = run(list);
+        let last = asked.last().unwrap()["messages"].as_array().unwrap();
+        let ids: Vec<&str> = last
+            .iter()
+            .filter_map(|m| m["tool_call_id"].as_str())
+            .collect();
+        let different: std::collections::HashSet<&&str> = ids.iter().collect();
+        assert_eq!((ids.len(), different.len()), (LOOK + 9, LOOK + 9));
+        let given = last.iter().filter_map(|m| m["tool_calls"].as_array());
+        let given: Vec<&str> = given.flatten().filter_map(|c| c["id"].as_str()).collect();
+        assert_eq!(ids, given, "each result stands under the id of its call");
+        assert!(!asked.last().unwrap().to_string().contains("[HINT"));
+    }
+
+    #[test]
+    fn the_words_of_the_hint_in_a_file_do_not_stop_the_hint() {
+        struct Words;
+        impl Tools for Words {
+            fn ask(&mut self, _: &str, given: &Value) -> Result<Result<String, String>, String> {
+                Ok(Ok(format!("a{}b {}", hint(), given["path"])))
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut list = looks(LOOK);
+        list.push(says("done"));
+        list.reverse();
+        let (answers, asked) = (RefCell::new(list), RefCell::default());
+        let agent = own(&dir, &answers, &asked);
+        *agent.tools.borrow_mut() = Box::new(Words);
+        agent.start("t", &mut Progress::default()).unwrap();
+        let asked = asked.borrow();
+        let last = asked.last().unwrap()["messages"].as_array().unwrap();
+        let hinted = |m: &&Value| m["content"].as_str().is_some_and(|c| c.ends_with(&hint()));
+        assert_eq!(last.iter().filter(hinted).count(), 1);
     }
 }
