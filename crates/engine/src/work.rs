@@ -909,22 +909,35 @@ fn end_attempt_with(
 /// How often to look at the lease. More often than `RENEW`, so `conyard cancel` is quick.
 const LOOK: Duration = Duration::from_millis(100);
 
-fn keep_alive(place: &Place, claim: &Claim, lost: &AtomicBool, done: &AtomicBool) {
+/// Keeps one connection and renews with it. After `Unavailable` the connection is
+/// dropped so the next look opens a new one; `Ok` and `Lost` leave it alone.
+fn renew_or_reopen<Q>(
+    mut open: impl FnMut() -> Option<Q>,
+    mut renew: impl FnMut(&mut Q) -> Result<i64, RenewError>,
+) -> impl FnMut() -> Result<i64, RenewError> {
     let mut queue = None;
+    move || {
+        if queue.is_none() {
+            queue = open();
+        }
+        let Some(q) = &mut queue else {
+            return Err(RenewError::Unavailable(
+                "cannot open the task database".into(),
+            ));
+        };
+        let result = renew(q);
+        if matches!(result, Err(RenewError::Unavailable(_))) {
+            queue = None;
+        }
+        result
+    }
+}
+
+fn keep_alive(place: &Place, claim: &Claim, lost: &AtomicBool, done: &AtomicBool) {
     keep_alive_with(
         lost,
         done,
-        || {
-            if queue.is_none() {
-                queue = Queue::open(&place.conyard_home).ok();
-            }
-            match &mut queue {
-                Some(q) => q.renew(claim),
-                None => Err(RenewError::Unavailable(
-                    "cannot open the task database".into(),
-                )),
-            }
-        },
+        renew_or_reopen(|| Queue::open(&place.conyard_home).ok(), |q| q.renew(claim)),
         unix_now,
         thread::sleep,
     );
@@ -2887,5 +2900,50 @@ mod tests {
         // The last good renewal set the lease until 1080; failures stop it there.
         assert!(lost && !done);
         assert_eq!(renews, 4);
+    }
+
+    #[test]
+    fn only_an_unavailable_renewal_drops_the_connection_and_reopens() {
+        struct Connection(std::rc::Rc<Cell<usize>>);
+        impl Drop for Connection {
+            fn drop(&mut self) {
+                self.0.set(self.0.get() + 1);
+            }
+        }
+        let (opens, drops) = (Cell::new(0), std::rc::Rc::new(Cell::new(0)));
+        let mut calls = 0;
+        let mut renew = renew_or_reopen(
+            || {
+                opens.set(opens.get() + 1);
+                Some(Connection(drops.clone()))
+            },
+            |_| {
+                calls += 1;
+                match calls {
+                    3 => Err(RenewError::Unavailable("database is locked".into())),
+                    6 => Err(RenewError::Lost("the claim is gone".into())),
+                    _ => Ok(1100),
+                }
+            },
+        );
+        let seen: Vec<_> = (0..7)
+            .map(|_| {
+                let err = renew().is_err();
+                (opens.get(), err)
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (1, false),
+                (1, false),
+                (1, true),
+                (2, false),
+                (2, false),
+                (2, true),
+                (2, false),
+            ]
+        );
+        assert_eq!(drops.get(), 1, "only the broken connection was dropped");
     }
 }
