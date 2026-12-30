@@ -94,7 +94,7 @@ pub fn read(conyard_home: &Path) -> Result<Overview, String> {
         .as_ref()
         .and_then(|q| q.tasks().ok())
         .unwrap_or_default();
-    let merged = merged_issues(queue.as_ref(), &summaries);
+    let merged = merged_issues(queue.as_ref());
     let waits = wait_reasons(&tasks, &merged, now);
     let cards: Vec<Card> = summaries
         .into_iter()
@@ -108,18 +108,13 @@ pub fn read(conyard_home: &Path) -> Result<Overview, String> {
 }
 
 /// Source keys of merged github issues, grouped by their project path.
-pub(crate) fn merged_issues(
-    queue: Option<&Queue>,
-    summaries: &[queue::Summary],
-) -> HashMap<String, Vec<String>> {
+pub(crate) fn merged_issues(queue: Option<&Queue>) -> HashMap<String, Vec<String>> {
     let mut merged: HashMap<String, Vec<String>> = HashMap::new();
-    if let Some(q) = queue {
-        for s in summaries.iter().filter(|s| s.state == queue::State::Merged) {
-            if let Ok((source, key)) = q.source(s.id)
-                && source == "github"
-            {
-                merged.entry(s.project.clone()).or_default().push(key);
-            }
+    if let Some(q) = queue
+        && let Ok(rows) = q.merged_issues()
+    {
+        for (project, key) in rows {
+            merged.entry(project).or_default().push(key);
         }
     }
     merged

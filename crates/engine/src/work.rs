@@ -1268,8 +1268,7 @@ pub fn show(id: i64) -> Result<(), String> {
         println!("Not        {}", clean(&t.contract.not.join(", ")));
     }
     if t.state == State::Queued {
-        let summaries = queue.summaries()?;
-        let merged = overview::merged_issues(Some(&queue), &summaries);
+        let merged = overview::merged_issues(Some(&queue));
         let reasons = overview::wait_reasons(&queue.tasks()?, &merged, unix_now());
         if let Some(line) = wait_line(reasons.get(&id)) {
             println!("{}", clean(&line));
