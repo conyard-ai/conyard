@@ -31,6 +31,15 @@
 # direct = true                        # so far only reviews can work this way
 # thinking = "low"                     # optional: how much it thinks, if the model knows this
 #
+# Conyard's own agent can do tasks with a model that it asks itself. This is a trial, so it
+# only gets tasks that name this worker.
+#
+# [[workers]]
+# name = "own"
+# cli = "opencode"
+# model = "provider/model"
+# own_agent = true
+#
 # How models read pull requests. These are the usual values.
 #
 # [reviews]

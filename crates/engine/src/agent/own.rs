@@ -17,8 +17,9 @@ use serde_json::{Value, json};
 use std::{
     cell::RefCell,
     fs::OpenOptions,
-    io::Write,
-    path::PathBuf,
+    io::{Read, Write},
+    os::unix::net::UnixStream,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -47,6 +48,11 @@ pub const PAUSES: [Duration; 3] = [
 ];
 /// This many of the newest messages are never shortened.
 const FRESH: usize = 8;
+/// Letters of a conversation that small and large models both hold. A setting for each
+/// worker follows with step G of the plan.
+pub const ROOM: usize = 160_000;
+/// Enough for one large edit and its thinking.
+pub const ANSWER_TOKENS: u32 = 16_000;
 const LEFT_OUT: &str = "[left out to save room; use the tool again if you need it]";
 
 /// Whoever runs the tools: the desk, or a made-up one in tests.
@@ -265,6 +271,16 @@ impl Own<'_> {
             .map_err(|e| format!("cannot write what the agent does: {e}"))?;
         Ok(progress.read(&line))
     }
+}
+
+/// Asks Conyard for the checks over the same socket as any agent, so the same rules hold.
+pub fn ask_check(socket: &Path) -> Result<(bool, String), String> {
+    let mut text = String::new();
+    UnixStream::connect(socket)
+        .and_then(|mut stream| stream.read_to_string(&mut text))
+        .map_err(|e| format!("cannot ask for the checks: {e}"))?;
+    let (code, output) = text.split_once('\n').unwrap_or(("2", ""));
+    Ok((code == "0", output.into()))
 }
 
 /// The tools of the desk and the check.

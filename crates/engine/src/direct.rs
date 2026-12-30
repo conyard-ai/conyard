@@ -87,12 +87,13 @@ impl Endpoint {
         ))
     }
 
-    pub fn ask(
+    /// Sends one request in the form of the chat interface and gives back the whole answer,
+    /// with its headers. Failures hold no key.
+    pub fn send(
         &self,
-        messages: &[Message],
-        max_tokens: u32,
+        body: &Value,
         limit: Duration,
-    ) -> Result<Answer, Failure> {
+    ) -> Result<(Value, Vec<(String, String)>), Failure> {
         let secrets = Secrets::new(self.key.clone());
         let fail = |refusal, why: &str, headers| Failure {
             refusal,
@@ -100,7 +101,7 @@ impl Endpoint {
             headers,
         };
         let config = self
-            .request(messages, max_tokens)
+            .request(body)
             .map_err(|why| fail(Refusal::Unknown, &why, Vec::new()))?;
         let seconds = limit.as_secs().max(1).to_string();
         // `-q` leaves the user's own settings of curl out. It must come first.
@@ -140,13 +141,28 @@ impl Endpoint {
             let why = format!("the provider refused with {status}: {said}");
             return Err(fail(refusal, &why, headers));
         }
+        Ok((body, headers))
+    }
+
+    pub fn ask(
+        &self,
+        messages: &[Message],
+        max_tokens: u32,
+        limit: Duration,
+    ) -> Result<Answer, Failure> {
+        let secrets = Secrets::new(self.key.clone());
+        let (body, headers) = self.send(&self.body(messages, max_tokens), limit)?;
         let choice = &body["choices"][0];
         let cut = choice["finish_reason"].as_str() == Some("length");
         // A model that only got to think gives no text at all, but says that it was cut.
         let text = choice["message"]["content"].as_str();
         let Some(text) = text.or(cut.then_some("")) else {
             let why = "the answer of the provider holds no text";
-            return Err(fail(Refusal::Unknown, why, headers));
+            return Err(Failure {
+                refusal: Refusal::Unknown,
+                why: why.into(),
+                headers,
+            });
         };
         Ok(Answer {
             text: secrets.hide(text),
@@ -157,12 +173,8 @@ impl Endpoint {
         })
     }
 
-    /// The whole request as a settings text for curl.
-    fn request(&self, messages: &[Message], max_tokens: u32) -> Result<String, String> {
-        let safe = self.base.starts_with("https://") || crate::setup::private_address(&self.base);
-        if !safe {
-            return Err("a model outside your own network needs an https address".into());
-        }
+    /// The body of a request without tools.
+    fn body(&self, messages: &[Message], max_tokens: u32) -> Value {
         let messages: Vec<Value> = messages
             .iter()
             .map(|m| {
@@ -174,7 +186,16 @@ impl Endpoint {
                 json!({"role": role, "content": m.text})
             })
             .collect();
-        let mut body = json!({"model": self.model, "messages": messages, "max_tokens": max_tokens});
+        json!({"model": self.model, "messages": messages, "max_tokens": max_tokens})
+    }
+
+    /// The whole request as a settings text for curl.
+    fn request(&self, body: &Value) -> Result<String, String> {
+        let safe = self.base.starts_with("https://") || crate::setup::private_address(&self.base);
+        if !safe {
+            return Err("a model outside your own network needs an https address".into());
+        }
+        let mut body = body.clone();
         // Left out when not set, because some providers refuse what they do not know.
         if let Some(thinking) = &self.thinking {
             body["reasoning_effort"] = json!(thinking);
@@ -182,6 +203,8 @@ impl Endpoint {
         let base = self.base.trim_end_matches('/');
         let mut lines = vec![
             option("url", &format!("{base}/chat/completions"))?,
+            // Providers want to know which program asks.
+            option("user-agent", concat!("conyard/", env!("CARGO_PKG_VERSION")))?,
             option("header", "Content-Type: application/json")?,
             option("data-binary", &body.to_string())?,
         ];
@@ -281,33 +304,36 @@ mod tests {
         vec![Message { role, text }]
     }
 
+    fn sent(e: &Endpoint) -> Result<String, String> {
+        e.request(&e.body(&hello(), 5))
+    }
+
     #[test]
     fn a_request_cannot_smuggle_in_another_setting() {
-        let text = endpoint("https://a.example/v1/", Some("made-up-key"))
-            .request(&hello(), 5)
-            .unwrap();
-        assert_eq!(text.lines().count(), 4, "{text}");
+        let text = sent(&endpoint("https://a.example/v1/", Some("made-up-key"))).unwrap();
+        assert_eq!(text.lines().count(), 5, "{text}");
+        assert!(text.contains("user-agent = \"conyard/"), "{text}");
         assert!(text.starts_with("url = \"https://a.example/v1/chat/completions\"\n"));
         for (base, key) in [
             ("https://a.example\noutput = \"x\"", "made-up-key"),
             ("https://a.example", "made-up\nurl = \"x\""),
         ] {
-            assert!(endpoint(base, Some(key)).request(&hello(), 5).is_err());
+            assert!(sent(&endpoint(base, Some(key))).is_err());
         }
     }
 
     #[test]
     fn how_much_a_model_thinks_is_sent_only_when_set() {
         let mut e = endpoint("https://a.example", None);
-        assert!(!e.request(&hello(), 5).unwrap().contains("reasoning_effort"));
+        assert!(!sent(&e).unwrap().contains("reasoning_effort"));
         e.thinking = Some("low".into());
-        let text = e.request(&hello(), 5).unwrap();
+        let text = sent(&e).unwrap();
         assert!(text.contains(r#"\"reasoning_effort\":\"low\""#), "{text}");
     }
 
     #[test]
     fn a_key_never_leaves_the_own_network_without_https() {
-        let ask = |base: &str| endpoint(base, Some("k")).request(&hello(), 5).is_ok();
+        let ask = |base: &str| sent(&endpoint(base, Some("k"))).is_ok();
         assert!(!ask("http://a.example/v1") && !ask("ftp://a.example"));
         assert!(ask("https://a.example/v1") && ask("http://127.0.0.1:9/v1"));
     }

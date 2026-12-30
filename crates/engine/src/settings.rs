@@ -30,6 +30,10 @@ pub struct Worker {
     /// Conyard asks the model itself, without another agent program.
     #[serde(default)]
     pub direct: bool,
+    /// Conyard's own agent does tasks with this model, instead of another agent program. A
+    /// trial: it is used only for tasks that name this worker.
+    #[serde(default)]
+    pub own_agent: bool,
     /// How much a direct model thinks, in the provider's own word such as `low`. Without
     /// it the provider decides.
     pub thinking: Option<String>,
