@@ -81,7 +81,8 @@ model does not answer.
 ## A worker does not answer and the task tries again later
 
 Conyard asked a worker and got no answer. It prints `… does not answer. Is it
-running?` with the worker's name, then puts the task back in the queue. Only a
+running?` with the worker's name, or `no worker answers. Is it running?` when
+the task names no worker, then puts the task back in the queue. Only a
 worker on the local machine is asked; a hosted model counts as ready. The task
 waits: from 1 minute, doubling to at most 30 minutes. It is tried again only
 while a worker keeps running, so use `conyard work --watch`; a plain
