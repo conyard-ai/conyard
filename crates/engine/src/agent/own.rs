@@ -52,6 +52,10 @@ const FRESH: usize = 8;
 const SMALL: usize = 300;
 const PASSED: &str = "All checks pass. If every point of the task is done, answer now without a \
 tool. Change something only if a point is still missing.";
+/// The answer before the first change has worked in this attempt.
+const CLEAN: &str = "All checks pass on the untouched code. Nothing was changed yet.";
+/// Added when a check result is given again without a change since.
+const UNCHANGED: &str = "\n\n[nothing changed since the last check; that result still stands]";
 const SAME: &str = "[the same as a result that you already have above; nothing changed since. Use \
 that one, or look at something else]";
 
@@ -120,7 +124,7 @@ impl Own<'_> {
         let mut bad = 0;
         // Whether the checks passed and nothing was changed since. Then a turn that runs out of
         // time is done: Conyard verifies the result anyway, and nothing is lost.
-        let mut passed = false;
+        let mut passed = is_passed(&self.talk.borrow());
         let out_of_time = |passed| if passed { Stop::Finished } else { Stop::Time };
         loop {
             if (self.told_to_stop)() {
@@ -193,14 +197,10 @@ impl Own<'_> {
             }
             bad = 0;
             for call in calls {
-                let changes = !matches!(call.name.as_str(), "read" | "outline" | "search");
                 if let Some(stop) = self.run(call, progress)? {
                     return Ok(stop);
                 }
-                if changes {
-                    let talk = self.talk.borrow();
-                    passed = matches!(talk.last(), Some(Message::Tool { result, .. }) if result == PASSED);
-                }
+                passed = is_passed(&self.talk.borrow());
             }
         }
     }
@@ -265,12 +265,27 @@ impl Own<'_> {
     /// Runs one call and puts its result into the conversation.
     fn run(&self, call: Call, progress: &mut Progress) -> Result<Option<Stop>, String> {
         let result = if call.name == CHECK {
-            let (passed, text) = (self.check)()?;
-            Ok(if passed {
-                PASSED.into()
-            } else {
-                first_part(&text)
-            })
+            match known(&self.talk.borrow()) {
+                // No change yet: the base passed before the attempt began.
+                Known {
+                    last: None,
+                    changed: false,
+                } => Ok(CLEAN.into()),
+                // Nothing was changed since the last check, so its result still stands.
+                Known {
+                    last: Some((_, last)),
+                    changed: false,
+                } => Ok(format!("{last}{UNCHANGED}")),
+                // An edit or write worked since the last check, so run them now.
+                _ => {
+                    let (passed, text) = (self.check)()?;
+                    Ok(if passed {
+                        PASSED.into()
+                    } else {
+                        first_part(&text)
+                    })
+                }
+            }
         } else {
             let result = self.tools.borrow_mut().ask(&call.name, &call.arguments)?;
             result.map(|text| if self.has(&text) { SAME.into() } else { text })
@@ -345,6 +360,53 @@ fn offered() -> Vec<Tool> {
 fn asked_to_wait(headers: &[(String, String)]) -> Option<Duration> {
     let (_, value) = headers.iter().find(|(name, _)| name == "retry-after")?;
     value.trim().parse().ok().map(Duration::from_secs)
+}
+
+/// What is known of the checks in this attempt. It lives in the conversation, so a new turn
+/// after a rejection keeps it.
+struct Known {
+    /// Result of the last check that gave an answer, and whether it passed, without the note.
+    last: Option<(bool, String)>,
+    /// Whether an edit or write worked since that check, or before any check.
+    changed: bool,
+}
+
+/// Reads the state of the checks from the results that stand in the conversation.
+fn known(talk: &[Message]) -> Known {
+    let mut state = Known {
+        last: None,
+        changed: false,
+    };
+    let mut calls: &[Call] = &[];
+    for message in talk {
+        match message {
+            Message::Assistant { calls: new, .. } => calls = new,
+            Message::Tool { id, result } => {
+                let name = calls.iter().find(|c| c.id == *id).map(|c| c.name.as_str());
+                match name {
+                    Some(CHECK) => {
+                        let raw = result.strip_suffix(UNCHANGED).unwrap_or(result);
+                        // The untouched code is no result, so it does not count as passed.
+                        let passed = raw == PASSED;
+                        state.last = Some((passed, raw.to_string()));
+                        state.changed = false;
+                    }
+                    Some("edit" | "write") if !result.starts_with("Refused: ") => {
+                        state.changed = true;
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    state
+}
+
+/// Whether the checks passed and nothing was changed since.
+fn is_passed(talk: &[Message]) -> bool {
+    let known = known(talk);
+    !known.changed && known.last.is_some_and(|(passed, _)| passed)
 }
 
 /// What failed is already short, and each failed check has its own part with its end. Only a
@@ -428,6 +490,7 @@ fn shorten(talk: &mut [Message], room: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
 
     const NEVER: &(dyn Fn() -> bool + Sync) = &|| false;
 
@@ -529,7 +592,7 @@ mod tests {
         assert_eq!(last[1]["content"], "the task");
         assert_eq!(last[3]["content"], "read a");
         assert_eq!(last[5]["content"], "Refused: no is protected");
-        assert_eq!(last[7]["content"], PASSED);
+        assert_eq!(last[7]["content"], CLEAN);
         assert_eq!(asked[0]["tools"].as_array().unwrap().len(), 6);
         // The board finds the check under the name it knows.
         assert!(log.contains(r#""command":"conyard-check""#), "{log}");
@@ -714,6 +777,99 @@ mod tests {
         assert_eq!(ends(vec![read(), check(), edit()]), Stop::Finished);
         assert_eq!(ends(vec![edit(), check()]), Stop::Time);
         assert_eq!(ends(vec![edit()]), Stop::Time);
+        assert_eq!(ends(vec![check()]), Stop::Time);
+    }
+
+    #[test]
+    fn the_checks_run_only_after_a_change_that_worked() {
+        let dir = tempfile::tempdir().unwrap();
+        let count = Cell::new(0);
+        let check = || calls(CHECK, json!({}));
+        let steps = vec![
+            check(),
+            calls("edit", json!({"path": "no"})),
+            check(),
+            calls("edit", json!({"path": "x"})),
+            check(),
+            check(),
+            calls("read", json!({"path": "x"})),
+            check(),
+            calls("write", json!({"path": "new", "text": "a"})),
+            check(),
+            says("done"),
+        ];
+        let answers = RefCell::new(steps.into_iter().rev().collect());
+        let asked = RefCell::default();
+        let mut agent = own(&dir, &answers, &asked);
+        agent.check = Box::new(|| {
+            count.set(count.get() + 1);
+            Ok((true, "long output".into()))
+        });
+        assert_eq!(
+            agent.start("t", &mut Progress::default()).unwrap(),
+            Stop::Finished
+        );
+        assert_eq!(count.get(), 2);
+        let messages = asked.borrow().last().unwrap()["messages"]
+            .as_array()
+            .unwrap()
+            .clone();
+        let said: Vec<_> = messages
+            .iter()
+            .filter(|m| m["role"] == "tool")
+            .map(|m| m["content"].as_str().unwrap())
+            .collect();
+        assert_eq!(said.len(), 10);
+        assert_eq!(said[0], CLEAN);
+        assert_eq!(said[2], format!("{CLEAN}{UNCHANGED}"));
+        assert_eq!(said[4], PASSED);
+        assert_eq!(said[5], format!("{PASSED}{UNCHANGED}"));
+        assert_eq!(said[7], format!("{PASSED}{UNCHANGED}"));
+        assert_eq!(said[9], PASSED);
+    }
+
+    #[test]
+    fn a_new_turn_after_a_rejection_keeps_the_last_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let count = Cell::new(0);
+        let answers = RefCell::new(vec![
+            says("second"),
+            calls(CHECK, json!({})),
+            says("first"),
+            calls(CHECK, json!({})),
+            calls("edit", json!({"path": "x"})),
+        ]);
+        let asked = RefCell::default();
+        let mut agent = own(&dir, &answers, &asked);
+        agent.check = Box::new(|| {
+            count.set(count.get() + 1);
+            Ok((
+                false,
+                "1 of 3 checks FAILED.\npanicked: 1 is not 2\n".into(),
+            ))
+        });
+        let mut progress = Progress::default();
+        assert_eq!(agent.start("t", &mut progress).unwrap(), Stop::Finished);
+        assert_eq!(count.get(), 1);
+        assert_eq!(
+            agent.resume("rejected: x", &mut progress).unwrap(),
+            Stop::Finished
+        );
+        assert_eq!(count.get(), 1);
+        let messages = asked.borrow().last().unwrap()["messages"]
+            .as_array()
+            .unwrap()
+            .clone();
+        let said: Vec<_> = messages
+            .iter()
+            .filter(|m| m["role"] == "tool")
+            .map(|m| m["content"].as_str().unwrap())
+            .collect();
+        assert_eq!(said.len(), 3);
+        assert_eq!(
+            said[2],
+            format!("1 of 3 checks FAILED.\npanicked: 1 is not 2\n{UNCHANGED}")
+        );
     }
 
     #[test]
@@ -744,7 +900,11 @@ mod tests {
     #[test]
     fn the_reason_after_a_long_list_of_tests_reaches_the_model() {
         let dir = tempfile::tempdir().unwrap();
-        let answers = RefCell::new(vec![says("done"), calls(CHECK, json!({}))]);
+        let answers = RefCell::new(vec![
+            says("done"),
+            calls(CHECK, json!({})),
+            calls("edit", json!({"path": "x"})),
+        ]);
         let asked = RefCell::default();
         let mut agent = own(&dir, &answers, &asked);
         agent.check = Box::new(|| {
@@ -754,7 +914,7 @@ mod tests {
         });
         let mut progress = Progress::default();
         agent.start("t", &mut progress).unwrap();
-        let sent = asked.borrow()[1].to_string();
+        let sent = asked.borrow()[2].to_string();
         assert!(sent.contains("1 of 3 checks FAILED.") && sent.contains("1 is not 2"));
     }
 
