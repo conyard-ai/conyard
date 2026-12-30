@@ -302,6 +302,7 @@ fn describe(c: &Contract, result: &Value, log: &str, issue: Option<&str>) -> Str
             text += &format!("- {flag}\n");
         }
     }
+    text += &report_card(c, result);
     text += "\n**Checks**, run by Conyard on a clean copy, without network:\n\n```text\n";
     for line in log.lines().map(str::trim) {
         let telling = line.starts_with("$ ")
@@ -329,6 +330,33 @@ fn describe(c: &Contract, result: &Value, log: &str, issue: Option<&str>) -> Str
     );
     if let Some(n) = issue {
         text += &format!("\nCloses #{n}.\n");
+    }
+    text
+}
+
+/// The grades of a verified result, or nothing when it was not verified.
+fn report_card(c: &Contract, result: &Value) -> String {
+    let Some(entries) = crate::grades::card(c, result) else {
+        return String::new();
+    };
+    let (worst, unchecked) = crate::grades::summary(&entries);
+    let mut text = String::from("\n**Report card**\n\n");
+    match worst {
+        Some(worst) => {
+            text += &format!(
+                "Worst grade: {}; {unchecked} areas not checked.\n",
+                worst.name()
+            );
+        }
+        None => text += &format!("No area checked; {unchecked} areas not checked.\n"),
+    }
+    for entry in &entries {
+        text += &format!(
+            "- {} — {}: {}\n",
+            entry.area.name(),
+            entry.grade.name(),
+            entry.evidence
+        );
     }
     text
 }
@@ -486,6 +514,35 @@ mod tests {
         }
         assert!(!body.contains("noise") && !body.contains("secret-model"));
         assert!(!describe(&contract, &result, log, None).contains("Closes"));
+    }
+
+    #[test]
+    fn a_verified_result_has_a_report_card_and_an_unverified_one_has_none() {
+        let text = "goal='g'\ndone_when='d'\npaths=['a']\nkind='code'\nbug=true";
+        let contract = Contract::parse(text).unwrap();
+        let log = "$ cargo test\nnoise\ntest result: ok. 3 passed; 0 failed\n";
+        let verified = serde_json::json!({"verified": true, "flags": []});
+        let body = describe(&contract, &verified, log, None);
+        let card = body.split_once("**Report card**").unwrap().1;
+        assert!(card.starts_with("\n\nWorst grade: weak; 3 areas not checked.\n"));
+        let lines: Vec<&str> = card
+            .split_once("**Checks**")
+            .unwrap()
+            .0
+            .lines()
+            .filter(|l| l.starts_with("- "))
+            .collect();
+        assert_eq!(lines.len(), 7);
+        assert!(lines[0].starts_with("- goal — proven: "));
+        assert!(lines[3].starts_with("- code quality — not checked: "));
+        assert!(lines.iter().all(|l| l.ends_with('.')));
+        for unverified in [
+            serde_json::json!({"verified": false, "flags": []}),
+            serde_json::json!({"flags": []}),
+        ] {
+            let body = describe(&contract, &unverified, log, None);
+            assert!(!body.contains("Report card"), "{body}");
+        }
     }
 
     #[test]
