@@ -256,6 +256,7 @@ fn running_or_checking_card_leaves_the_worker_line_as_before() {
             "{text}"
         );
         assert!(!text.contains('·'), "{text}");
+        assert_eq!(text.lines().nth(1).unwrap().trim(), "", "{text}");
     }
 }
 
