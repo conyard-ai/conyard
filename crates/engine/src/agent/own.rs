@@ -50,6 +50,8 @@ pub const PAUSES: [Duration; 3] = [
 const FRESH: usize = 8;
 /// Shorter results stay, because the note in their place would save nothing.
 const SMALL: usize = 300;
+/// Letters of a tool's name that stay in the note for a left-out result.
+const NOTE_NAME: usize = 40;
 const PASSED: &str = "All checks pass. If every point of the task is done, answer now without a \
 tool. Change something only if a point is still missing.";
 /// The answer before the first change has worked in this attempt.
@@ -439,8 +441,9 @@ fn size(m: &Message) -> usize {
 
 /// Makes room once the conversation is longer than `room`: until half of it is free, because the
 /// provider has to read everything again after each change. First goes old thinking, then what
-/// was searched, and only then what was read of files, always the oldest first. A note says what
-/// stood there, so the agent knows what it has seen.
+/// was searched, and only then what was read of files, always the oldest first. The newest result
+/// of a check stays whatever its age, so what is known of the checks is never lost; older ones go
+/// like searches. A note says what stood there, so the agent knows what it has seen.
 fn shorten(talk: &mut [Message], room: usize) {
     let mut total: usize = talk.iter().map(size).sum();
     if total <= room {
@@ -448,20 +451,25 @@ fn shorten(talk: &mut [Message], room: usize) {
     }
     let old = talk.len().saturating_sub(FRESH);
     // The call of each result. The newest call with that id counts, as ids may come again.
-    let mut asked: Vec<Option<(String, String)>> = vec![None; old];
+    let mut asked: Vec<Option<(String, String)>> = vec![None; talk.len()];
     let mut calls: &[Call] = &[];
-    for (at, message) in talk[..old].iter().enumerate() {
+    let mut last_check = None;
+    // The newest messages count too: with a check among them, an older one may go.
+    for (at, message) in talk.iter().enumerate() {
         match message {
             Message::Assistant { calls: new, .. } => calls = new,
             Message::Tool { id, .. } => {
                 let call = calls.iter().find(|c| c.id == *id);
                 asked[at] = call.map(|c| (c.name.clone(), c.arguments.to_string()));
+                if asked[at].as_ref().is_some_and(|(name, _)| name == CHECK) {
+                    last_check = Some(at);
+                }
             }
             _ => {}
         }
     }
     for round in ["thinking", "searched", "read"] {
-        for (message, call) in talk[..old].iter_mut().zip(&asked) {
+        for (at, (message, call)) in talk[..old].iter_mut().zip(&asked).enumerate() {
             if total <= room / 2 {
                 return;
             }
@@ -471,10 +479,12 @@ fn shorten(talk: &mut [Message], room: usize) {
                 Message::Assistant { thinking, .. } if round == "thinking" => *thinking = None,
                 Message::Tool { result, .. }
                     if round != "thinking"
+                        && Some(at) != last_check
                         && is_read == (round == "read")
                         && result.len() > SMALL =>
                 {
                     let (name, given) = call.clone().unwrap_or_default();
+                    let name: String = name.chars().take(NOTE_NAME).collect();
                     let given: String = given.chars().take(150).collect();
                     *result = format!(
                         "[{name} {given}: left out to save room; ask again only if you need it]"
@@ -729,6 +739,84 @@ mod tests {
         let once = talk.clone();
         shorten(&mut talk, 10);
         assert_eq!(talk, once);
+    }
+
+    fn left_out(talk: &[Message]) -> Vec<usize> {
+        talk.iter()
+            .filter(|m| matches!(m, Message::Tool { .. }))
+            .enumerate()
+            .filter(
+                |(_, m)| matches!(m, Message::Tool { result, .. } if result.contains("left out")),
+            )
+            .map(|(n, _)| n)
+            .collect()
+    }
+
+    #[test]
+    fn the_newest_check_stays_whatever_its_age() {
+        // The only check is far older than the eight newest messages.
+        let mut names = ["read"; 12];
+        names[0] = CHECK;
+        let mut talk = long_talk(&names);
+        let full = format!("{:0>1000}", 0);
+        shorten(&mut talk, 12_000);
+        assert_eq!(left_out(&talk), [1, 2, 3, 4, 5, 6, 7]);
+        assert!(matches!(&talk[3], Message::Tool { result, .. } if result == &full));
+        assert_eq!(known(&talk).last, Some((false, full.clone())));
+        shorten(&mut talk, 10);
+        assert!(matches!(&talk[3], Message::Tool { result, .. } if result == &full));
+        assert_eq!(known(&talk).last, Some((false, full)));
+    }
+
+    #[test]
+    fn an_older_check_goes_like_a_search() {
+        let mut names = ["read"; 8];
+        names[0] = CHECK;
+        names[2] = CHECK;
+        let mut talk = long_talk(&names);
+        let newest = format!("{:0>1000}", 2);
+        shorten(&mut talk, 5_000);
+        assert_eq!(left_out(&talk), [0, 1, 3]);
+        assert!(matches!(&talk[3], Message::Tool { result, .. }
+            if result.starts_with("[check {\"n\":0}: left out")));
+        assert!(matches!(&talk[7], Message::Tool { result, .. } if result == &newest));
+        assert_eq!(known(&talk).last, Some((false, newest)));
+    }
+
+    #[test]
+    fn an_old_check_may_go_when_a_newer_one_is_among_the_newest_messages() {
+        let mut names = ["read"; 8];
+        (names[0], names[7]) = (CHECK, CHECK);
+        let mut talk = long_talk(&names);
+        shorten(&mut talk, 10);
+        assert_eq!(left_out(&talk), [0, 1, 2, 3]);
+        assert_eq!(known(&talk).last, Some((false, format!("{:0>1000}", 7))));
+    }
+
+    #[test]
+    fn a_long_tool_name_in_a_note_is_cut() {
+        let long = "n".repeat(NOTE_NAME + 20);
+        let names = vec![
+            "read",
+            long.as_str(),
+            "read",
+            "read",
+            "read",
+            "read",
+            "read",
+            "read",
+        ];
+        let mut talk = long_talk(&names);
+        shorten(&mut talk, 5_000);
+        assert_eq!(left_out(&talk), [0, 1, 2, 3]);
+        let cut = "n".repeat(NOTE_NAME);
+        let note =
+            format!("[{cut} {{\"n\":1}}: left out to save room; ask again only if you need it]");
+        let Message::Tool { result, .. } = &talk[5] else {
+            panic!("expected a tool result");
+        };
+        assert_eq!(result, &note);
+        assert_eq!(size(&talk[5]), note.len());
     }
 
     #[test]
