@@ -400,53 +400,75 @@ fn parse_pr_view(json: &str) -> Result<PrView, String> {
     })
 }
 
-/// Learns which pull requests were merged or closed, and returns the changes.
-pub fn sync_changes(queue: &mut Queue) -> Result<Vec<(i64, State)>, String> {
+/// The changes that went through and the errors kept with their task numbers.
+pub type SyncChanges = (Vec<(i64, State)>, Vec<(i64, String)>);
+
+/// Learns which pull requests were merged or closed, and returns the changes and errors.
+pub fn sync_changes(queue: &mut Queue) -> Result<SyncChanges, String> {
     let mut changes = Vec::new();
+    let mut errors = Vec::new();
     for task in queue.tasks()? {
-        let Some(url) = queue.publication(task.id)?.and_then(|p| p.url) else {
-            continue;
-        };
-        if task.state != State::Review {
-            continue;
+        let result = (|| {
+            let Some(url) = queue.publication(task.id)?.and_then(|p| p.url) else {
+                return Ok(None);
+            };
+            if task.state != State::Review {
+                return Ok(None);
+            }
+            let root = Path::new(&task.project);
+            let text = tool(
+                "gh",
+                &[
+                    "pr",
+                    "view",
+                    &url,
+                    "--json",
+                    "state,reviewDecision,latestReviews",
+                ],
+                root,
+            )?;
+            let view = parse_pr_view(&text)?;
+            // Approval is a fact about the pull request; the task stays in review.
+            queue.record_review(task.id, view.review, &view.reviewers)?;
+            // The user decided on GitHub; this only records it.
+            let to = match view.state.as_str() {
+                "MERGED" => State::Merged,
+                "CLOSED" => State::Rejected,
+                _ => return Ok(None),
+            };
+            if to == State::Merged {
+                // The next task must start from the merged code.
+                tool("git", &["fetch", "-q", "origin"], root)?;
+            }
+            queue.decide(task.id, to, Some(&url))?;
+            Ok(Some((task.id, to)))
+        })();
+        match result {
+            Ok(Some(change)) => changes.push(change),
+            Ok(None) => {}
+            Err(why) => errors.push((task.id, why)),
         }
-        let root = Path::new(&task.project);
-        let text = tool(
-            "gh",
-            &[
-                "pr",
-                "view",
-                &url,
-                "--json",
-                "state,reviewDecision,latestReviews",
-            ],
-            root,
-        )?;
-        let view = parse_pr_view(&text)?;
-        // Approval is a fact about the pull request; the task stays in review.
-        queue.record_review(task.id, view.review, &view.reviewers)?;
-        // The user decided on GitHub; this only records it.
-        let to = match view.state.as_str() {
-            "MERGED" => State::Merged,
-            "CLOSED" => State::Rejected,
-            _ => continue,
-        };
-        if to == State::Merged {
-            // The next task must start from the merged code.
-            tool("git", &["fetch", "-q", "origin"], root)?;
-        }
-        queue.decide(task.id, to, Some(&url))?;
-        changes.push((task.id, to));
     }
-    Ok(changes)
+    Ok((changes, errors))
 }
 
 /// Learns which pull requests were merged or closed, and prints each change once.
 pub fn sync(queue: &mut Queue) -> Result<(), String> {
-    for (id, to) in sync_changes(queue)? {
+    let (changes, errors) = sync_changes(queue)?;
+    for (id, to) in changes {
         println!("Task {id} is now {}.", to.name());
     }
-    Ok(())
+    for (id, why) in &errors {
+        println!("Task {id} could not be read: {why}");
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} pull request(s) could not be read",
+            errors.len()
+        ))
+    }
 }
 
 #[cfg(test)]

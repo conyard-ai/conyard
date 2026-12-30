@@ -299,8 +299,9 @@ pub fn publish(id: i64) -> Result<(), String> {
 /// `conyard sync`
 pub fn sync() -> Result<(), String> {
     let mut queue = open()?;
-    publish::sync(&mut queue)?;
-    list_from(&queue, false)
+    let synced = publish::sync(&mut queue);
+    let listed = list_from(&queue, false);
+    synced.and(listed)
 }
 
 /// `conyard run`: adds a task and works on it right away. True when it is proven.
