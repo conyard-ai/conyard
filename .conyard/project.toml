@@ -7,6 +7,8 @@ checks = [
     "cargo clippy --offline --locked --all-targets -- -D warnings",
     "cargo test --offline --locked -- --skip needs_lock",
 ]
+# Stays between the checks that an agent asks for in one attempt. The proof never uses it.
+keep_builds = ["target"]
 tests = ["crates/*/tests/**"]
 test_format = "cargo"
 protected = [
@@ -19,7 +21,11 @@ protected = [
     "Cargo.toml",
     "crates/*/Cargo.toml",
     "Cargo.lock",
+    "crates/engine/src/agent/claude.rs",
+    "crates/engine/src/agent/place.rs",
     "crates/engine/src/check.rs",
+    "crates/engine/src/check_mcp.rs",
+    "crates/engine/src/claude_lock.rs",
     "crates/engine/src/direct.rs",
     "crates/engine/src/keycmd.rs",
     "crates/engine/src/keystore.rs",
