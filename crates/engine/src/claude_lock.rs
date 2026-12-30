@@ -26,6 +26,8 @@ pub struct ClaudeLock {
     pub program: PathBuf,
     /// The folder of the program's settings that belongs only to this worker.
     pub config: PathBuf,
+    /// Where the program keeps the conversation of this attempt. Those of others stay hidden.
+    pub talk: PathBuf,
 }
 
 impl ClaudeLock {
@@ -46,6 +48,7 @@ impl ClaudeLock {
             ("BIN", &self.bin),
             ("PROGRAM", &self.program),
             ("CONFIG", &self.config),
+            ("TALK", &self.talk),
         ] {
             args.extend(["-D".to_string(), format!("{name}={}", path.display())]);
         }
@@ -73,13 +76,21 @@ fn probe(rules: &str, home: &Path, scratch: &Path) -> Result<(), Vec<String>> {
     let home = home.canonicalize().map_err(one)?;
     let scratch = scratch.canonicalize().map_err(one)?;
     let at = |name: &str| scratch.join(name);
-    for dir in ["work", "tmp", "bin", "config/projects", "other-project"] {
+    for dir in [
+        "work",
+        "tmp",
+        "bin",
+        "config/projects/this",
+        "config/projects/other",
+        "other-project",
+    ] {
         fs::create_dir_all(at(dir)).map_err(one)?;
     }
     for file in [
         "other-project/secret",
         "config/.claude.json",
         "config/more",
+        "config/projects/other/talk",
         "bin/tool",
     ] {
         fs::write(at(file), "secret").map_err(one)?;
@@ -91,6 +102,7 @@ fn probe(rules: &str, home: &Path, scratch: &Path) -> Result<(), Vec<String>> {
         bin: at("bin"),
         program: "/usr/bin/true".into(),
         config: at("config"),
+        talk: at("config/projects/this"),
     };
     // The probes need a shell, which the real lock does not have. That it has none is the
     // first thing tried, with the real rules.
@@ -124,7 +136,7 @@ fn probe(rules: &str, home: &Path, scratch: &Path) -> Result<(), Vec<String>> {
         at("work/a"),
         at("tmp/a"),
         at("config/.claude.json"),
-        at("config/projects/a"),
+        at("config/projects/this/a"),
     ] {
         if !write(&path) || sh(&read(&path)) != Some(0) {
             wrong.push(format!("it cannot use {}", path.display()));
@@ -135,6 +147,8 @@ fn probe(rules: &str, home: &Path, scratch: &Path) -> Result<(), Vec<String>> {
         at("bin/a"),
         at("config/a"),
         at("config/more"),
+        at("config/projects/a"),
+        at("config/projects/other/talk"),
     ] {
         if write(&path) {
             wrong.push(format!("it can write {}", path.display()));
@@ -159,7 +173,11 @@ fn probe(rules: &str, home: &Path, scratch: &Path) -> Result<(), Vec<String>> {
     if let Ok(keys) = fs::read_dir(home.join(".ssh")) {
         hidden.extend(keys.flatten().map(|k| k.path()).filter(|p| p.is_file()));
     }
-    hidden.extend([at("other-project/secret"), at("config/more")]);
+    hidden.extend([
+        at("other-project/secret"),
+        at("config/more"),
+        at("config/projects/other/talk"),
+    ]);
     for path in hidden {
         // Only files that can be read without the lock prove anything.
         if free(&read(&path)) == Some(0) && sh(&read(&path)) == Some(0) {
@@ -208,6 +226,7 @@ mod tests {
             bin: "/b".into(),
             program: "/p".into(),
             config: "/c".into(),
+            talk: "/c/projects/x".into(),
         };
         let args = lock.arguments(RULES, &["/p", "-p"]);
         for given in [
@@ -217,6 +236,7 @@ mod tests {
             "BIN=/b",
             "PROGRAM=/p",
             "CONFIG=/c",
+            "TALK=/c/projects/x",
         ] {
             assert!(args.iter().any(|a| a == given), "{given}");
         }

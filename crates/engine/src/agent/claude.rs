@@ -13,7 +13,7 @@ use crate::{
 use serde_json::{Value, json};
 use std::{
     cell::RefCell,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicU64},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -34,6 +34,13 @@ pub struct Claude<'a> {
     /// Milliseconds the checks waited for a place. They are no time of the agent.
     pub waited: Arc<AtomicU64>,
     pub translator: RefCell<Translator>,
+}
+
+/// The conversation is needed only while the attempt runs.
+impl Drop for Claude<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.lock.talk);
+    }
 }
 
 impl Agent for Claude<'_> {
@@ -149,6 +156,12 @@ fn check_tool() -> String {
     format!("mcp__{}__{}", check_mcp::SERVER, check_mcp::TOOL)
 }
 
+/// The name of the folder in which the program keeps the conversations about `work`.
+pub fn folder_of(work: &Path) -> String {
+    let plain = |c: char| if c.is_ascii_alphanumeric() { c } else { '-' };
+    work.display().to_string().chars().map(plain).collect()
+}
+
 /// 32 random hexadecimal signs in the form that the program wants for a conversation.
 pub fn session(random: &str) -> String {
     let r = |from, to| random.get(from..to).unwrap_or("");
@@ -178,6 +191,7 @@ mod tests {
                 bin: "/work/bin".into(),
                 program: "/apps/claude".into(),
                 config: "/conyard/claude".into(),
+                talk: "/conyard/claude/projects/-work-files".into(),
             },
             socket: "/work/private/s".into(),
             session: session("0123456789abcdef0123456789abcdef"),
@@ -219,6 +233,22 @@ mod tests {
             after("--session-id"),
             "01234567-89ab-4def-8123-456789abcdef"
         );
+    }
+
+    #[test]
+    fn a_conversation_has_a_folder_of_its_own_and_is_gone_afterwards() {
+        let name = folder_of(Path::new("/Users/me/.conyard/work/7/1/files"));
+        assert_eq!(name, "-Users-me--conyard-work-7-1-files");
+        let dir = tempfile::tempdir().unwrap();
+        let (mine, other) = (dir.path().join("mine"), dir.path().join("other"));
+        for folder in [&mine, &other] {
+            std::fs::create_dir(folder).unwrap();
+            std::fs::write(folder.join("talk"), "x").unwrap();
+        }
+        let mut claude = claude();
+        claude.lock.talk = mine.clone();
+        drop(claude);
+        assert!(!mine.exists() && other.exists());
     }
 
     #[test]

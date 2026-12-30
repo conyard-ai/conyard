@@ -117,7 +117,7 @@ fn version(tool: &str, dir: &Path) -> Outcome {
 fn live(worker: &Worker, settings: &Settings, home: &Path, dir: &Path) -> Outcome {
     let start = Instant::now();
     let answer = match worker.cli {
-        Cli::Claude => call_claude(worker, settings, dir),
+        Cli::Claude => call_claude(worker, settings, home, dir),
         Cli::Opencode => call_opencode(worker, home, dir),
     };
     match answer {
@@ -137,7 +137,15 @@ fn live(worker: &Worker, settings: &Settings, home: &Path, dir: &Path) -> Outcom
     }
 }
 
-fn call_claude(w: &Worker, settings: &Settings, dir: &Path) -> Result<Option<String>, String> {
+fn call_claude(
+    w: &Worker,
+    settings: &Settings,
+    home: &Path,
+    dir: &Path,
+) -> Result<Option<String>, String> {
+    // The sign-in of the worker is tested, not the one that the user works with.
+    let config = w.sign_in_folder(&settings::conyard_home(home));
+    let env = [("CLAUDE_CONFIG_DIR", config.as_os_str())];
     let args = [
         "-p",
         "--output-format",
@@ -158,7 +166,13 @@ fn call_claude(w: &Worker, settings: &Settings, dir: &Path) -> Result<Option<Str
         "0.10",
         PROMPT,
     ];
-    let out = finished(process::run("claude", &args, dir, Duration::from_secs(90)))?;
+    let out = finished(process::run_env(
+        "claude",
+        &args,
+        dir,
+        &env,
+        Duration::from_secs(90),
+    ))?;
     claude_answer(&out.stdout, &w.model, |m| settings.is_approved_model(m))
         .map(Some)
         .map_err(|e| with_stderr(e, &out.stderr))

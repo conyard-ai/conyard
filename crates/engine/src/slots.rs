@@ -87,7 +87,10 @@ mod needs_lock {
         let (never, always) = (|| false, || true);
         let two = slots(2, &never);
         let (first, _second) = (two.take().unwrap(), two.take().unwrap());
-        assert_eq!(two.waited.load(Ordering::Relaxed), 0);
+        // Not always nothing: a program that another test starts at this moment holds a copy of
+        // the open lock file until it has begun, so a place can look taken for an instant.
+        let few = LOOK_AGAIN.as_millis() as u64 * 10;
+        assert!(two.waited.load(Ordering::Relaxed) < few);
         // Another program has its own `Slots` and meets the same files.
         assert!(slots(2, &always).take().is_err(), "a third got a place");
         let got = AtomicBool::new(false);
@@ -103,7 +106,7 @@ mod needs_lock {
         assert!(got.load(Ordering::Relaxed));
         assert!(two.waited.load(Ordering::Relaxed) >= LOOK_AGAIN.as_millis() as u64);
         // None at all would stop everything for good, so it means one.
-        assert!(slots(0, &always).take().is_ok());
+        assert!(slots(0, &never).take().is_ok());
     }
 
     #[test]

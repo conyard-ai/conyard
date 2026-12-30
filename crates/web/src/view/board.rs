@@ -40,6 +40,11 @@ pub struct Board {
 
 /// Seven columns in the order of docs/UI.md.
 pub fn board(data: &overview::Overview) -> Board {
+    let marks: HashMap<&str, worker::Mark> = data
+        .workers
+        .iter()
+        .map(|w| (w.name.as_str(), worker::mark(w.own_agent)))
+        .collect();
     let mut proposed = Vec::new();
     let mut queued = Vec::new();
     let mut active = Vec::new();
@@ -48,7 +53,11 @@ pub fn board(data: &overview::Overview) -> Board {
     let mut approved = Vec::new();
     let mut merged = Vec::new();
     for c in &data.cards {
-        let view = card::from_card(c);
+        let mut view = card::from_card(c);
+        view.mark = c
+            .worker
+            .as_deref()
+            .and_then(|name| marks.get(name).copied());
         match c.state {
             queue::State::Proposed => proposed.push(view),
             queue::State::Queued => queued.push(view),

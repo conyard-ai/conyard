@@ -69,6 +69,11 @@ impl Worker {
         self.answer_tokens.unwrap_or(16_000).max(500)
     }
 
+    /// For Claude Code: where the user signed in for this worker.
+    pub fn sign_in_folder(&self, conyard_home: &Path) -> PathBuf {
+        (self.sign_in.clone()).unwrap_or_else(|| conyard_home.join("claude"))
+    }
+
     pub fn silence(&self) -> Duration {
         let usual = if self.local { 900 } else { 180 };
         Duration::from_secs(self.silence_s.unwrap_or(usual))

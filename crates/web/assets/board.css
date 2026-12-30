@@ -63,8 +63,14 @@
 .area-filter .link-btn { margin-left: 8px; }
 .labels .tag.more { color: var(--muted); }
 .chip { display: flex; align-items: center; justify-content: space-between; gap: 4px;
-  padding: 5px 6px; background: var(--surface-2); border: 1px solid var(--line-2);
+  flex-wrap: wrap; padding: 5px 6px; background: var(--surface-2); border: 1px solid var(--line-2);
   border-radius: 5px; font-size: 10px; }
+.chip .who { display: inline-flex; align-items: center; gap: 4px; flex: 1 1 auto; min-width: 0; }
+.card-mark { flex: none; font: 650 12px/1.35 var(--sans); }
+.card-mark--own { color: var(--work); }
+.card-mark--other { color: var(--muted); }
+.chip .own-harness { flex: none; padding: 1px 4px; border-color: transparent;
+  color: var(--work); background: var(--work-soft); font-weight: 600; }
 .chip .tier { white-space: nowrap; flex: none; }
 .chip .state { font-size: 10px; white-space: nowrap; flex: none; }
 /* A long worker name is cut with an ellipsis, never wrapping the chip. */

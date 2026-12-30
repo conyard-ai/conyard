@@ -2,8 +2,8 @@
 
 use crate::{
     agent::{
-        Agent,
-        claude::{self, Claude},
+        self, Agent,
+        claude::Claude,
         desk,
         own::{self, Own},
     },
@@ -85,6 +85,10 @@ impl Place {
             let worker = self.settings.approved(name)?;
             if worker.direct {
                 return Ok(worker);
+            }
+            // It would start the other agent program with a model that this one does not know.
+            if worker.cli == Cli::Claude {
+                return Err(format!("{name} cannot review yet"));
             }
         }
         self.worker(name)
@@ -532,9 +536,12 @@ fn claude_code<'a>(job: &Job<'a>) -> Result<(Claude<'a>, PathBuf), String> {
             .map_err(|e| format!("{}: {e}", p.display()))
     };
     // Only this worker uses it. The user signs in there once, in the program itself.
-    let usual = job.place.conyard_home.join("claude");
-    let config = job.worker.sign_in.clone().unwrap_or(usual);
-    fs::create_dir_all(config.join("projects")).map_err(|e| e.to_string())?;
+    let config = job.worker.sign_in_folder(&job.place.conyard_home);
+    let work = real(&job.ws.files)?;
+    let talk = config
+        .join("projects")
+        .join(agent::claude::folder_of(&work));
+    fs::create_dir_all(&talk).map_err(|e| e.to_string())?;
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
     fs::copy(me, job.ws.bin.join(check::NAME)).map_err(|e| e.to_string())?;
     let socket = job.ws.private.join("s");
@@ -542,14 +549,15 @@ fn claude_code<'a>(job: &Job<'a>) -> Result<(Claude<'a>, PathBuf), String> {
         model: job.worker.model.clone(),
         lock: ClaudeLock {
             home: real(&job.place.home)?,
-            work: real(&job.ws.files)?,
+            work,
             tmp: real(&job.ws.private)?,
             bin: real(&job.ws.bin)?,
             program,
             config: real(&config)?,
+            talk: real(&talk)?,
         },
         socket: socket.clone(),
-        session: claude::session(&direct::conversation()?),
+        session: agent::claude::session(&direct::conversation()?),
         time_limit: job.worker.time_limit(),
         silence: job.worker.silence(),
         log_dir: job.run_dir.into(),
@@ -877,6 +885,48 @@ fn add_package(text: &mut String, dir: &Path, contract: &Contract) {
     }
 }
 
+/// Upper bound in bytes on that part of the message, heading included, protecting the agent's
+/// context.
+const MAX_OUTLINES: usize = 6000;
+const OUTLINES: &str = "\nWhat stands in the files of this task (line and name):\n";
+
+/// Appends the outlines of the source files named exactly by the contract, in its order.
+/// A file without an outline, an error, or a missing file is left out without a word.
+fn add_outlines(text: &mut String, dir: &Path, contract: &Contract) {
+    let note = "[cut; use the tool `outline` for the rest]\n";
+    let budget = MAX_OUTLINES - note.len();
+    let mut body = OUTLINES.to_string();
+    let mut cut = false;
+    'files: for path in &contract.paths {
+        if path.contains(['*', '?', '[', '{']) {
+            continue;
+        }
+        let Ok(found) = agent::outline::outline(dir, path) else {
+            continue;
+        };
+        if found == format!("{path} has no functions or types; use the tool read") {
+            continue;
+        }
+        // The name of the file goes in together with the first line below it.
+        let mut start = format!("{path}:\n");
+        for line in found.lines() {
+            if body.len() + start.len() + line.len() + 1 > budget {
+                cut = true;
+                break 'files;
+            }
+            body += &format!("{start}{line}\n");
+            start.clear();
+        }
+    }
+    if body == OUTLINES {
+        return;
+    }
+    if cut {
+        body.push_str(note);
+    }
+    text.push_str(&body);
+}
+
 fn first_prompt(job: &Job) -> Result<String, String> {
     let c = job.contract;
     let mut text = format!("Goal: {}\nDone when: {}\n", c.goal, c.done_when);
@@ -914,6 +964,9 @@ fn first_prompt(job: &Job) -> Result<String, String> {
         }
     }
     add_package(&mut text, &job.ws.files, c);
+    if job.worker.own_agent {
+        add_outlines(&mut text, &job.ws.files, c);
+    }
     Ok(text)
 }
 
@@ -1230,13 +1283,21 @@ mod tests {
 
     /// Builds a first message for a base copy whose files are in `root/files`.
     fn prompt_for(root: &Path, paths: &[&str]) -> Result<String, String> {
+        prompt_for_worker(root, paths, false)
+    }
+
+    /// Builds a first message with a worker that may or may not be our own agent.
+    fn prompt_for_worker(root: &Path, paths: &[&str], own: bool) -> Result<String, String> {
         let ws = Workspace::reopen(root, "base");
         let place = Place {
             home: root.into(),
             conyard_home: root.into(),
             settings: toml::from_str("").unwrap(),
         };
-        let worker: Worker = toml::from_str("name='w'\ncli='opencode'\nmodel='a/b'\n").unwrap();
+        let worker: Worker = toml::from_str(&format!(
+            "name='w'\ncli='opencode'\nmodel='a/b'\nown_agent={own}\n"
+        ))
+        .unwrap();
         let config: Config =
             toml::from_str("checks = ['cargo test']\ntest_format = 'cargo'\n").unwrap();
         let contract = Contract::parse(&format!(
@@ -1336,6 +1397,138 @@ mod tests {
             !prompt.contains("What the project knows about this task"),
             "{prompt}"
         );
+    }
+
+    /// The part after the outlines heading of our own agent's first message.
+    fn outline_body(prompt: &str) -> &str {
+        prompt.split_once(OUTLINES).unwrap().1
+    }
+
+    #[test]
+    fn first_prompt_adds_outlines_of_two_named_files_in_contract_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = dir.path().join("files/src");
+        fs::create_dir_all(&files).unwrap();
+        fs::write(files.join("a.rs"), "pub fn alpha() {}\n").unwrap();
+        fs::write(files.join("b.py"), "def beta():\n    pass\n").unwrap();
+        let root = dir.path().join("files");
+        let b = agent::outline::outline(&root, "src/b.py").unwrap();
+        let a = agent::outline::outline(&root, "src/a.rs").unwrap();
+        let paths = &["src/b.py", "src/a.rs"];
+        let prompt = prompt_for_worker(dir.path(), paths, true).unwrap();
+        assert_eq!(
+            outline_body(&prompt),
+            format!("src/b.py:\n{b}\nsrc/a.rs:\n{a}\n")
+        );
+    }
+
+    #[test]
+    fn first_prompt_leaves_out_missing_and_files_without_an_outline() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = dir.path().join("files/src");
+        fs::create_dir_all(&files).unwrap();
+        fs::write(files.join("empty.rs"), "// nothing here\n").unwrap();
+        fs::write(files.join("notes.md"), "# Notes\n").unwrap();
+        fs::write(files.join("a.rs"), "fn work() {}\n").unwrap();
+        let a = agent::outline::outline(&dir.path().join("files"), "src/a.rs").unwrap();
+        let prompt = prompt_for_worker(
+            dir.path(),
+            &["src/missing.rs", "src/empty.rs", "src/notes.md", "src/a.rs"],
+            true,
+        )
+        .unwrap();
+        let body = outline_body(&prompt);
+        assert_eq!(body, format!("src/a.rs:\n{a}\n"));
+        assert!(!body.contains("use the tool read"), "{body}");
+    }
+
+    #[test]
+    fn first_prompt_skips_wildcard_paths_in_outlines() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = dir.path().join("files/src");
+        fs::create_dir_all(&files).unwrap();
+        fs::write(files.join("a.rs"), "pub fn alpha() {}\n").unwrap();
+        fs::write(files.join("b.rs"), "pub fn beta() {}\n").unwrap();
+        let a = agent::outline::outline(&dir.path().join("files"), "src/a.rs").unwrap();
+        let prompt = prompt_for_worker(dir.path(), &["src/*.rs", "src/a.rs"], true).unwrap();
+        let body = outline_body(&prompt);
+        assert_eq!(body, format!("src/a.rs:\n{a}\n"));
+        assert!(!body.contains("beta"), "{body}");
+    }
+
+    #[test]
+    fn first_prompt_cuts_outlines_at_a_whole_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = dir.path().join("files/src");
+        fs::create_dir_all(&files).unwrap();
+        let many = (0..300)
+            .map(|n| format!("pub fn item_{n:03}() {{}}\n"))
+            .collect::<String>();
+        fs::write(files.join("a.rs"), &many).unwrap();
+        fs::write(files.join("b.rs"), &many).unwrap();
+        let prompt = prompt_for_worker(dir.path(), &["src/a.rs", "src/b.rs"], true).unwrap();
+        let body = outline_body(&prompt);
+        let all = OUTLINES.len() + body.len();
+        assert!(all <= MAX_OUTLINES, "{all} bytes");
+        let note = "[cut; use the tool `outline` for the rest]\n";
+        assert!(body.ends_with(note), "{body}");
+        let lines: Vec<_> = body.lines().collect();
+        assert_eq!(lines[..2], ["src/a.rs:", "   1 pub fn item_000()"]);
+        for line in &lines[1..lines.len() - 1] {
+            assert!(line.contains("pub fn item_"), "partial line: {line}");
+        }
+        assert!(lines.len() < 600, "{body}");
+    }
+
+    #[test]
+    fn a_cut_never_leaves_a_file_name_without_a_line_below_it() {
+        let (mut with_b, mut without_b) = (0, 0);
+        // The first file grows letter by letter, so the limit falls on every letter of what
+        // comes after it: before the name of the second file, between, and behind its line.
+        for size in 0..700 {
+            let dir = tempfile::tempdir().unwrap();
+            let files = dir.path().join("files/src");
+            fs::create_dir_all(&files).unwrap();
+            fs::write(files.join("b.rs"), "pub fn last_one_with_a_name() {}\n").unwrap();
+            let name = |n: usize| "x".repeat(10 + usize::from(n < size % 100));
+            let lines = 268 + size / 100 * 2;
+            let first: String = (0..lines)
+                .map(|n| format!("fn {}() {{}}\n", name(n)))
+                .collect();
+            fs::write(files.join("a.rs"), first).unwrap();
+            let paths = &["src/a.rs", "src/b.rs"];
+            let prompt = prompt_for_worker(dir.path(), paths, true).unwrap();
+            let body = outline_body(&prompt);
+            assert!(OUTLINES.len() + body.len() <= MAX_OUTLINES, "{size}");
+            let mut lines = body.lines().rev();
+            if body.ends_with("for the rest]\n") {
+                let above = lines.nth(1).unwrap();
+                assert!(!above.ends_with(".rs:"), "{size}: {above}");
+            }
+            let has_b = body.contains("last_one_with_a_name");
+            (with_b, without_b) = (with_b + u32::from(has_b), without_b + u32::from(!has_b));
+        }
+        assert!(with_b > 0 && without_b > 0, "{with_b} and {without_b}");
+    }
+
+    #[test]
+    fn first_prompt_without_own_agent_has_exactly_the_same_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = dir.path().join("files/src");
+        fs::create_dir_all(&files).unwrap();
+        fs::write(files.join("a.rs"), "pub fn alpha() {}\n").unwrap();
+        let paths = &["src/a.rs"];
+        let prompt = prompt_for_worker(dir.path(), paths, false).unwrap();
+        assert!(
+            !prompt.contains("What stands in the files of this task"),
+            "{prompt}"
+        );
+        assert!(prompt.contains("conyard-check"), "{prompt}");
+        // `Workspace` removes its root on drop, so make the copy again.
+        let files = dir.path().join("files/src");
+        fs::create_dir_all(&files).unwrap();
+        fs::write(files.join("a.rs"), "pub fn alpha() {}\n").unwrap();
+        assert_eq!(prompt_for(dir.path(), paths).unwrap(), prompt);
     }
 
     #[test]

@@ -27,7 +27,8 @@
   {% match card.worker %}
   {% when Some with (w) %}
   <div class="chip">
-    <span class="wname">{{ w }}</span>
+    <span class="who">{% match card.mark %}{% when Some with (m) %}<span class="card-mark card-mark--{{ m.key }}" title="{{ m.text }}"><span aria-hidden="true">{{ m.symbol }}</span><span class="visually-hidden">{{ m.text }}</span></span>{% when None %}{% endmatch %}<span class="wname">{{ w }}</span></span>
+    {% match card.mark %}{% when Some with (m) %}{% if m.key == "own" %}<span class="tag own-harness">own harness</span>{% endif %}{% when None %}{% endmatch %}
     <span class="tier">{% if card.local.unwrap_or(false) %}local{% else %}hosted{% endif %}</span>
     {% if card.working %}<span class="state s-working"><i class="dot dot--live" aria-hidden="true"></i>working</span>{% else %}<span class="state">{{ card.chip_word }}</span>{% endif %}
   </div>
