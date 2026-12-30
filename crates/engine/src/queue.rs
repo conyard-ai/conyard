@@ -29,7 +29,7 @@ const MAX_WAITING: i64 = 5;
 const CLAIM_TRIES: usize = 3;
 
 /// One step per version. Never change a step that was released; add a new one.
-const MIGRATIONS: [&str; 9] = [
+const MIGRATIONS: [&str; 10] = [
     "
 CREATE TABLE projects (
     id INTEGER PRIMARY KEY,
@@ -136,6 +136,13 @@ CREATE TABLE publications (
         state TEXT NOT NULL
     );
     CREATE INDEX ideas_by_position ON ideas(position, id);
+    ",
+    "
+    CREATE TABLE done_issues (
+        project_id INTEGER NOT NULL REFERENCES projects(id),
+        number INTEGER NOT NULL,
+        PRIMARY KEY (project_id, number)
+    );
     ",
 ];
 
@@ -442,9 +449,50 @@ impl Queue {
         Ok(version > MIGRATIONS.len() as i64)
     }
 
-    /// Project path and source key of every merged github task, in one query.
+    /// Project path and source key of every merged github task or recorded done issue.
     pub fn merged_issues(&self) -> Result<Vec<(String, String)>, String> {
         merged_issues(&self.db)
+    }
+
+    /// Records that an issue was done outside a merged pull request. Twice is no error.
+    pub fn record_done_issue(&mut self, project: &str, number: i64) -> Result<(), String> {
+        let tx = self.write()?;
+        let id: Option<i64> = tx
+            .query_row("SELECT id FROM projects WHERE path = ?1", [project], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(text)?;
+        let id = id.ok_or_else(|| format!("there is no project {project}"))?;
+        tx.execute(
+            "INSERT OR IGNORE INTO done_issues (project_id, number) VALUES (?1, ?2)",
+            params![id, number],
+        )
+        .map_err(text)?;
+        tx.commit().map_err(text)
+    }
+
+    /// Project path and number of each issue still awaited by a queued task.
+    pub fn awaited_issues(&self) -> Result<Vec<(String, i64)>, String> {
+        let waiting = select(
+            &self.db,
+            "WHERE t.state = 'queued' ORDER BY t.priority, t.id",
+            [],
+        )?;
+        let merged = merged_issues(&self.db)?;
+        let mut out: Vec<(String, i64)> = waiting
+            .iter()
+            .flat_map(|t| {
+                t.contract
+                    .after
+                    .iter()
+                    .map(move |&n| (t.project.clone(), n))
+            })
+            .filter(|(p, n)| !merged.iter().any(|(mp, k)| mp == p && k == &n.to_string()))
+            .collect();
+        out.sort();
+        out.dedup();
+        Ok(out)
     }
 
     /// Every task with its goal and the time it last changed.
@@ -1377,11 +1425,14 @@ fn select(db: &Connection, rest: &str, with: impl rusqlite::Params) -> Result<Ve
     Ok(tasks)
 }
 
-/// Project path and source key of every merged github task.
+/// Project path and source key of every merged github task and recorded done issue.
 fn merged_issues(db: &Connection) -> Result<Vec<(String, String)>, String> {
     db.prepare(
         "SELECT p.path, t.source_key FROM tasks t JOIN projects p ON p.id = t.project_id
-         WHERE t.source = 'github' AND t.state = 'merged'",
+         WHERE t.source = 'github' AND t.state = 'merged'
+         UNION
+         SELECT p.path, CAST(d.number AS TEXT) FROM done_issues d
+         JOIN projects p ON p.id = d.project_id",
     )
     .map_err(text)?
     .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -1403,8 +1454,8 @@ fn next_task(
     // number runs anyway.
     let busy = select(db, "WHERE t.state IN ('running', 'checking', 'review')", [])?;
     let waiting = select(db, "WHERE t.state = 'queued' ORDER BY t.priority, t.id", [])?;
-    // An issue in `after` is done only when a github task for it in the same
-    // project was merged. An issue with no task is not done.
+    // An issue in `after` is done when a github task for it in the same project was
+    // merged or the issue was recorded as done. An unknown issue is not done.
     let merged = merged_issues(db)?;
     Ok(waiting
         .into_iter()
@@ -2389,6 +2440,103 @@ mod tests {
             got,
             [("/other".into(), "20".into()), ("/p".into(), "10".into())]
         );
+    }
+
+    #[test]
+    fn a_recorded_done_issue_lets_a_waiting_task_start() {
+        let (_home, mut q) = open();
+        let waiting = add_issue(&mut q, "11", "'b'", 0, &[10]);
+        assert!(claim(&mut q).is_none(), "issue 10 is not done yet");
+
+        q.db.execute("INSERT INTO projects (path) VALUES ('/other')", [])
+            .unwrap();
+        q.record_done_issue("/other", 10).unwrap();
+        assert!(claim(&mut q).is_none(), "the record is for another project");
+
+        q.record_done_issue("/p", 10).unwrap();
+        q.record_done_issue("/p", 10).unwrap();
+        assert_eq!(claim(&mut q).unwrap().task.id, waiting);
+        assert_eq!(q.awaited_issues().unwrap(), []);
+        let mut got = q.merged_issues().unwrap();
+        got.sort();
+        assert_eq!(
+            got,
+            [("/other".into(), "10".into()), ("/p".into(), "10".into())]
+        );
+    }
+
+    #[test]
+    fn record_done_issue_refuses_an_unknown_project() {
+        let (_home, mut q) = open();
+        let err = q.record_done_issue("/p", 10).unwrap_err();
+        assert!(err.contains("/p"), "{err}");
+    }
+
+    #[test]
+    fn awaited_issues_lists_each_missing_after_once_in_order() {
+        let (_home, mut q) = open();
+        let add_other = |q: &mut Queue| {
+            let text = "goal='g'\ndone_when='d'\nkind='code'\npaths=['c']\nafter=[2, 4]";
+            let new = New {
+                project: Path::new("/other"),
+                source: "github",
+                source_key: "13",
+                contract: &Contract::parse(text).unwrap(),
+                worker: None,
+                priority: 0,
+            };
+            q.add(&new).unwrap().0
+        };
+        add_issue(&mut q, "11", "'b'", 0, &[8, 3, 8]);
+        add_issue(&mut q, "12", "'d'", 1, &[3, 5, 9]);
+        add_other(&mut q);
+        assert_eq!(
+            q.awaited_issues().unwrap(),
+            [
+                ("/other".into(), 2),
+                ("/other".into(), 4),
+                ("/p".into(), 3),
+                ("/p".into(), 5),
+                ("/p".into(), 8),
+                ("/p".into(), 9),
+            ]
+        );
+
+        let done = add_issue(&mut q, "5", "'a'", 2, &[]);
+        merge(&mut q, done);
+        q.record_done_issue("/p", 3).unwrap();
+        q.record_done_issue("/other", 2).unwrap();
+        assert_eq!(
+            q.awaited_issues().unwrap(),
+            [("/other".into(), 4), ("/p".into(), 8), ("/p".into(), 9)]
+        );
+        assert!(claim(&mut q).is_none(), "issues 8 and 9 are still awaited");
+    }
+
+    #[test]
+    fn upgrading_an_older_database_keeps_its_tasks_and_records_done_issues() {
+        let home = tempfile::tempdir().unwrap();
+        let mut db = Connection::open(home.path().join("conyard.db")).unwrap();
+        migrate(&mut db, &MIGRATIONS[..9], home.path()).unwrap();
+        let c = Contract::parse("goal='g'\ndone_when='d'\nkind='code'\npaths=['a']\nafter=[10]")
+            .unwrap();
+        db.execute("INSERT INTO projects (path) VALUES ('/p')", [])
+            .unwrap();
+        db.execute(
+            "INSERT INTO tasks (project_id, source, source_key, contract_json, state, priority, created_at)
+             VALUES (1, 'github', '11', ?1, 'queued', 0, 1);",
+            params![serde_json::to_string(&c).unwrap()],
+        )
+        .unwrap();
+        migrate(&mut db, &MIGRATIONS, home.path()).unwrap();
+        drop(db);
+
+        let mut q = Queue::open(home.path()).unwrap();
+        assert_eq!(q.tasks().unwrap().len(), 1);
+        assert_eq!(q.awaited_issues().unwrap(), [("/p".into(), 10)]);
+        assert!(claim(&mut q).is_none());
+        q.record_done_issue("/p", 10).unwrap();
+        assert_eq!(claim(&mut q).unwrap().task.id, 1);
     }
 
     #[test]
