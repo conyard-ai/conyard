@@ -15,6 +15,7 @@ use std::{
 };
 
 const PROMPT: &str = "Reply with the single word OK.";
+const FREE_REFUSED: &str = "the free model refused the test call: the call allows no tools, or its limit is used up; a real task will show which";
 
 enum Outcome {
     Pass(String),
@@ -131,6 +132,7 @@ fn live(worker: &Worker, settings: &Settings, home: &Path, dir: &Path) -> Outcom
             first_line(&text)
         )),
         Ok(None) => Skip(format!("{} is not running", worker.model)),
+        Err(e) if e == FREE_REFUSED => Skip(FREE_REFUSED.into()),
         Err(e) => Fail(format!("{} refused or failed: {e}", worker.model)),
     }
 }
@@ -232,6 +234,9 @@ fn opencode_answer(stdout: &str) -> Result<String, String> {
     {
         match event["type"].as_str() {
             Some("text") => text.push_str(event["part"]["text"].as_str().unwrap_or("")),
+            Some("error") if free_usage_limit(&event.to_string()) => {
+                return Err(FREE_REFUSED.into());
+            }
             Some("error") => return Err(first_line(&event["error"].to_string())),
             _ => {}
         }
@@ -240,6 +245,32 @@ fn opencode_answer(stdout: &str) -> Result<String, String> {
         return Err("no answer".into());
     }
     Ok(text)
+}
+
+/// True only when the structured answer names the free usage limit error type.
+fn free_usage_limit(answer: &str) -> bool {
+    fn named(v: &Value) -> bool {
+        match v {
+            Value::Object(map) => {
+                ["type", "name"]
+                    .iter()
+                    .any(|k| map.get(*k).and_then(Value::as_str) == Some("FreeUsageLimitError"))
+                    || map.values().any(named)
+            }
+            Value::Array(items) => items.iter().any(named),
+            Value::String(s) => s
+                .trim()
+                .starts_with('{')
+                .then(|| serde_json::from_str::<Value>(s).ok())
+                .flatten()
+                .is_some_and(|v| named(&v)),
+            _ => false,
+        }
+    }
+    answer
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .any(|v| named(&v))
 }
 
 fn finished(result: std::io::Result<process::Output>) -> Result<process::Output, String> {
@@ -281,6 +312,16 @@ mod tests {
         assert!(answer(unapproved).unwrap_err().contains("unapproved"));
         assert!(answer(r#"{"is_error":true,"result":"limit reached"}"#).is_err());
         assert!(answer("").is_err());
+    }
+
+    #[test]
+    fn free_usage_limit_is_only_the_named_error() {
+        let free = r#"{"type":"error","error":{"type":"FreeUsageLimitError","message":"used up"}}"#;
+        assert!(free_usage_limit(free));
+        let other = r#"{"type":"error","error":{"type":"OverloadedError","message":"busy"}}"#;
+        assert!(!free_usage_limit(other));
+        let text = r#"{"type":"text","part":{"text":"free usage limit reached"}}"#;
+        assert!(!free_usage_limit(text));
     }
 
     #[test]
