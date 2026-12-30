@@ -83,13 +83,15 @@ model does not answer.
 Conyard asked a worker and got no answer. It prints `… does not answer. Is it
 running?` with the worker's name, then puts the task back in the queue. Only a
 worker on the local machine is asked; a hosted model counts as ready. The task
-waits and Conyard tries it again by itself, from 1 minute, doubling to at most
-30 minutes; each try prints one line saying the task tries again in N minutes.
+waits: from 1 minute, doubling to at most 30 minutes. It is tried again only
+while a worker keeps running, so use `conyard work --watch`; a plain
+`conyard work` ends when nothing is ready. Each try prints one line saying the task tries again in N minutes.
 After 8 tries in a row Conyard stops and repeats the reason with `; tried 8
 times in a row, so check the connection and retry`.
 
 - Run `conyard doctor` to prove the worker answers.
-- Once the worker answers, the waiting task runs by itself; nothing to retry.
+- With `conyard work --watch` running, the waiting task then starts by itself.
+  Otherwise run `conyard work` again after the wait.
 - After the give-up line: check the connection, then `conyard retry <id>`.
 
 ## Conyard was updated. This worker ends, start it again.
