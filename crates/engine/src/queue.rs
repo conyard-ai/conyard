@@ -1294,14 +1294,16 @@ impl Queue {
     }
 }
 
-/// A counter for the copies this process makes, so two programs opening the
-/// same older database never write to the same file.
+/// A counter for the copies this process makes. With the time and the process id, two
+/// programs opening the same older database never write to the same file, also not when
+/// the system gives out an old process id again.
 static BACKUP_N: AtomicU64 = AtomicU64::new(0);
 
 fn backup_path(home: &Path, version: usize) -> PathBuf {
     let n = BACKUP_N.fetch_add(1, Ordering::Relaxed);
     home.join(format!(
-        "conyard-backup-v{version}-{}-{n}.db",
+        "conyard-backup-v{version}-{}-{}-{n}.db",
+        now(),
         std::process::id()
     ))
 }
@@ -3087,6 +3089,20 @@ mod tests {
             q.known_left().unwrap(),
             [("a".into(), a, 10), ("b".into(), b, 20)]
         );
+    }
+
+    #[test]
+    fn the_name_of_a_copy_holds_its_version_time_and_process() {
+        let (first, second) = (
+            backup_path(Path::new("/h"), 4),
+            backup_path(Path::new("/h"), 4),
+        );
+        assert_ne!(first, second);
+        let name = first.file_name().unwrap().to_str().unwrap().to_string();
+        let parts: Vec<&str> = name.trim_end_matches(".db").split('-').collect();
+        assert_eq!(parts[..3], ["conyard", "backup", "v4"]);
+        assert!(now() - parts[3].parse::<i64>().unwrap() < 60, "{name}");
+        assert_eq!(parts[4], std::process::id().to_string());
     }
 
     #[test]
