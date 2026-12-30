@@ -152,23 +152,58 @@ pub fn publish(place: &Place, queue: &mut Queue, id: i64) -> Result<Published, S
     // 3. The pull request, unless an earlier try already opened it.
     let branch = place_kept.branch.as_str();
     let query = [
-        "pr", "list", "--head", branch, "--state", "all", "--json", "url", "-q", ".[0].url",
+        "pr",
+        "list",
+        "--head",
+        branch,
+        "--state",
+        "all",
+        "--json",
+        "state,headRefOid,url",
     ];
-    let mut url = tool("gh", &query, root)?;
-    if url.is_empty() {
-        let main = crate::workspace::main_ref(root)?;
-        let main = main.trim_start_matches("refs/heads/");
-        let main = main.trim_start_matches("refs/remotes/origin/");
-        let body = body(place, queue, id, issue.as_deref())?;
-        let args = [
-            "pr", "create", "--head", branch, "--base", main, "--title", &title, "--body", &body,
-        ];
-        url = tool("gh", &args, root)?;
-    }
-    let url = url.lines().last().unwrap_or("").to_string();
+    let answer = tool("gh", &query, root)?;
+    let url = match take_over(&answer, &place_kept.commit)? {
+        Some(url) => url,
+        None => {
+            let main = crate::workspace::main_ref(root)?;
+            let main = main.trim_start_matches("refs/heads/");
+            let main = main.trim_start_matches("refs/remotes/origin/");
+            let body = body(place, queue, id, issue.as_deref())?;
+            let args = [
+                "pr", "create", "--head", branch, "--base", main, "--title", &title, "--body",
+                &body,
+            ];
+            tool("gh", &args, root)?
+                .lines()
+                .last()
+                .unwrap_or("")
+                .to_string()
+        }
+    };
     queue.record_pull_request(id, &url)?;
     drop(lock);
     Ok(Published::Url(url))
+}
+
+/// Chooses the pull request of this task from the answer of `gh pr list`. Only a pull
+/// request holding the reserved commit belongs to this task. Closed or merged ones
+/// with another commit are ignored; another open one cannot be replaced by a new one.
+fn take_over(json: &str, commit: &str) -> Result<Option<String>, String> {
+    let Ok(list) = serde_json::from_str::<Vec<Value>>(json) else {
+        return Err("GitHub's answer is not readable".into());
+    };
+    for pr in list {
+        let url = pr["url"].as_str().unwrap_or("");
+        if pr["headRefOid"].as_str() == Some(commit) {
+            return Ok(Some(url.to_string()));
+        }
+        if pr["state"].as_str() == Some("OPEN") {
+            return Err(format!(
+                "{url} is open with another commit, so no new pull request can be opened"
+            ));
+        }
+    }
+    Ok(None)
 }
 
 /// An index file of our own, named with the process number so no other process uses
@@ -604,6 +639,40 @@ mod tests {
         assert_eq!(q.add(&new).unwrap(), (id, true));
         assert_eq!(q.claim(None, &owner, base).unwrap().unwrap().n, 2);
         assert_eq!(branch(&q, id, "Fix it").unwrap(), "conyard/1-2-fix-it");
+    }
+
+    #[test]
+    fn a_pull_request_is_taken_over_only_when_it_has_our_commit() {
+        let url = "https://github.com/o/r/pull/7";
+        let ours = "aaaa";
+        let other = "bbbb";
+        let pr = |state: &str, oid: &str| {
+            serde_json::json!({"state": state, "headRefOid": oid, "url": url}).to_string()
+        };
+
+        // Nothing on the branch yet.
+        assert_eq!(take_over("[]", ours).unwrap(), None);
+        // The same commit: take it over, even when it was closed or merged meanwhile.
+        for state in ["OPEN", "MERGED", "CLOSED"] {
+            assert_eq!(
+                take_over(&format!("[{}]", pr(state, ours)), ours)
+                    .unwrap()
+                    .as_deref(),
+                Some(url)
+            );
+        }
+        // An old merged or closed one with another commit is ignored, so a new one opens.
+        for state in ["MERGED", "CLOSED"] {
+            assert_eq!(
+                take_over(&format!("[{}]", pr(state, other)), ours).unwrap(),
+                None
+            );
+        }
+        // Another open one blocks us, and its address tells the user where to look.
+        let why = take_over(&format!("[{}]", pr("OPEN", other)), ours).unwrap_err();
+        assert!(why.contains(url), "{why}");
+        // An unreadable answer is an error, never permission to open a second one.
+        assert!(take_over("[not json", ours).is_err());
     }
 
     #[test]
