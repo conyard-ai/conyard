@@ -46,7 +46,7 @@ Colour never stands alone; each badge also carries a word:
 
 ## Cards
 
-Each card shows the task number, its priority (P0 is most urgent, P3 can wait), the goal, the project, an issue number if it came from GitHub, a worker chip saying `local` or `hosted`, and a state badge. Clicking the goal opens the task page.
+Each card shows the task number, its priority (P0 is most urgent, P3 can wait), the goal, the project, an issue number if it came from GitHub, a worker chip saying `local` or `hosted`, and a word for its state, such as `working` or `planned`. A waiting card also says what it waits for. Clicking the goal opens the task page.
 
 The area tag on a card is a filter. Click it and the board shows only tasks of that area, with a line like "Only web, 4 hidden" and a **Show all** link. The filter lives in the address, so you can share or keep it.
 
@@ -70,7 +70,7 @@ Buttons appear only when the queue says the step is allowed. If a step is refuse
 
 ## Live updates
 
-The board and the task page keep one connection open. When a task changes, the changed part arrives by itself; there is no refresh button to press. When something goes wrong, the page says so and offers a **Refresh**.
+The board and the task page keep one connection open. When a task changes, the changed part arrives by itself; there is no refresh button to press. When the connection is lost, the word **Live** changes to `Not connected, trying again`, and the page connects again by itself.
 
 ## Stop the board
 
