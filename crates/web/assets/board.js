@@ -7,6 +7,7 @@ const status = () => document.getElementById('status');
 const KEY = 'conyard-theme';
 
 let loadedAt = Date.now();
+let foldOpen = null;
 
 function before() {
   const live = document.getElementById('live');
@@ -31,10 +32,16 @@ function before() {
     if (col) open.set(col.dataset.column, d.open);
   });
   const active = document.activeElement;
+  const fold = live.querySelector('details.worker-fold');
+  if (fold) foldOpen = fold.open;
   let focus = null;
   if (active && live.contains(active)) {
     const card = active.closest('.card');
-    focus = { id: card && card.dataset.id, cls: String(active.className || '') };
+    focus = {
+      id: card && card.dataset.id,
+      cls: String(active.className || ''),
+      fold: !!(fold && active === fold.querySelector('summary'))
+    };
   }
   return { cards, scrolls, open, focus };
 }
@@ -49,7 +56,14 @@ function restore(old, live) {
     const col = d.closest('[data-column]');
     if (col && old.open.get(col.dataset.column)) d.open = true;
   });
+  const fold = live.querySelector('details.worker-fold');
+  if (fold && foldOpen !== null) fold.open = foldOpen;
   if (!old.focus) return;
+  if (old.focus.fold) {
+    const summary = fold && fold.querySelector('summary');
+    if (summary) summary.focus({ preventScroll: true });
+    return;
+  }
   const host = old.focus.id && live.querySelector(`.card[data-id="${old.focus.id}"]`);
   const names = old.focus.cls.trim().split(/\s+/).filter(c => c && !c.startsWith('card--'));
   const inner = host && names.length && host.querySelector(names.map(c => `.${c}`).join(''));
