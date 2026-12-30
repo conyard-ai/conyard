@@ -234,7 +234,7 @@ fn opencode_answer(stdout: &str) -> Result<String, String> {
     {
         match event["type"].as_str() {
             Some("text") => text.push_str(event["part"]["text"].as_str().unwrap_or("")),
-            Some("error") if free_usage_limit(&event.to_string()) => {
+            Some("error") if free_usage_limit(&event["error"]) => {
                 return Err(FREE_REFUSED.into());
             }
             Some("error") => return Err(first_line(&event["error"].to_string())),
@@ -247,30 +247,16 @@ fn opencode_answer(stdout: &str) -> Result<String, String> {
     Ok(text)
 }
 
-/// True only when the structured answer names the free usage limit error type.
-fn free_usage_limit(answer: &str) -> bool {
-    fn named(v: &Value) -> bool {
-        match v {
-            Value::Object(map) => {
-                ["type", "name"]
-                    .iter()
-                    .any(|k| map.get(*k).and_then(Value::as_str) == Some("FreeUsageLimitError"))
-                    || map.values().any(named)
-            }
-            Value::Array(items) => items.iter().any(named),
-            Value::String(s) => s
-                .trim()
-                .starts_with('{')
-                .then(|| serde_json::from_str::<Value>(s).ok())
-                .flatten()
-                .is_some_and(|v| named(&v)),
-            _ => false,
-        }
-    }
-    answer
-        .lines()
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .any(|v| named(&v))
+/// Whether this error is the refusal of a free model: its own type says so, or the type in
+/// the answer of the provider that it carries. Words elsewhere in it do not count.
+fn free_usage_limit(error: &Value) -> bool {
+    let named = |e: &Value| {
+        [&e["type"], &e["name"]]
+            .iter()
+            .any(|v| v.as_str() == Some("FreeUsageLimitError"))
+    };
+    let body = error["response"]["body"].as_str().unwrap_or("");
+    named(error) || serde_json::from_str::<Value>(body).is_ok_and(|b| named(&b["error"]))
 }
 
 fn finished(result: std::io::Result<process::Output>) -> Result<process::Output, String> {
@@ -315,13 +301,25 @@ mod tests {
     }
 
     #[test]
-    fn free_usage_limit_is_only_the_named_error() {
-        let free = r#"{"type":"error","error":{"type":"FreeUsageLimitError","message":"used up"}}"#;
-        assert!(free_usage_limit(free));
-        let other = r#"{"type":"error","error":{"type":"OverloadedError","message":"busy"}}"#;
-        assert!(!free_usage_limit(other));
-        let text = r#"{"type":"text","part":{"text":"free usage limit reached"}}"#;
-        assert!(!free_usage_limit(text));
+    fn only_the_named_refusal_of_a_free_model_is_told_apart() {
+        let answer =
+            |error: Value| opencode_answer(&json!({"type": "error", "error": error}).to_string());
+        let limit = json!({"type": "error", "error": {"type": "FreeUsageLimitError"}}).to_string();
+        for error in [
+            json!({"type": "FreeUsageLimitError", "message": "used up"}),
+            json!({"message": "used up", "response": {"body": limit}}),
+        ] {
+            assert_eq!(answer(error), Err(FREE_REFUSED.into()));
+        }
+        for error in [
+            json!({"name": "APIError", "message": limit}),
+            json!({"name": "OverloadedError", "data": {"name": "FreeUsageLimitError"}}),
+            json!({"message": "busy", "response": {"body": "FreeUsageLimitError"}}),
+        ] {
+            assert_ne!(answer(error), Err(FREE_REFUSED.into()));
+        }
+        let text = json!({"type": "text", "part": {"text": "ok, free usage limit reached"}});
+        assert!(opencode_answer(&text.to_string()).is_ok());
     }
 
     #[test]
