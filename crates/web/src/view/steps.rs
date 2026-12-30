@@ -3,8 +3,9 @@
 
 use crate::view::parts;
 
-/// Every event kind `queue.rs` writes: the five lifecycle kinds and all nine states.
-pub const KNOWN_KINDS: [&str; 14] = [
+/// Every event kind `queue.rs` writes: the six lifecycle kinds and all nine states.
+pub const KNOWN_KINDS: [&str; 15] = [
+    "postponed",
     "added",
     "proposed",
     "queued",
@@ -28,6 +29,7 @@ pub fn kind_label(kind: &str) -> &str {
         "publishing" => "Publishing",
         "pull_request" => "Pull request",
         "reviewed" => "Reviewed",
+        "postponed" => "Postponed",
         "updated" => "Updated",
         _ => parts::ALL_STATES
             .iter()
@@ -112,8 +114,14 @@ mod tests {
 
     #[test]
     fn known_kinds_cover_queue_events_and_states() {
-        let mut expected: Vec<&str> =
-            vec!["added", "publishing", "pull_request", "reviewed", "updated"];
+        let mut expected: Vec<&str> = vec![
+            "added",
+            "postponed",
+            "publishing",
+            "pull_request",
+            "reviewed",
+            "updated",
+        ];
         expected.extend(parts::ALL_STATES.iter().map(|s| s.name()));
         expected.sort_unstable();
         let mut actual = KNOWN_KINDS.to_vec();
