@@ -3,6 +3,7 @@
 pub mod archive;
 pub mod archive_page;
 pub mod board;
+pub mod build;
 pub mod card;
 pub mod checks;
 pub mod diff;

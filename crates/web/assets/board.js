@@ -5,6 +5,23 @@ const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 const fmt = s => `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`;
 const status = () => document.getElementById('status');
 const KEY = 'conyard-theme';
+const BUILD_KEY = 'conyard-build';
+
+// A new build reloads the page once, unless the reader is typing.
+function shouldReload(now, incoming, active, store) {
+  if (!now || !incoming || now === incoming) return false;
+  if (active && ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName)) return false;
+  let seen;
+  try { seen = store.getItem(BUILD_KEY); } catch (_) { return false; }
+  if (seen === incoming) return false;
+  try { store.setItem(BUILD_KEY, incoming); } catch (_) { return false; }
+  return true;
+}
+
+function buildValue(root) {
+  const tag = root.querySelector('#build');
+  return tag && tag.dataset.build ? tag.dataset.build : null;
+}
 
 let loadedAt = Date.now();
 let foldOpen = null;
@@ -142,11 +159,16 @@ function applyArea() {
 }
 
 function apply(html) {
+  const tpl = document.createElement('template');
+  tpl.innerHTML = html;
+  const incoming = buildValue(tpl.content);
+  if (shouldReload(buildValue(document), incoming, document.activeElement, sessionStorage)) {
+    location.reload();
+    return;
+  }
   closePreview();
   const live = document.getElementById('live');
   const old = before();
-  const tpl = document.createElement('template');
-  tpl.innerHTML = html;
   live.replaceChildren(tpl.content);
   applyArea();
   paintTimes();
