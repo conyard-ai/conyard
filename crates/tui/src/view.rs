@@ -294,31 +294,35 @@ fn clean(s: &str) -> String {
     s.chars().filter(|c| !c.is_control()).collect()
 }
 
+/// Display width in terminal cells, as ratatui measures it.
+fn cells(s: &str) -> usize {
+    Span::raw(s).width()
+}
+
 /// Wraps cleaned text to at most `max` lines of `width` cells, marking a cut with `…`.
-/// Width 0 fits nothing, so it returns no lines instead of looping forever.
+/// Width or line limit 0 fits nothing, so it returns no lines instead of looping forever.
 fn fit(text: &str, width: usize, max: usize) -> Vec<String> {
-    if width == 0 {
+    if width == 0 || max == 0 {
         return Vec::new();
     }
-    let cut = |lines: &mut Vec<String>, width: usize| {
+    let cut = |lines: &mut Vec<String>| {
         let last = lines.last_mut().unwrap();
-        while last.chars().count() >= width {
+        while cells(last) + cells("…") > width {
             last.pop();
         }
         last.push('…');
     };
     let mut lines = vec![String::new()];
     for word in clean(text).split_whitespace() {
-        if word.chars().count() <= width {
+        if cells(word) <= width {
             let line = lines.last_mut().unwrap();
             let sep = usize::from(!line.is_empty());
-            if line.chars().count() + sep + word.chars().count() > width {
+            if cells(line) + sep + cells(word) > width {
                 if lines.len() == max {
-                    cut(&mut lines, width);
+                    cut(&mut lines);
                     return lines;
                 }
-                lines.push(String::new());
-                lines.last_mut().unwrap().push_str(word);
+                lines.push(word.to_string());
             } else {
                 if sep == 1 {
                     line.push(' ');
@@ -329,24 +333,40 @@ fn fit(text: &str, width: usize, max: usize) -> Vec<String> {
         }
         if !lines.last().unwrap().is_empty() {
             if lines.len() == max {
-                cut(&mut lines, width);
+                cut(&mut lines);
                 return lines;
             }
             lines.push(String::new());
         }
         let mut rest = word;
         loop {
-            let at = rest
-                .char_indices()
-                .nth(width)
-                .map_or(rest.len(), |(i, _)| i);
-            lines.last_mut().unwrap().push_str(&rest[..at]);
-            rest = &rest[at..];
+            let mut take = 0;
+            let mut used = 0;
+            for (i, ch) in rest.char_indices() {
+                let end = i + ch.len_utf8();
+                let w = cells(&rest[i..end]);
+                if used + w > width {
+                    break;
+                }
+                used += w;
+                take = end;
+            }
+            if take == 0 {
+                // One character is wider than the whole line: drop it to keep moving.
+                let ch = rest.chars().next().unwrap();
+                rest = &rest[ch.len_utf8()..];
+                if rest.is_empty() {
+                    break;
+                }
+                continue;
+            }
+            lines.last_mut().unwrap().push_str(&rest[..take]);
+            rest = &rest[take..];
             if rest.is_empty() {
                 break;
             }
             if lines.len() == max {
-                cut(&mut lines, width);
+                cut(&mut lines);
                 return lines;
             }
             lines.push(String::new());
@@ -357,7 +377,7 @@ fn fit(text: &str, width: usize, max: usize) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::fit;
+    use super::{cells, fit};
 
     #[test]
     fn fit_at_width_zero_returns_no_lines() {
@@ -391,5 +411,40 @@ mod tests {
             vec!["on".to_string(), "e…".to_string()]
         );
         assert_eq!(fit("", 2, 2), vec![String::new()]);
+    }
+
+    #[test]
+    fn fit_measures_wide_characters_by_cells() {
+        assert_eq!(fit("中文", 4, 2), vec!["中文".to_string()]);
+        assert_eq!(fit("中文", 3, 2), vec!["中".to_string(), "文".to_string()]);
+        assert_eq!(
+            fit("中文中文", 3, 2),
+            vec!["中".to_string(), "文…".to_string()]
+        );
+        assert!(fit("中文中文", 3, 2).iter().all(|l| cells(l) <= 3));
+    }
+
+    #[test]
+    fn fit_mixes_wide_characters_and_letters() {
+        assert_eq!(
+            fit("a中文b", 4, 2),
+            vec!["a中".to_string(), "文b".to_string()]
+        );
+        assert_eq!(fit("a中 b", 3, 2), vec!["a中".to_string(), "b".to_string()]);
+        assert!(fit("a中 b", 3, 2).iter().all(|l| cells(l) <= 3));
+    }
+
+    #[test]
+    fn fit_at_width_one_drops_a_wider_character_without_looping() {
+        assert_eq!(fit("中文a", 1, 2), vec!["a".to_string()]);
+        assert_eq!(fit("中文", 1, 2), vec![String::new()]);
+        assert!(fit("中文", 1, 3).iter().all(|l| cells(l) <= 1));
+    }
+
+    #[test]
+    fn fit_at_zero_lines_returns_no_lines() {
+        for text in ["中文中文", "one two three", ""] {
+            assert!(fit(text, 4, 0).is_empty(), "{text:?}");
+        }
     }
 }
