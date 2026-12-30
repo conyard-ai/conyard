@@ -1,4 +1,4 @@
-<div class="panel-head">
+<div class="panel-head"><span id="build" hidden data-build="{{ build }}"></span>
   <span class="badge badge--{{ panel.tone }}"><i class="dot" aria-hidden="true"></i>{{ panel.label }}</span>
   {% match panel.worker %}{% when Some with (w) %}
   <span class="chip"><span class="wname">{{ w }}</span><span class="tier">{% if panel.local.unwrap_or(false) %}local{% else %}hosted{% endif %}</span></span>

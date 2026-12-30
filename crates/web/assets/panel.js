@@ -5,6 +5,28 @@
 const status = () => document.getElementById('status');
 const story = () => document.getElementById('live-story');
 const KEY = 'conyard-theme';
+const BUILD_KEY = 'conyard-build-panel';
+
+// A new build reloads the page once, unless the reader is typing.
+function shouldReload(now, incoming, active) {
+  if (!now || !incoming || now === incoming) return false;
+  if (active && ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName)) return false;
+  // Without a memory it could reload for ever, so then it never does.
+  try {
+    if (sessionStorage.getItem(BUILD_KEY) === incoming) return false;
+    sessionStorage.setItem(BUILD_KEY, incoming);
+  } catch (_) { return false; }
+  return true;
+}
+
+function buildValue(root) {
+  const tag = root.querySelector('#build');
+  return tag && tag.dataset.build ? tag.dataset.build : null;
+}
+
+// The version of the styles and the script of this page. Updates bring newer HTML, so it
+// is read only once.
+const pageBuild = buildValue(document);
 
 // The contract's key carries the state, so a stopped task's closed contract is
 // not reopened by a live update from a state where it was open.
@@ -37,12 +59,16 @@ function paintTimes() {
 }
 
 function apply(html) {
+  const tpl = document.createElement('template');
+  tpl.innerHTML = html;
+  if (shouldReload(pageBuild, buildValue(tpl.content), document.activeElement)) {
+    location.reload();
+    return;
+  }
   const host = story();
   const oldOpen = openDetails(host);
   const top = host.scrollTop;
   const pageY = scrollY;
-  const tpl = document.createElement('template');
-  tpl.innerHTML = html;
   host.replaceChildren(tpl.content);
   host.querySelectorAll('details').forEach(d => {
     if (oldOpen.has(detailKey(d))) d.open = true;
