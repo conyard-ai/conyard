@@ -138,11 +138,13 @@ fn draw_column(
     }
 }
 
-/// One line: worker name, local or hosted, state, and current task.
+/// One line: kind symbol, worker name, local or hosted, state, and current task.
+/// A short key at the end explains both symbols when both kinds are on the line.
 fn workers(list: &[WorkerInfo]) -> String {
     if list.is_empty() {
         return "Workers: none".into();
     }
+    let both = list.iter().any(|w| w.own_agent) && list.iter().any(|w| !w.own_agent);
     let mut s = String::from("Workers: ");
     for (i, w) in list.iter().enumerate() {
         if i > 0 {
@@ -156,14 +158,23 @@ fn workers(list: &[WorkerInfo]) -> String {
             tasks.join(" ")
         };
         s.push_str(&format!(
-            "{} {} {} {}",
+            "{}{} {} {} {}",
+            kind(w.own_agent),
             clean(&w.name),
             tier,
             clean(w.state),
             task
         ));
     }
+    if both {
+        s.push_str(" · ◆ own agent  ↗ other program");
+    }
     s
+}
+
+/// The symbol before a worker name: Conyard's own agent, or another program.
+fn kind(own_agent: bool) -> &'static str {
+    if own_agent { "◆ " } else { "↗ " }
 }
 
 /// Draws the details of the selected card over the board.
