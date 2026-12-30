@@ -1,12 +1,13 @@
 //! `conyard doctor`: proves the tools, the locks and the approved workers work.
 
 use crate::{
-    lock, process,
-    runner::{LOGIN_REFUSED, LocalProvider, NOT_SET_UP, Reply},
+    lock, login, process, run,
+    runner::{self, LOGIN_REFUSED, LocalProvider, NOT_SET_UP, Reply},
     settings::{self, Cli, Settings, Worker},
 };
 use serde_json::{Value, json};
 use std::{
+    ffi::OsStr,
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
@@ -98,6 +99,15 @@ impl Scratch {
         fs::create_dir(&path).map_err(|e| format!("cannot create {}: {e}", path.display()))?;
         Ok(path)
     }
+
+    /// One private folder below `dir`, removed when the call ends.
+    fn private(dir: &Path) -> Result<Self, String> {
+        let path = dir.join("private");
+        fs::create_dir_all(&path)
+            .and_then(|()| fs::set_permissions(&path, fs::Permissions::from_mode(0o700)))
+            .map_err(|e| format!("cannot create {}: {e}", path.display()))?;
+        Ok(Scratch(path))
+    }
 }
 
 impl Drop for Scratch {
@@ -165,21 +175,51 @@ fn call_claude(w: &Worker, settings: &Settings, dir: &Path) -> Result<Option<Str
 }
 
 fn call_opencode(w: &Worker, home: &Path, dir: &Path) -> Result<Option<String>, String> {
-    let deny = json!([{"action": "*", "resource": "*", "effect": "deny"}]);
-    // The user's own config names other default models. Set ours so none of them is used.
-    let mut config = json!({"model": w.model, "small_model": w.model, "permissions": deny});
-    if w.local {
+    let private = Scratch::private(dir)?;
+    let env = runner::private_env(&private.0)?;
+    let program = w
+        .program
+        .clone()
+        .unwrap_or_else(|| PathBuf::from("opencode"));
+    let limit = Duration::from_secs(if w.local { 240 } else { 90 });
+    let (config, secrets) = if w.local {
         let provider = LocalProvider::read(home, &w.model).map_err(|_| NOT_SET_UP)?;
+        let secrets = provider.secrets();
         match provider.ask(dir) {
             Reply::Ready => {}
-            Reply::Refused => return Err(format!("it {LOGIN_REFUSED}")),
+            Reply::Refused => return Err(secrets.hide(&format!("it {LOGIN_REFUSED}"))),
             // It may be stopped on purpose, and Conyard never starts it.
             Reply::Silent => return Ok(None),
-            Reply::NotSetUp => return Err(NOT_SET_UP.into()),
+            Reply::NotSetUp => return Err(secrets.hide(NOT_SET_UP)),
         }
+        let mut config = base_config(w);
         config["providers"] = provider.config();
-    }
-    fs::write(dir.join("opencode.json"), config.to_string()).map_err(|e| e.to_string())?;
+        (config.to_string(), secrets)
+    } else {
+        let provider = w.model.split('/').next().unwrap_or(&w.model);
+        let place = run::Place {
+            home: home.to_path_buf(),
+            conyard_home: settings::conyard_home(home),
+            settings: Settings::default(),
+        };
+        // The same login an attempt gets: Conyard's own key when it has one, else OpenCode's.
+        let secrets = match run::own_key(&place, provider) {
+            Ok(Some(key)) => login::lend_key(&program, provider, &key, &env, &private.0)?,
+            Ok(None) => login::lend(&program, &w.model, &env, &private.0, limit * 2)?,
+            Err(why) => return Err(why),
+        };
+        (base_config(w).to_string(), secrets)
+    };
+    let hide = |why: &str| secrets.hide(why);
+    let config_dir = env
+        .iter()
+        .find(|(name, _)| *name == "XDG_CONFIG_HOME")
+        .map(|(_, path)| path.join("opencode"))
+        .unwrap_or_else(|| private.0.join("config/opencode"));
+    fs::create_dir_all(&config_dir)
+        .and_then(|()| fs::write(config_dir.join("opencode.json"), config))
+        .map_err(|e| hide(&format!("cannot write the test config: {e}")))?;
+    let env: Vec<(&str, &OsStr)> = env.iter().map(|(k, v)| (*k, v.as_os_str())).collect();
     // A fixed title avoids an extra model call that would invent one.
     let args = [
         "run",
@@ -192,11 +232,24 @@ fn call_opencode(w: &Worker, home: &Path, dir: &Path) -> Result<Option<String>, 
         &w.model,
         PROMPT,
     ];
-    let limit = Duration::from_secs(if w.local { 240 } else { 90 });
-    let out = finished(process::run("opencode", &args, dir, limit))?;
-    opencode_answer(&out.stdout)
+    let out = finished(process::run_env(
+        &program.display().to_string(),
+        &args,
+        dir,
+        &env,
+        limit,
+    ))?;
+    let stdout = secrets.hide(&out.stdout);
+    let stderr = secrets.hide(&out.stderr);
+    opencode_answer(&stdout)
         .map(Some)
-        .map_err(|e| with_stderr(e, &out.stderr))
+        .map_err(|e| hide(&with_stderr(e, &stderr)))
+}
+
+fn base_config(w: &Worker) -> Value {
+    let deny = json!([{"action": "*", "resource": "*", "effect": "deny"}]);
+    // The user's own config names other default models. Set ours so none of them is used.
+    json!({"model": w.model, "small_model": w.model, "permissions": deny})
 }
 
 fn claude_answer(
@@ -368,5 +421,117 @@ mod tests {
             live(&worker, &settings, home.path(), &dir),
             Skip(_)
         ));
+    }
+
+    fn fake_program(dir: &Path, body: &str) -> PathBuf {
+        let program = dir.join("opencode");
+        fs::write(&program, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        program
+    }
+
+    fn worker_with(program: &Path, model: &str) -> Worker {
+        toml::from_str(&format!(
+            "name='test'\ncli='opencode'\nmodel='{model}'\nprogram='{}'\n",
+            program.display()
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_test_call_gets_private_folders_and_hides_what_was_lent() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("work");
+        fs::create_dir_all(&dir).unwrap();
+        let secret = "made-up-lent-key-123";
+        let program = fake_program(
+            home.path(),
+            &format!(
+                "case \"$1 $2\" in\n\
+                 'auth export') echo '[{{\"integrationID\":\"test\",\"active\":true,\"value\":{{\"type\":\"key\",\"key\":\"{secret}\"}}}}]';;\n\
+                 'auth import') cat > \"$XDG_STATE_HOME/imported.txt\";;\n\
+                 'run --standalone')\n\
+                   printf '%s\\n' \"$XDG_CONFIG_HOME\" \"$XDG_STATE_HOME\" \"$XDG_CACHE_HOME\" \"$XDG_DATA_HOME\" \"$TMPDIR\" > \"$(pwd)/env.txt\"\n\
+                   cp \"$XDG_CONFIG_HOME/opencode/opencode.json\" \"$(pwd)/config.txt\"\n\
+                   cp \"$XDG_STATE_HOME/imported.txt\" \"$(pwd)/imported.txt\"\n\
+                   echo '{{\"type\":\"error\",\"error\":{{\"message\":\"failed with {secret}\"}}}}'\n\
+                   echo 'also {secret}' >&2;;\n\
+                 *) exit 1;;\n\
+                 esac"
+            ),
+        );
+        let own_config = home.path().join(".config/opencode/opencode.json");
+        fs::create_dir_all(own_config.parent().unwrap()).unwrap();
+        fs::write(&own_config, "the user's own config").unwrap();
+        let worker = worker_with(&program, "test/m");
+
+        let why = call_opencode(&worker, home.path(), &dir).unwrap_err();
+        let private = dir.join("private");
+        assert!(!why.contains(secret), "{why}");
+        assert!(
+            !private.exists(),
+            "private folders must be gone after the call"
+        );
+        let read = |name: &str| {
+            fs::read_to_string(dir.join(name))
+                .unwrap_or_else(|e| panic!("{name} is missing (why: {why}): {e}"))
+        };
+        let env: Vec<String> = read("env.txt").lines().map(String::from).collect();
+        assert_eq!(
+            env,
+            ["config", "state", "cache", "data", "tmp"]
+                .map(|n| private.join(n).display().to_string())
+        );
+        assert_eq!(read("config.txt"), base_config(&worker).to_string());
+        assert!(read("imported.txt").contains(secret));
+    }
+
+    #[test]
+    fn a_login_that_cannot_be_lent_ends_with_that_reason() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("work");
+        fs::create_dir_all(&dir).unwrap();
+        let secret = "made-up-oauth-access";
+        let program = fake_program(
+            home.path(),
+            &format!(
+                "if [ \"$1 $2\" = 'auth export' ]; then\n\
+                   echo '[{{\"integrationID\":\"test\",\"active\":true,\"value\":{{\"type\":\"oauth\",\"access\":\"{secret}\",\"refresh\":\"made-up-renewal\",\"expires\":1}}}}]'\n\
+                 else echo 'unexpected call {secret}' >&2; exit 1; fi"
+            ),
+        );
+        let worker = worker_with(&program, "test/m");
+
+        let why = call_opencode(&worker, home.path(), &dir).unwrap_err();
+        assert!(why.contains("runs out too soon"), "{why}");
+        assert!(!why.contains(secret), "{why}");
+        assert!(!dir.join("private").exists());
+    }
+
+    #[test]
+    fn a_login_the_cli_refuses_ends_with_that_reason() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("work");
+        fs::create_dir_all(&dir).unwrap();
+        let secret = "made-up-lent-key-123";
+        let program = fake_program(
+            home.path(),
+            &format!(
+                "case \"$1 $2\" in\n\
+                 'auth export') echo '[{{\"integrationID\":\"test\",\"active\":true,\"value\":{{\"type\":\"key\",\"key\":\"{secret}\"}}}}]';;\n\
+                 'auth import') echo \"refused {secret}\" >&2; exit 1;;\n\
+                 *) exit 1;;\n\
+                 esac"
+            ),
+        );
+        let worker = worker_with(&program, "test/m");
+
+        let why = call_opencode(&worker, home.path(), &dir).unwrap_err();
+        assert!(
+            why.contains("did not accept the copy of its login"),
+            "{why}"
+        );
+        assert!(!why.contains(secret), "{why}");
+        assert!(!dir.join("private").exists());
     }
 }
