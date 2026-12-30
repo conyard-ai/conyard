@@ -30,6 +30,14 @@ pub struct Worker {
     /// Conyard asks the model itself, without another agent program.
     #[serde(default)]
     pub direct: bool,
+    /// Conyard's own agent does tasks with this model, instead of another agent program. A
+    /// trial: it is used only for tasks that name this worker.
+    #[serde(default)]
+    pub own_agent: bool,
+    /// For our own agent: letters of a conversation before old results of tools are left out.
+    room: Option<usize>,
+    /// For our own agent: the longest answer in tokens, with its thinking.
+    answer_tokens: Option<u32>,
     /// How much a direct model thinks, in the provider's own word such as `low`. Without
     /// it the provider decides.
     pub thinking: Option<String>,
@@ -46,6 +54,16 @@ impl Worker {
     pub fn time_limit(&self) -> Duration {
         let usual = if self.local { 2400 } else { 900 };
         Duration::from_secs(self.time_limit_s.unwrap_or(usual))
+    }
+
+    /// Fits into the context of small models too. Far less could not hold the task itself.
+    pub fn room(&self) -> usize {
+        self.room.unwrap_or(160_000).max(10_000)
+    }
+
+    /// Enough for one large edit and its thinking.
+    pub fn answer_tokens(&self) -> u32 {
+        self.answer_tokens.unwrap_or(16_000).max(500)
     }
 
     pub fn silence(&self) -> Duration {
@@ -68,6 +86,8 @@ pub struct Provider {
     pub address: String,
     /// How its keys begin, so that `conyard key add` can suggest it.
     pub key_starts: Option<String>,
+    /// The name of a header in which it wants one number for each conversation.
+    pub session_header: Option<String>,
 }
 
 /// `[reviews]`: how models read pull requests. The defaults stand only here.
@@ -175,6 +195,17 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn our_own_agent_always_has_room_for_the_task() {
+        let read = |more: &str| -> Worker {
+            toml::from_str(&format!("name='w'\ncli='opencode'\nmodel='a/b'\n{more}")).unwrap()
+        };
+        let sizes = |w: Worker| (w.room(), w.answer_tokens());
+        assert_eq!(sizes(read("")), (160_000, 16_000));
+        assert_eq!(sizes(read("room=0\nanswer_tokens=0")), (10_000, 500));
+        assert_eq!(sizes(read("room=50000\nanswer_tokens=900")), (50_000, 900));
+    }
 
     #[test]
     fn at_least_one_check_may_run_and_the_file_can_say_how_many() {

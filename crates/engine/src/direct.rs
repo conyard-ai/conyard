@@ -10,7 +10,7 @@ use crate::{
     settings::{self, Worker},
 };
 use serde_json::{Value, json};
-use std::{path::Path, time::Duration};
+use std::{io::Read, path::Path, time::Duration};
 
 const CURL: &str = "/usr/bin/curl";
 
@@ -21,6 +21,8 @@ pub struct Endpoint {
     pub key: Option<String>,
     pub model: String,
     pub thinking: Option<String>,
+    /// A header of the provider and the number of this conversation.
+    pub session: Option<(String, String)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -67,6 +69,10 @@ impl Endpoint {
                 key: run::own_key(place, provider)?,
                 model: model.into(),
                 thinking: worker.thinking.clone(),
+                session: match &known.session_header {
+                    Some(header) => Some((header.clone(), conversation()?)),
+                    None => None,
+                },
             });
         }
         // A server of the user may already stand in their own config, with its key.
@@ -79,20 +85,22 @@ impl Endpoint {
                 key: entry.key().map(String::from),
                 model: model.into(),
                 thinking: worker.thinking.clone(),
+                session: None,
             });
         }
         Err(format!(
-            "{} works directly, but settings.toml has no provider {provider} with an address",
+            "{} is asked without another program, but settings.toml has no provider {provider} with an address",
             worker.name
         ))
     }
 
-    pub fn ask(
+    /// Sends one request in the form of the chat interface and gives back the whole answer,
+    /// with its headers. Failures hold no key.
+    pub fn send(
         &self,
-        messages: &[Message],
-        max_tokens: u32,
+        body: &Value,
         limit: Duration,
-    ) -> Result<Answer, Failure> {
+    ) -> Result<(Value, Vec<(String, String)>), Failure> {
         let secrets = Secrets::new(self.key.clone());
         let fail = |refusal, why: &str, headers| Failure {
             refusal,
@@ -100,7 +108,7 @@ impl Endpoint {
             headers,
         };
         let config = self
-            .request(messages, max_tokens)
+            .request(body)
             .map_err(|why| fail(Refusal::Unknown, &why, Vec::new()))?;
         let seconds = limit.as_secs().max(1).to_string();
         // `-q` leaves the user's own settings of curl out. It must come first.
@@ -140,13 +148,28 @@ impl Endpoint {
             let why = format!("the provider refused with {status}: {said}");
             return Err(fail(refusal, &why, headers));
         }
+        Ok((body, headers))
+    }
+
+    pub fn ask(
+        &self,
+        messages: &[Message],
+        max_tokens: u32,
+        limit: Duration,
+    ) -> Result<Answer, Failure> {
+        let secrets = Secrets::new(self.key.clone());
+        let (body, headers) = self.send(&self.body(messages, max_tokens), limit)?;
         let choice = &body["choices"][0];
         let cut = choice["finish_reason"].as_str() == Some("length");
         // A model that only got to think gives no text at all, but says that it was cut.
         let text = choice["message"]["content"].as_str();
         let Some(text) = text.or(cut.then_some("")) else {
             let why = "the answer of the provider holds no text";
-            return Err(fail(Refusal::Unknown, why, headers));
+            return Err(Failure {
+                refusal: Refusal::Unknown,
+                why: why.into(),
+                headers,
+            });
         };
         Ok(Answer {
             text: secrets.hide(text),
@@ -157,12 +180,8 @@ impl Endpoint {
         })
     }
 
-    /// The whole request as a settings text for curl.
-    fn request(&self, messages: &[Message], max_tokens: u32) -> Result<String, String> {
-        let safe = self.base.starts_with("https://") || crate::setup::private_address(&self.base);
-        if !safe {
-            return Err("a model outside your own network needs an https address".into());
-        }
+    /// The body of a request without tools.
+    fn body(&self, messages: &[Message], max_tokens: u32) -> Value {
         let messages: Vec<Value> = messages
             .iter()
             .map(|m| {
@@ -174,7 +193,16 @@ impl Endpoint {
                 json!({"role": role, "content": m.text})
             })
             .collect();
-        let mut body = json!({"model": self.model, "messages": messages, "max_tokens": max_tokens});
+        json!({"model": self.model, "messages": messages, "max_tokens": max_tokens})
+    }
+
+    /// The whole request as a settings text for curl.
+    fn request(&self, body: &Value) -> Result<String, String> {
+        let safe = self.base.starts_with("https://") || crate::setup::private_address(&self.base);
+        if !safe {
+            return Err("a model outside your own network needs an https address".into());
+        }
+        let mut body = body.clone();
         // Left out when not set, because some providers refuse what they do not know.
         if let Some(thinking) = &self.thinking {
             body["reasoning_effort"] = json!(thinking);
@@ -182,14 +210,28 @@ impl Endpoint {
         let base = self.base.trim_end_matches('/');
         let mut lines = vec![
             option("url", &format!("{base}/chat/completions"))?,
+            // Providers want to know which program asks.
+            option("user-agent", concat!("conyard/", env!("CARGO_PKG_VERSION")))?,
             option("header", "Content-Type: application/json")?,
             option("data-binary", &body.to_string())?,
         ];
+        if let Some((header, number)) = &self.session {
+            lines.push(option("header", &format!("{header}: {number}"))?);
+        }
         if let Some(key) = &self.key {
             lines.push(option("header", &format!("Authorization: Bearer {key}"))?);
         }
         Ok(lines.concat())
     }
+}
+
+/// A number for one conversation. It is random, so it says nothing about the user.
+fn conversation() -> Result<String, String> {
+    let mut bytes = [0u8; 16];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .map_err(|e| format!("cannot make a number for the conversation: {e}"))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// One line of curl's settings. A line break inside would start another setting.
@@ -232,6 +274,7 @@ mod tests {
             key: key.map(String::from),
             model: "made-up/model".into(),
             thinking: None,
+            session: None,
         }
     }
 
@@ -281,33 +324,49 @@ mod tests {
         vec![Message { role, text }]
     }
 
+    fn sent(e: &Endpoint) -> Result<String, String> {
+        e.request(&e.body(&hello(), 5))
+    }
+
     #[test]
     fn a_request_cannot_smuggle_in_another_setting() {
-        let text = endpoint("https://a.example/v1/", Some("made-up-key"))
-            .request(&hello(), 5)
-            .unwrap();
-        assert_eq!(text.lines().count(), 4, "{text}");
+        let text = sent(&endpoint("https://a.example/v1/", Some("made-up-key"))).unwrap();
+        assert_eq!(text.lines().count(), 5, "{text}");
+        assert!(text.contains("user-agent = \"conyard/"), "{text}");
         assert!(text.starts_with("url = \"https://a.example/v1/chat/completions\"\n"));
         for (base, key) in [
             ("https://a.example\noutput = \"x\"", "made-up-key"),
             ("https://a.example", "made-up\nurl = \"x\""),
         ] {
-            assert!(endpoint(base, Some(key)).request(&hello(), 5).is_err());
+            assert!(sent(&endpoint(base, Some(key))).is_err());
         }
     }
 
     #[test]
     fn how_much_a_model_thinks_is_sent_only_when_set() {
         let mut e = endpoint("https://a.example", None);
-        assert!(!e.request(&hello(), 5).unwrap().contains("reasoning_effort"));
+        assert!(!sent(&e).unwrap().contains("reasoning_effort"));
         e.thinking = Some("low".into());
-        let text = e.request(&hello(), 5).unwrap();
+        let text = sent(&e).unwrap();
         assert!(text.contains(r#"\"reasoning_effort\":\"low\""#), "{text}");
     }
 
     #[test]
+    fn a_provider_that_wants_it_gets_one_number_for_a_conversation() {
+        let mut e = endpoint("https://a.example", None);
+        assert!(!sent(&e).unwrap().contains("x-session"));
+        let number = conversation().unwrap();
+        assert!(number.len() == 32 && number != conversation().unwrap());
+        e.session = Some(("x-session".into(), number.clone()));
+        let line = format!("header = \"x-session: {number}\"\n");
+        assert!(sent(&e).unwrap().contains(&line));
+        e.session = Some(("x\nurl".into(), number));
+        assert!(sent(&e).is_err());
+    }
+
+    #[test]
     fn a_key_never_leaves_the_own_network_without_https() {
-        let ask = |base: &str| endpoint(base, Some("k")).request(&hello(), 5).is_ok();
+        let ask = |base: &str| sent(&endpoint(base, Some("k"))).is_ok();
         assert!(!ask("http://a.example/v1") && !ask("ftp://a.example"));
         assert!(ask("https://a.example/v1") && ask("http://127.0.0.1:9/v1"));
     }

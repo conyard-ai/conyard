@@ -4,6 +4,7 @@
 pub mod desk;
 pub mod edit;
 pub mod outline;
+pub mod own;
 pub mod place;
 pub mod read;
 pub mod search;

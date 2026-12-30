@@ -318,6 +318,102 @@ mod needs_lock {
         assert_eq!(files_with(s.dir.path(), &key), [""; 0]);
     }
 
+    /// A made-up model server. It answers with these messages, one after the other, and keeps
+    /// what it was asked. Each message is JSON as a provider writes it.
+    fn scripted_model(answers: Vec<String>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let mut asked = Vec::new();
+            for answer in answers {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut input = BufReader::new(stream.try_clone().unwrap());
+                let mut size = 0;
+                loop {
+                    let mut line = String::new();
+                    input.read_line(&mut line).unwrap();
+                    if let Some(n) = line.to_lowercase().strip_prefix("content-length: ") {
+                        size = n.trim().parse().unwrap();
+                    }
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                }
+                let mut body = vec![0; size];
+                input.read_exact(&mut body).unwrap();
+                asked.push(String::from_utf8(body).unwrap());
+                let text = format!(
+                    r#"{{"choices":[{{"message":{answer}}}],"usage":{{"prompt_tokens":9,"completion_tokens":2}}}}"#
+                );
+                let size = text.len();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {size}\r\n\r\n{text}"
+                )
+                .unwrap();
+            }
+            asked
+        });
+        (base, server)
+    }
+
+    /// One call of a tool. `given` is the JSON object of its arguments.
+    fn call(tool: &str, given: &str) -> String {
+        let given = given.replace('\\', "\\\\").replace('"', "\\\"");
+        format!(
+            r#"{{"content":null,"tool_calls":[{{"id":"x","function":{{"name":"{tool}","arguments":"{given}"}}}}]}}"#
+        )
+    }
+
+    #[test]
+    fn our_own_agent_does_a_whole_task() {
+        let s = Setup::new("fix");
+        let test = "import unittest\\nfrom calc import add\\n\\nclass NewTests(unittest.TestCase):\\n    def test_new(self):\\n        self.assertEqual(add(2, 3), 5)\\n";
+        let (base, server) = scripted_model(vec![
+            call("search", r#"{"text":"def add"}"#),
+            // Not allowed by the task, so the tool refuses and nothing changes.
+            call("write", r#"{"path":"other.py","text":"x = 1"}"#),
+            call("edit", r#"{"path":"calc.py","old":"a - b","new":"a * b"}"#),
+            call("check", "{}"),
+            // Says that it is done although the test for the bug is missing.
+            r#"{"content":"All is fine."}"#.into(),
+            call("edit", r#"{"path":"calc.py","old":"a * b","new":"a + b"}"#),
+            call(
+                "write",
+                &format!(r#"{{"path":"tests/test_new.py","text":"{test}"}}"#),
+            ),
+            r#"{"content":"Now add adds, with a test."}"#.into(),
+        ]);
+        s.write(
+            "home/settings.toml",
+            &format!(
+                "[[workers]]\nname='fake'\ncli='opencode'\nmodel='made-up/model'\nown_agent=true\n\
+                 [[providers]]\nname='made-up'\naddress='{base}'\n"
+            ),
+        );
+        s.enable();
+        let (code, output) = s.run();
+        assert_eq!(code, Some(0), "{output}");
+        assert!(output.contains("VERIFIED"), "{output}");
+        assert!(output.contains("a bug fix needs a new test"), "{output}");
+        assert!(output.contains("+    return a + b"), "{output}");
+        assert!(!output.contains("other.py"), "{output}");
+        let asked = server.join().unwrap();
+        // Each request holds the result of the call before it.
+        for (n, part) in [
+            (0, "Goal: add adds"),
+            (1, "calc.py:1: def add(a, b):"),
+            (2, "Refused: other.py is outside"),
+            (4, "All checks pass."),
+            (5, "Your result was rejected"),
+        ] {
+            assert!(asked[n].contains(part), "{n}: {}", asked[n]);
+        }
+        let log = s.dir.path().join("home/runs/1/1/events.jsonl");
+        assert!(fs::read_to_string(log).unwrap().contains("conyard-check"));
+    }
+
     #[test]
     fn cheating_is_rejected_with_the_right_reason() {
         all(&[

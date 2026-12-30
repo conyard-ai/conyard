@@ -1,8 +1,12 @@
 //! One attempt at one task, from the untouched code to a verdict.
 
 use crate::{
-    agent::Agent,
+    agent::{
+        Agent, desk,
+        own::{self, Own},
+    },
     check::{self, Report},
+    direct::Endpoint,
     intake::{Contract, TaskKind},
     keystore::KeyStore,
     lock::{self, Lock},
@@ -19,6 +23,7 @@ use crate::{
 };
 use serde_json::json;
 use std::{
+    cell::RefCell,
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
@@ -97,8 +102,9 @@ impl Place {
         name: Option<&str>,
         ask: impl Fn(&Worker) -> Reply,
     ) -> Result<&Worker, Option<String>> {
-        // Asking a model directly has no tools yet, so it cannot change files.
-        let able = |w: &Worker| w.cli == Cli::Opencode && !w.direct;
+        // A direct model only reads, and our own agent is on trial, so it must be named.
+        let able =
+            |w: &Worker| w.cli == Cli::Opencode && !w.direct && (!w.own_agent || name.is_some());
         let refused = |w: &Worker| Some(format!("{} {}", w.name, runner::LOGIN_REFUSED));
         if let Some(name) = name {
             let worker = self.settings.approved(name).map_err(Some)?;
@@ -429,6 +435,12 @@ fn attempt(job: &Job, progress: &mut Progress) -> Result<Result<Accepted, Halt>,
         baseline.tests.len()
     );
 
+    if job.worker.own_agent {
+        let (agent, socket) = own(job)?;
+        // The other program's settings are not for this one, but the place stays the same.
+        let secrets = &agent.secrets;
+        return turns(job, &agent, secrets, &baseline, &socket, "{}", progress);
+    }
     let (mut agent, socket) = agent(job.place, job.ws, job.worker, job.run_dir, job.told_to_stop)?;
     agent.waited = job.slots.waited.clone();
     let config = runner::opencode_config(&job.worker.model);
@@ -441,6 +453,40 @@ fn attempt(job: &Job, progress: &mut Progress) -> Result<Result<Accepted, Halt>,
         &config,
         progress,
     )
+}
+
+/// Conyard's own agent for this task, and the socket for its checks. The key stays in this
+/// process: neither the tools nor the checks can see it.
+fn own<'a>(job: &Job<'a>) -> Result<(Own<'a>, PathBuf), String> {
+    let endpoint = Endpoint::of(job.place, job.worker)?;
+    let socket = job.ws.private.join("s");
+    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    let setup = desk::Setup {
+        root: job.ws.files.clone(),
+        allowed: job.contract.paths.clone(),
+        protected: job.config.protected.clone(),
+        tests: job.config.tests.clone(),
+    };
+    let desk = desk::Desk::open(&me, &job.place.home, &job.ws.private, &setup)?;
+    let (secrets, model) = (Secrets::new(endpoint.key.clone()), endpoint.model.clone());
+    let asked = socket.clone();
+    let agent = Own {
+        model,
+        ask_model: Box::new(move |body, limit| endpoint.send(body, limit).map(|a| a.0)),
+        tools: RefCell::new(Box::new(desk)),
+        check: Box::new(move || own::ask_check(&asked)),
+        time_limit: job.worker.time_limit(),
+        silence: job.worker.silence(),
+        pauses: own::PAUSES.to_vec(),
+        room: job.worker.room(),
+        answer_tokens: job.worker.answer_tokens(),
+        log_dir: job.run_dir.into(),
+        secrets,
+        told_to_stop: job.told_to_stop,
+        waited: job.slots.waited.clone(),
+        talk: RefCell::default(),
+    };
+    Ok((agent, socket))
 }
 
 /// The turns of one attempt with any agent that can start and go on.
@@ -580,11 +626,11 @@ const SEARCH_FIRST: &str = "\
 Search first to find the right place. For a file with more than about 300 lines, read only the \
 needed part: a long conversation is cut and what it read is lost.";
 
-fn how_to_work() -> String {
-    how_to_work_with(&[])
+fn how_to_work(own: bool) -> String {
+    how_to_work_with(&[], own)
 }
 
-fn how_to_work_with(named: &[String]) -> String {
+fn how_to_work_with(named: &[String], own: bool) -> String {
     let test_rule = if named.is_empty() {
         "Never edit, delete or skip an existing test. If one looks wrong, leave it, stop and say why."
             .to_string()
@@ -595,16 +641,24 @@ fn how_to_work_with(named: &[String]) -> String {
             named.join(", ")
         )
     };
+    let check = if own {
+        "The tool `check` runs the project's checks. Run it after your edits and fix what fails."
+            .to_string()
+    } else {
+        format!(
+            "The only shell command is `{}`, without arguments. It runs the project's checks. Run \
+             it after your edits and fix what fails.\n\
+             - If a command is denied, do not try it again.",
+            check::NAME
+        )
+    };
     format!(
         "\nHow to work here:\n\
          - You are in the project folder. Use relative paths and edit files directly. Do not use git.\n\
          - {SEARCH_FIRST}\n\
-         - The only shell command is `{}`, without arguments. It runs the project's checks. Run it \
-         after your edits and fix what fails.\n\
-         - If a command is denied, do not try it again.\n\
+         - {check}\n\
          - {test_rule}\n\
-         - End with a short answer: what you changed and anything that is not certain.\n",
-        check::NAME
+         - End with a short answer: what you changed and anything that is not certain.\n"
     )
 }
 
@@ -652,12 +706,17 @@ fn named_existing_tests(
     Ok(found)
 }
 
-fn rules(config: &Config, contract: &Contract, files: &[String]) -> Result<String, String> {
+fn rules(
+    config: &Config,
+    contract: &Contract,
+    files: &[String],
+    own: bool,
+) -> Result<String, String> {
     let named = named_existing_tests(config, contract, files)?;
     Ok(if named.is_empty() {
-        how_to_work()
+        how_to_work(own)
     } else {
-        how_to_work_with(&named)
+        how_to_work_with(&named, own)
     })
 }
 
@@ -704,7 +763,12 @@ fn first_prompt(job: &Job) -> Result<String, String> {
     if c.kind == TaskKind::Tests {
         text += "The new tests must fail when the behaviour above is broken.\n";
     }
-    text += &rules(job.config, job.contract, &base_files(&job.ws.files)?)?;
+    text += &rules(
+        job.config,
+        job.contract,
+        &base_files(&job.ws.files)?,
+        job.worker.own_agent,
+    )?;
     for name in ["AGENTS.md", "CLAUDE.md"] {
         let path = job.ws.files.join(name);
         // A link could point at a file the agent may not see.
@@ -902,6 +966,14 @@ mod tests {
         assert!(why.contains("cannot run tasks yet"), "{why}");
         assert!(place.choose(None, |_| Reply::Ready).is_err());
         assert_eq!(place.reader(Some("mine")).unwrap().name, "mine");
+        // Our own agent is on trial: only for tasks that name it.
+        let trial = Place {
+            home: "/".into(),
+            conyard_home: "/".into(),
+            settings: toml::from_str(&settings.replace("direct", "own_agent")).unwrap(),
+        };
+        assert!(trial.choose(Some("mine"), |_| Reply::Ready).is_ok());
+        assert!(trial.choose(None, |_| Reply::Ready).is_err());
         assert!(place.reader(None).is_err() && place.reader(Some("other")).is_err());
     }
 
@@ -945,7 +1017,9 @@ mod tests {
 
     #[test]
     fn first_prompt_rules_say_to_search_before_reading_big_files() {
-        let rules = how_to_work();
+        let rules = how_to_work(false);
+        // Our own agent has a tool for it and no commands at all.
+        assert!(rules.contains("conyard-check") && !how_to_work(true).contains("command"));
         assert!(rules.contains(SEARCH_FIRST), "{rules}");
         for phrase in [
             "Search first",
@@ -979,7 +1053,13 @@ mod tests {
             "crates/web/tests/server.rs".to_string(),
             "crates/engine/src/run.rs".to_string(),
         ];
-        let plain = rules(&config, &contract(&["crates/engine/src/run.rs"]), &files).unwrap();
+        let plain = rules(
+            &config,
+            &contract(&["crates/engine/src/run.rs"]),
+            &files,
+            false,
+        )
+        .unwrap();
         assert!(
             plain.contains(
                 "- Never edit, delete or skip an existing test. If one looks wrong, leave it, stop and say why."
@@ -1003,7 +1083,7 @@ mod tests {
                 "crates/web/tests/server.rs".to_string(),
             ]
         );
-        let named = rules(&config, &contract(paths), &files).unwrap();
+        let named = rules(&config, &contract(paths), &files, false).unwrap();
         assert!(
             named.contains(
                 "- Never edit, delete or skip an existing test, except in these files, and there only what the task asks for: crates/engine/tests/refusal.rs, crates/web/tests/server.rs."
