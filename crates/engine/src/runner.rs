@@ -130,6 +130,11 @@ pub struct OpenCode<'a> {
     pub waited: Arc<AtomicU64>,
 }
 
+/// Whether the agent used up its time. Waiting for a place to run the checks is not its fault.
+fn is_over(passed: Duration, waited: Duration, limit: Duration) -> bool {
+    passed.saturating_sub(waited) > limit
+}
+
 /// Where the agent's processes are listed while it runs.
 pub const FAMILY: &str = "processes";
 
@@ -246,10 +251,10 @@ impl OpenCode<'_> {
             if (self.told_to_stop)() {
                 break Stop::Told;
             }
-            if start.elapsed() > self.time_limit + (waited() - waited_before) {
+            if is_over(start.elapsed(), waited() - waited_before, self.time_limit) {
                 break Stop::Time;
             }
-            if heard.elapsed() > self.silence + (waited() - waited_when_heard) {
+            if is_over(heard.elapsed(), waited() - waited_when_heard, self.silence) {
                 break Stop::Silence;
             }
         };
@@ -555,6 +560,16 @@ mod tests {
             assert_eq!(p.read(line), None);
             assert_eq!(p.refusal, expected, "{line}");
         }
+    }
+
+    #[test]
+    fn waiting_for_a_place_is_no_time_of_the_agent() {
+        let s = Duration::from_secs;
+        assert!(!is_over(s(10), s(0), s(10)));
+        assert!(is_over(s(11), s(0), s(10)));
+        assert!(!is_over(s(70), s(60), s(10)));
+        assert!(is_over(s(71), s(60), s(10)));
+        assert!(!is_over(s(1), s(2), s(10)));
     }
 
     fn tool_use(tool: &str, command: &str) -> String {
