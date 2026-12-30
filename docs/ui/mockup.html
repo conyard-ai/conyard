@@ -53,8 +53,12 @@ nav button[aria-current="page"]{background:var(--surface);border-color:var(--lin
 select{padding:5px 8px;border:1px solid var(--line);border-radius:5px;background:var(--surface);font-size:12px}
 .cancel-zone{margin-left:auto;padding:6px 12px;border:1px dashed var(--bad);border-radius:6px;color:var(--bad);background:var(--bad-soft);font-size:12px;font-weight:600}
 .cancel-zone.over{background:var(--bad);color:#fff}
-.worker-strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;flex:none;margin-bottom:10px}
-.worker-tile{background:var(--surface);border:1px solid var(--line);border-radius:7px;padding:8px 10px;display:flex;flex-direction:column;gap:3px;min-width:0}
+.worker-strip{display:flex;flex-direction:column;gap:8px;flex:none;margin-bottom:10px}
+.worker-tiles{display:flex;flex-wrap:wrap;align-items:stretch;gap:6px;min-width:0}
+.worker-tile{flex:1 1 220px;background:var(--surface);border:1px solid var(--line);border-radius:7px;padding:8px 10px;display:flex;flex-direction:column;gap:3px;min-width:0}
+.visually-hidden{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+.worker-fold{min-width:0}
+.worker-fold>summary{display:inline-block;cursor:pointer;padding:3px 8px;background:var(--surface-2);border:1px solid var(--line);border-radius:5px;font:600 11px/1.35 var(--sans);color:var(--muted)}
 .worker-tile .row{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .worker-tile .name{font-weight:650;font-size:12px;font-family:var(--mono)}
 .tier{font-size:10px;color:var(--muted);border:1px solid var(--line);border-radius:3px;padding:1px 4px}
@@ -162,7 +166,6 @@ td:last-child,th:last-child{text-align:right}
 .comp-ex{display:flex;flex-direction:column;gap:6px;align-items:flex-start;font-size:11px}
 .note{font-size:11px;color:var(--muted);padding:0 0 8px;flex:none}
 @media (max-width:1000px){
-  .worker-strip{grid-template-columns:repeat(2,minmax(0,1fr))}
   .board{grid-template-columns:repeat(3,minmax(0,1fr));grid-auto-rows:minmax(300px,auto);flex:none}
   .insights{grid-template-columns:1fr}
   .charts{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -173,7 +176,6 @@ td:last-child,th:last-child{text-align:right}
   header.top{gap:8px}
   .project-tag,.hint{display:none}
   nav button{padding:7px 8px}
-  .worker-strip{grid-template-columns:1fr}
   .board{grid-template-columns:1fr;grid-auto-rows:auto}
   .col{max-height:320px}
   .charts,.comps{grid-template-columns:1fr}
@@ -332,8 +334,16 @@ function card(t){
 }
 function visible(t){return ($('#fw').value==='all'||t.worker===$('#fw').value)&&($('#fp').value==='all'||'P'+t.p===$('#fp').value)}
 function renderStrip(){
-  $('#worker-strip').innerHTML=Object.entries(WORKERS).map(([n,w])=>
+  const all=Object.entries(WORKERS);
+  const tiles=all.filter(([n,w])=>w.state==='working').map(([n,w])=>
     `<div class="worker-tile"><div class="row"><span class="name">${esc(n)}</span><span class="tier">${w.tier}</span><span class="state s-${w.state.split(' ')[0]}"><i class="dot"></i>${stateWord(w.state)}</span></div><div class="now">${esc(w.now)}</div></div>`).join('');
+  const others=all.map(([n,w])=>w).filter(w=>w.state!=='working');
+  const counts=['idle','cooling down','off'].map(s=>{
+    const n=others.filter(w=>w.state===s).length;
+    return n?`${n} ${s}`:'';
+  }).filter(Boolean).join(', ');
+  $('#worker-strip').innerHTML=`<div class="worker-tiles">${tiles}</div>`+
+    (counts?`<details class="worker-fold"><summary><span class="visually-hidden">Other workers: </span>${counts}</summary></details>`:'');
 }
 function renderBoard(){
   $('#board').innerHTML=COLS.map(c=>{
