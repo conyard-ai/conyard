@@ -451,12 +451,15 @@ fn a_reviews_only_worker_has_its_own_mark_and_text() {
     ]);
     let reviews = "<span class=\"worker-chip__mark worker-chip__mark--reviews\" title=\"only reviews\"><span aria-hidden=\"true\">◇</span><span class=\"visually-hidden\">only reviews</span></span><span class=\"worker-chip__name\">review-w</span>";
     assert!(html.contains(reviews), "{html}");
+    let folded = fold(&html);
     assert!(
-        !group_html(fold(&html), "own").contains("review-w"),
+        folded.contains("<h2 class=\"worker-strip__heading\">◆ Conyard&#39;s own harness</h2>")
+            && folded.contains("<h2 class=\"worker-strip__heading\">↗ Through other programs</h2>")
+            && folded.contains("<h2 class=\"worker-strip__heading\">◇ Only reviews</h2>"),
         "{html}"
     );
-    assert!(
-        group_html(fold(&html), "other").contains("review-w"),
-        "{html}"
-    );
+    assert!(!group_html(folded, "own").contains("review-w"), "{html}");
+    assert!(!group_html(folded, "other").contains("review-w"), "{html}");
+    assert!(group_html(folded, "reviews").contains("review-w"), "{html}");
+    assert_eq!(html.matches("data-group=\"").count(), 3);
 }
