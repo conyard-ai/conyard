@@ -14,6 +14,14 @@ case "$3" in
 esac
 "#;
 
+const ISSUE_GH: &str = r#"#!/bin/bash
+echo "$PWD $*" >> "$(dirname "$0")/../gh.log"
+case "$3" in
+  19) echo "no network" >&2; exit 1 ;;
+  *) echo '{"state":"CLOSED","stateReason":"COMPLETED"}' ;;
+esac
+"#;
+
 fn review_task(queue: &mut Queue, project: &Path, key: &str, url: &str) -> i64 {
     let contract =
         Contract::parse("goal='Fix it'\ndone_when='d'\npaths=['a']\nkind='code'").unwrap();
@@ -88,4 +96,104 @@ fn a_broken_first_pull_request_does_not_stop_the_second() {
     let queue = Queue::open(&home).unwrap();
     assert_eq!(queue.task(first).unwrap().state, State::Review);
     assert_eq!(queue.task(second).unwrap().state, State::Rejected);
+}
+
+#[test]
+fn a_completed_issue_frees_the_task_that_waited_for_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let project = dir.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+    let project = project.canonicalize().unwrap();
+    fs::create_dir_all(&home).unwrap();
+
+    let contract = Contract::parse(
+        "goal='Fix it'\ndone_when='d'\npaths=['a']\nkind='code'\nafter=[3, 17, 19]",
+    )
+    .unwrap();
+    let owner = Owner {
+        pid: 1,
+        started: "x".into(),
+    };
+    {
+        let mut queue = Queue::open(&home).unwrap();
+        let new = New {
+            project: &project,
+            source: "test",
+            source_key: "waiting",
+            contract: &contract,
+            worker: None,
+            priority: 0,
+        };
+        queue.add(&new).unwrap();
+    }
+
+    let bin = dir.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let gh = bin.join("gh");
+    fs::write(&gh, ISSUE_GH).unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+    let log = dir.path().join("gh.log");
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let sync = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_conyard"))
+            .arg("sync")
+            .current_dir(&project)
+            .env("CONYARD_HOME", &home)
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+        text.push_str(&String::from_utf8_lossy(&out.stderr));
+        (out.status.success(), text)
+    };
+
+    let (ok, text) = sync();
+    assert!(!ok, "{text}");
+    assert!(!text.contains("Issue 3 could not be read"), "{text}");
+    assert!(text.contains("Issue 19 could not be read"), "{text}");
+    assert!(
+        text.contains("Issue 17 is done, so tasks that waited for it can start."),
+        "{text}"
+    );
+    assert_eq!(
+        fs::read_to_string(&log)
+            .unwrap_or_else(|e| panic!("{e}: {text}"))
+            .trim(),
+        format!(
+            "{} issue view 3 --json state,stateReason\n\
+             {} issue view 17 --json state,stateReason\n\
+             {} issue view 19 --json state,stateReason",
+            project.display(),
+            project.display(),
+            project.display()
+        )
+    );
+
+    let mut queue = Queue::open(&home).unwrap();
+    let claim = |queue: &mut Queue| {
+        let base = |_: &_| Ok(("w".into(), "sha".into()));
+        queue.claim(None, &owner, base).unwrap()
+    };
+    assert!(claim(&mut queue).is_none(), "issue 19 is still open");
+    assert_eq!(
+        queue.merged_issues().unwrap(),
+        vec![
+            (project.display().to_string(), "17".into()),
+            (project.display().to_string(), "3".into())
+        ]
+    );
+
+    // GitHub answers again: only the issue that is still awaited is asked, and the task starts.
+    fs::write(&gh, ISSUE_GH.replace("  19)", "  none)")).unwrap();
+    fs::write(&log, "").unwrap();
+    let (ok, text) = sync();
+    assert!(ok, "{text}");
+    assert_eq!(
+        text.lines().next(),
+        Some("Issue 19 is done, so tasks that waited for it can start."),
+        "{text}"
+    );
+    assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 1);
+    assert!(claim(&mut queue).is_some());
 }

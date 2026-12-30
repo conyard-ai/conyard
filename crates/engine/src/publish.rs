@@ -563,13 +563,41 @@ fn look_at(url: &str, root: &Path) -> Result<(PrView, Option<State>), String> {
     Ok((view, to))
 }
 
-/// The changes that went through and the errors kept with their task numbers.
-pub type SyncChanges = (Vec<(i64, State)>, Vec<(i64, String)>);
+/// Reads one `gh issue view NUMBER --json state,stateReason` answer.
+/// Only an issue closed as completed is done; an open issue and other closures are not.
+fn issue_is_done(json: &str) -> Result<bool, String> {
+    let v: Value = serde_json::from_str(json).map_err(|_| "GitHub's answer is not readable")?;
+    let Some(state) = v["state"].as_str() else {
+        return Err("GitHub's answer is not readable".into());
+    };
+    Ok(state == "CLOSED" && v["stateReason"].as_str() == Some("COMPLETED"))
+}
 
-/// Learns which pull requests were merged or closed, and returns the changes and errors.
+/// What GitHub says about one awaited issue, asked in the folder of its project.
+fn look_at_issue(project: &str, number: i64) -> Result<bool, String> {
+    let fields = "state,stateReason";
+    let number = number.to_string();
+    let answer = tool(
+        "gh",
+        &["issue", "view", &number, "--json", fields],
+        Path::new(project),
+    )?;
+    issue_is_done(&answer)
+}
+
+/// The changes that went through, the newly recorded issues, and the errors as plain text.
+#[derive(Debug, Default)]
+pub struct SyncChanges {
+    pub changes: Vec<(i64, State)>,
+    pub done_issues: Vec<i64>,
+    pub errors: Vec<String>,
+}
+
+/// Learns which pull requests were merged or closed and which awaited issues were
+/// closed as completed, and returns the changes and errors. No database lock is held
+/// while GitHub is asked.
 pub fn sync_changes(queue: &mut Queue) -> Result<SyncChanges, String> {
-    let mut changes = Vec::new();
-    let mut errors = Vec::new();
+    let mut found = SyncChanges::default();
     for task in queue.tasks()? {
         if task.state != State::Review {
             continue;
@@ -578,7 +606,9 @@ pub fn sync_changes(queue: &mut Queue) -> Result<SyncChanges, String> {
         let url = match queue.publication(task.id) {
             Ok(place) => place.and_then(|p| p.url),
             Err(why) => {
-                errors.push((task.id, why));
+                found
+                    .errors
+                    .push(format!("Task {} could not be synced: {why}", task.id));
                 break;
             }
         };
@@ -587,7 +617,9 @@ pub fn sync_changes(queue: &mut Queue) -> Result<SyncChanges, String> {
             Ok(found) => found,
             // An error of GitHub or of a project belongs to this task only.
             Err(why) => {
-                errors.push((task.id, why));
+                found
+                    .errors
+                    .push(format!("Task {} could not be synced: {why}", task.id));
                 continue;
             }
         };
@@ -597,31 +629,58 @@ pub fn sync_changes(queue: &mut Queue) -> Result<SyncChanges, String> {
         if let (Ok(()), Some(to)) = (&saved, to) {
             saved = queue.decide(task.id, to, Some(&url));
             if saved.is_ok() {
-                changes.push((task.id, to));
+                found.changes.push((task.id, to));
             }
         }
         if let Err(why) = saved {
-            errors.push((task.id, why));
+            found
+                .errors
+                .push(format!("Task {} could not be synced: {why}", task.id));
             break;
         }
     }
-    Ok((changes, errors))
+    // Asked after the pull requests. One broken answer does not stop the other issues.
+    let awaited = queue.awaited_issues().unwrap_or_else(|why| {
+        // What went through above is told all the same.
+        let why = format!("The awaited issues could not be read: {why}");
+        found.errors.push(why);
+        Vec::new()
+    });
+    for (project, number) in awaited {
+        match look_at_issue(&project, number) {
+            Ok(true) => match queue.record_done_issue(&project, number) {
+                Ok(()) => found.done_issues.push(number),
+                // An error of our own database ends it, as with the tasks above.
+                Err(why) => {
+                    found
+                        .errors
+                        .push(format!("Issue {number} could not be read: {why}"));
+                    break;
+                }
+            },
+            Ok(false) => {}
+            Err(why) => found
+                .errors
+                .push(format!("Issue {number} could not be read: {why}")),
+        }
+    }
+    Ok(found)
 }
 
-/// Learns which pull requests were merged or closed, and prints each change once.
+/// Learns which pull requests were merged or closed, which awaited issues were done,
+/// and prints each change once.
 pub fn sync(queue: &mut Queue) -> Result<(), String> {
-    let (changes, errors) = sync_changes(queue)?;
-    for (id, to) in changes {
+    let found = sync_changes(queue)?;
+    for (id, to) in &found.changes {
         println!("Task {id} is now {}.", to.name());
     }
-    // One message for all, so that a loop can say it once.
-    let errors: Vec<String> = (errors.iter())
-        .map(|(id, why)| format!("Task {id} could not be synced: {why}"))
-        .collect();
-    if errors.is_empty() {
+    for number in &found.done_issues {
+        println!("Issue {number} is done, so tasks that waited for it can start.");
+    }
+    if found.errors.is_empty() {
         Ok(())
     } else {
-        Err(errors.join("\n"))
+        Err(found.errors.join("\n"))
     }
 }
 
@@ -947,6 +1006,28 @@ mod tests {
             "latestReviews": []}"#;
         assert_eq!(parse_pr_view(nobody).unwrap().review, None);
         assert!(parse_pr_view("{not json").is_err());
+    }
+
+    #[test]
+    fn only_an_issue_closed_as_completed_is_done() {
+        assert!(issue_is_done(r#"{"state":"CLOSED","stateReason":"COMPLETED"}"#).unwrap());
+        for answer in [
+            r#"{"state":"OPEN","stateReason":null}"#,
+            r#"{"state":"CLOSED","stateReason":"NOT_PLANNED"}"#,
+            r#"{"state":"CLOSED","stateReason":"DUPLICATE"}"#,
+            r#"{"state":"CLOSED","stateReason":null}"#,
+            r#"{"state":"CLOSED"}"#,
+            r#"{"state":"OPEN","stateReason":"COMPLETED"}"#,
+        ] {
+            assert!(!issue_is_done(answer).unwrap(), "{answer}");
+        }
+        for broken in [
+            "{not json",
+            "{}",
+            r#"{"state":7,"stateReason":"COMPLETED"}"#,
+        ] {
+            assert!(issue_is_done(broken).is_err(), "{broken}");
+        }
     }
 
     struct PubFixture {

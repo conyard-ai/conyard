@@ -123,7 +123,7 @@ conyard review --watch
 
 ### conyard sync
 
-Learn from GitHub which pull requests were merged or closed.
+Learn from GitHub which pull requests were merged or closed and which awaited issues were closed as completed.
 ```sh
 conyard sync
 ```
