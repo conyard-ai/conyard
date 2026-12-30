@@ -58,8 +58,10 @@ fn snapshot(conyard_home: &Path, now: i64) -> Result<Vec<String>, String> {
         .map(|(label, used)| (*label, used.as_slice()))
         .collect();
     let mut out = lines(&refs);
-    if let Some(line) = recent_merged_line(conyard_home, now)? {
-        out.push(line);
+    // One more line must not cost the reader the numbers above it.
+    match recent_merged_line(conyard_home, now) {
+        Ok(line) => out.extend(line),
+        Err(why) => out.push(format!("The merged tasks could not be counted: {why}")),
     }
     Ok(out)
 }
@@ -317,6 +319,55 @@ mod tests {
     fn no_workers_prints_nothing() {
         assert!(lines(&[]).is_empty());
         assert!(lines(&[("last hour", &[])]).is_empty());
+    }
+
+    #[test]
+    fn the_line_counts_merged_tasks_of_the_last_thirty_days() {
+        use conyard_engine::{
+            intake::Contract,
+            queue::{Ending, New, Owner, State},
+        };
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(recent_merged_line(home.path(), 0), Ok(None));
+        let mut queue = Queue::open(home.path()).unwrap();
+        let mut review = |key: &str| {
+            let text = format!("goal='g'\ndone_when='d'\npaths=['{key}']\nkind='code'\n");
+            let new = New {
+                project: Path::new("/p"),
+                source: "test",
+                source_key: key,
+                contract: &Contract::parse(&text).unwrap(),
+                worker: None,
+                priority: 2,
+            };
+            let id = queue.add(&new).unwrap().0;
+            let owner = Owner {
+                pid: 1,
+                started: "now".into(),
+            };
+            let start = |_: &_| Ok(("w".to_string(), "base".to_string()));
+            let claim = queue.claim(Some(id), &owner, start).unwrap().unwrap();
+            let ending = Ending {
+                state: State::Review,
+                reason: None,
+                session: None,
+                patch: None,
+                tokens_in: 0,
+                tokens_out: 0,
+            };
+            queue.step(&claim, State::Checking).unwrap();
+            queue.finish(&claim, &ending).unwrap();
+            id
+        };
+        let merged = review("a");
+        review("b");
+        queue.decide(merged, State::Merged, None).unwrap();
+        let at = queue.events(merged).unwrap().last().unwrap().0;
+        let line = |now| recent_merged_line(home.path(), now).unwrap();
+        let one = "Merged in the last 30 days: 1 task, 1 needed nobody in Conyard.";
+        assert_eq!(line(at).as_deref(), Some(one));
+        assert_eq!(line(at + 30 * DAY).as_deref(), Some(one));
+        assert_eq!(line(at + 30 * DAY + 1), None);
     }
 
     #[test]
