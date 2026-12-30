@@ -12,18 +12,19 @@
 - `overview.rs`: data for all cards. `story.rs`: data for one task. `waits.rs`: why a task waits. `reasons.rs`: why tasks stopped, `reasons/step_ins.rs`: who stepped in.
 - `limits.rs`: switch, end and budget of a worker. `refusal.rs`: what a provider's error means.
 - `publish.rs`: issues in, pull requests out, `sync`. `review.rs`: a model reads a pull request. `sources.rs`: boards.
-- `lock.rs`, `locks/`, `login.rs`, `secrets.rs`, `keystore.rs`, `workspace.rs`, `process.rs`, `settings.rs`: safety. Protected.
+- `lock.rs`, `locks/`, `login.rs`, `secrets.rs`, `keystore.rs`, `workspace.rs`, `process.rs`, `settings.rs`: safety.
+- Protected, so a task cannot change them: the safety files above, `check.rs`, `verify.rs`, `review.rs`, `direct.rs`, `project.rs`, `keycmd.rs`, `setup.rs`, every `Cargo.toml` and the rule files. The full list is in `.conyard/project.toml`.
 
 ## Pages: web
 - `view/*.rs`: pure functions that turn data into view models. No files, no clock.
-- `templates/` and `templates/parts/`: the HTML. A part has its own template, style in `assets/` and test `ui_<part>.rs`.
+- `templates/` and `templates/parts/`: the HTML. A part has its own template. Look in `assets/` for its style and in `tests/` for a `ui_*.rs` that covers it; not every part has files of its own.
 - `assets/tokens.css`: all colours and sizes. Use them, never a colour of your own.
 - `server.rs`, `server/`: routes, login, live updates. Protected.
 - A change of a visible text usually changes its `ui_*.rs` test too.
 
 ## Commands: cli
 - `main.rs`: arguments, one call for each command. `usage.rs`, `worker.rs`, `up.rs`: the larger ones.
-- `tests/run.rs`: whole runs with a made-up agent. `tests/commands.rs` compares `docs/COMMANDS.md` with the help text, so a new command or option changes both.
+- `tests/run.rs`: whole runs with a made-up agent. `tests/commands.rs` compares `docs/COMMANDS.md` with the help text, so a new command changes both. Options are not compared, but describe them there too.
 
 ## Terminal board: tui
 `app.rs` handles keys, `view.rs` draws. It shows data and decides nothing.
