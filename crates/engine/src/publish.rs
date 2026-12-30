@@ -805,57 +805,63 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_proven_change_is_committed_whatever_its_files_are_called() {
-        let cases: [(Files, Files); 6] = [
-            (&[("a", "1\n"), ("b", "2\n")], &[("a", "1\n"), ("b", "3\n")]),
-            (&[], &[("a", "1\n")]),
-            (&[("a", "1\n")], &[]),
-            // Moved, moved and edited, and a name that looks like an answer of git.
-            (&[("a", "1\n2\n3\n")], &[("b", "1\n2\n3\n")]),
-            (&[("a", "1\n2\n3\n"), ("c", "x\n")], &[("b", "1\n2\n4\n")]),
-            (
-                &[("docs.txt", "Q\n")],
-                &[("d/my rename copy.txt", "Q\n"), ("t\tab \"é\"", "")],
-            ),
-        ];
-        for (before, after) in cases {
-            let r = Repo::new(before, after);
-            let made = tree(&r.place, 1, &r.root, &r.base, &r.patch, false).unwrap();
-            assert_eq!(made, r.tree_of(after), "{after:?}");
-            assert!(r.commit(&made).is_ok(), "{after:?}");
-            let left: Vec<_> = fs::read_dir(&r.place.conyard_home)
-                .unwrap()
-                .flatten()
-                .filter(|e| e.file_name().to_string_lossy().ends_with(".index"))
-                .collect();
-            assert!(left.is_empty(), "index files left behind: {left:?}");
-        }
-    }
+    /// These commit with the settings of the user, which the lock of the checks hides.
+    /// Conyard leaves them out there, and CI runs them.
+    mod needs_lock {
+        use super::*;
 
-    #[test]
-    fn anything_but_the_proven_change_is_refused() {
-        let r = Repo::new(&[("a", "1\n"), ("b", "2\n")], &[("a", "1\n"), ("b", "3\n")]);
-        let wrong: [(&str, Files); 5] = [
-            // It happened when two processes shared one index file.
-            ("every file is gone", &[]),
-            (
-                "one file too many",
-                &[("a", "1\n"), ("b", "3\n"), ("c", "4\n")],
-            ),
-            (
-                "the same file with other text",
-                &[("a", "1\n"), ("b", "4\n")],
-            ),
-            ("another file instead", &[("a", "3\n"), ("b", "2\n")]),
-            ("nothing changed", &[("a", "1\n"), ("b", "2\n")]),
-        ];
-        for (what, files) in wrong {
-            let why = r.commit(&r.tree_of(files)).unwrap_err();
-            assert!(
-                why.contains("does not match the proven change"),
-                "{what}: {why}"
-            );
+        #[test]
+        fn the_proven_change_is_committed_whatever_its_files_are_called() {
+            let cases: [(Files, Files); 6] = [
+                (&[("a", "1\n"), ("b", "2\n")], &[("a", "1\n"), ("b", "3\n")]),
+                (&[], &[("a", "1\n")]),
+                (&[("a", "1\n")], &[]),
+                // Moved, moved and edited, and a name that looks like an answer of git.
+                (&[("a", "1\n2\n3\n")], &[("b", "1\n2\n3\n")]),
+                (&[("a", "1\n2\n3\n"), ("c", "x\n")], &[("b", "1\n2\n4\n")]),
+                (
+                    &[("docs.txt", "Q\n")],
+                    &[("d/my rename copy.txt", "Q\n"), ("t\tab \"é\"", "")],
+                ),
+            ];
+            for (before, after) in cases {
+                let r = Repo::new(before, after);
+                let made = tree(&r.place, 1, &r.root, &r.base, &r.patch, false).unwrap();
+                assert_eq!(made, r.tree_of(after), "{after:?}");
+                assert!(r.commit(&made).is_ok(), "{after:?}");
+                let left: Vec<_> = fs::read_dir(&r.place.conyard_home)
+                    .unwrap()
+                    .flatten()
+                    .filter(|e| e.file_name().to_string_lossy().ends_with(".index"))
+                    .collect();
+                assert!(left.is_empty(), "index files left behind: {left:?}");
+            }
+        }
+
+        #[test]
+        fn anything_but_the_proven_change_is_refused() {
+            let r = Repo::new(&[("a", "1\n"), ("b", "2\n")], &[("a", "1\n"), ("b", "3\n")]);
+            let wrong: [(&str, Files); 5] = [
+                // It happened when two processes shared one index file.
+                ("every file is gone", &[]),
+                (
+                    "one file too many",
+                    &[("a", "1\n"), ("b", "3\n"), ("c", "4\n")],
+                ),
+                (
+                    "the same file with other text",
+                    &[("a", "1\n"), ("b", "4\n")],
+                ),
+                ("another file instead", &[("a", "3\n"), ("b", "2\n")]),
+                ("nothing changed", &[("a", "1\n"), ("b", "2\n")]),
+            ];
+            for (what, files) in wrong {
+                let why = r.commit(&r.tree_of(files)).unwrap_err();
+                assert!(
+                    why.contains("does not match the proven change"),
+                    "{what}: {why}"
+                );
+            }
         }
     }
 }
