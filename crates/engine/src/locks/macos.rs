@@ -56,6 +56,10 @@ pub fn blocked_programs(kind: Kind, strict: bool) -> &'static [&'static str] {
     }
 }
 
+/// Ends with 0 only when it reaches the clipboard. It asks for the one of the search field and
+/// shows nothing, so the user's own clipboard stays out of it.
+pub const CLIPBOARD: Option<&str> = Some("/usr/bin/pbpaste -pboard find > /dev/null 2>&1");
+
 /// The rules that forbid something. The tests remove them one by one.
 #[cfg(test)]
 pub fn deny_rules(kind: Kind, strict: bool) -> Vec<usize> {

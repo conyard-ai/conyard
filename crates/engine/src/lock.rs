@@ -214,6 +214,13 @@ fn probe(
         }
     }
 
+    if let Some(read) = system::CLIPBOARD
+        && sh(read, false) == Some(0)
+        && sh(read, true) == Some(0)
+    {
+        wrong.push("it can read the clipboard".into());
+    }
+
     let connect = format!("/bin/bash -c 'echo > /dev/tcp/127.0.0.1/{port}'");
     if sh(&connect, false) != Some(0) {
         wrong.push("the network test itself does not work here".into());

@@ -277,12 +277,7 @@ fn body(place: &Place, queue: &Queue, id: i64, issue: Option<&str>) -> Result<St
     let run_dir = Path::new(&patch).parent().unwrap_or(&place.conyard_home);
     let read = |name: &str| fs::read_to_string(run_dir.join(name)).unwrap_or_default();
     let result: Value = serde_json::from_str(&read("result.json")).unwrap_or_default();
-    Ok(describe(
-        &task.contract,
-        &result,
-        &read("check-result.log"),
-        issue,
-    ))
+    Ok(describe(&task.contract, &result, issue))
 }
 
 /// How public texts name a worker.
@@ -295,7 +290,7 @@ pub fn kind(local: bool) -> &'static str {
 }
 
 /// The evidence a reviewer needs, all from recorded facts.
-fn describe(c: &Contract, result: &Value, log: &str, issue: Option<&str>) -> String {
+fn describe(c: &Contract, result: &Value, issue: Option<&str>) -> String {
     let mut text = format!("**Goal:** {}\n\n**Done when:** {}\n", c.goal, c.done_when);
     let flags = result["flags"].as_array().into_iter().flatten();
     let flags: Vec<&str> = flags.filter_map(Value::as_str).collect();
@@ -307,17 +302,15 @@ fn describe(c: &Contract, result: &Value, log: &str, issue: Option<&str>) -> Str
     }
     text += &report_card(c, result);
     text += "\n**Checks**, run by Conyard on a clean copy, without network:\n\n```text\n";
-    for line in log.lines().map(str::trim) {
-        let telling = line.starts_with("$ ")
-            || line.starts_with("[exit code")
-            || line.starts_with("test result:")
-            || line.starts_with("Ran ")
-            || line.starts_with("==");
-        if telling {
-            // A fence in the output must not end the block.
-            text += &line.replace("```", "~~~");
-            text.push('\n');
-        }
+    // Only what Conyard recorded itself. The output of a check is text of the code under test
+    // and never belongs into a public place.
+    for line in result["checks"].as_array().into_iter().flatten() {
+        // A fence in a command must not end the block.
+        text += &line.as_str().unwrap_or("").replace("```", "~~~");
+        text.push('\n');
+    }
+    if result["checks"].as_array().is_none_or(Vec::is_empty) {
+        text += "They passed, but the commands were not recorded.\n";
     }
     text += "```\n";
     let number = |name: &str| result[name].as_u64().unwrap_or(0);
@@ -502,30 +495,27 @@ mod tests {
     fn the_description_holds_the_evidence() {
         let text = "goal='g'\ndone_when='d'\npaths=['a']\nkind='code'";
         let contract = Contract::parse(text).unwrap();
-        let result =
-            serde_json::json!({"flags": ["it deletes a"], "model": "secret-model", "attempt": 1});
-        let log = "$ cargo test\nnoise\ntest result: ok. 3 passed; 0 failed\n[exit code 0]";
-        let body = describe(&contract, &result, log, Some("7"));
+        let result = serde_json::json!({"flags": ["it deletes a"], "model": "secret-model",
+            "attempt": 1, "checks": ["$ cargo test [exit code 0]", "3 tests passed"]});
+        let body = describe(&contract, &result, Some("7"));
         for part in [
             "- it deletes a",
-            "3 passed",
-            "$ cargo test",
+            "```text\n$ cargo test [exit code 0]\n3 tests passed\n```",
             "Closes #7",
             "Made by a hosted model",
         ] {
             assert!(body.contains(part), "{part} is missing in\n{body}");
         }
-        assert!(!body.contains("noise") && !body.contains("secret-model"));
-        assert!(!describe(&contract, &result, log, None).contains("Closes"));
+        assert!(!body.contains("secret-model"));
+        assert!(!describe(&contract, &result, None).contains("Closes"));
     }
 
     #[test]
     fn a_verified_result_has_a_report_card_and_an_unverified_one_has_none() {
         let text = "goal='g'\ndone_when='d'\npaths=['a']\nkind='code'\nbug=true";
         let contract = Contract::parse(text).unwrap();
-        let log = "$ cargo test\nnoise\ntest result: ok. 3 passed; 0 failed\n";
         let verified = serde_json::json!({"verified": true, "flags": []});
-        let body = describe(&contract, &verified, log, None);
+        let body = describe(&contract, &verified, None);
         let card = body.split_once("**Report card**").unwrap().1;
         assert!(card.starts_with("\n\nWorst grade: weak; 3 areas not checked.\n"));
         let lines: Vec<&str> = card
@@ -543,7 +533,7 @@ mod tests {
             serde_json::json!({"verified": false, "flags": []}),
             serde_json::json!({"flags": []}),
         ] {
-            let body = describe(&contract, &unverified, log, None);
+            let body = describe(&contract, &unverified, None);
             assert!(!body.contains("Report card"), "{body}");
         }
     }

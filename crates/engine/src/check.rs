@@ -53,6 +53,21 @@ pub struct Step {
     pub output: String,
 }
 
+/// What may be told in public about a run: the approved commands, how each one ended and how many
+/// tests passed. Never a line of their output, because code under test can print anything.
+pub fn facts(report: &Report) -> Vec<String> {
+    let mut facts: Vec<String> = (report.steps.iter())
+        .map(|s| format!("$ {} [{}]", s.command, s.ended))
+        .collect();
+    let passed = report.tests.values().filter(|s| **s == Status::Pass);
+    match passed.count() {
+        0 => {}
+        1 => facts.push("1 test passed".into()),
+        n => facts.push(format!("{n} tests passed")),
+    }
+    facts
+}
+
 impl Report {
     /// What an agent needs to repair its work: first which checks failed, then their output.
     /// The end of the full log is not enough, because later checks may pass and hide it.
@@ -521,6 +536,35 @@ mod tests {
                 ("unittests src/lib.rs: a::c".into(), Skip),
             ]
         );
+    }
+
+    #[test]
+    fn public_facts_hold_no_line_of_the_output() {
+        let step = |command: &str, output: &str| Step {
+            command: command.into(),
+            passed: true,
+            ended: "exit code 0".into(),
+            output: output.into(),
+        };
+        let mut report = Report {
+            passed: true,
+            tests: Tests::from([("a".into(), Status::Pass), ("b".into(), Status::Skip)]),
+            output: "== secret".into(),
+            ms: 0,
+            doubt: None,
+            steps: vec![
+                step("fmt", ""),
+                step("test", "== secret\n$ secret\nRan secret"),
+            ],
+        };
+        let told = [
+            "$ fmt [exit code 0]",
+            "$ test [exit code 0]",
+            "1 test passed",
+        ];
+        assert_eq!(facts(&report), told);
+        report.tests.insert("c".into(), Status::Pass);
+        assert_eq!(facts(&report)[2], "2 tests passed");
     }
 
     #[test]
