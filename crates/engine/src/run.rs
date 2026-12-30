@@ -1413,29 +1413,33 @@ mod tests {
 
     #[test]
     fn a_cut_never_leaves_a_file_name_without_a_line_below_it() {
-        let mut cut_before_b = 0;
-        // The first file grows letter by letter, so the cut falls on every place once.
-        for more in 0..120 {
+        let (mut with_b, mut without_b) = (0, 0);
+        // The first file grows letter by letter, so the limit falls on every letter of what
+        // comes after it: before the name of the second file, between, and behind its line.
+        for size in 0..700 {
             let dir = tempfile::tempdir().unwrap();
             let files = dir.path().join("files/src");
             fs::create_dir_all(&files).unwrap();
             fs::write(files.join("b.rs"), "pub fn last_one_with_a_name() {}\n").unwrap();
-            let mut first: String = (0..275)
-                .map(|n| format!("fn number_{n:03}() {{}}\n"))
+            let name = |n: usize| "x".repeat(10 + usize::from(n < size % 100));
+            let lines = 268 + size / 100 * 2;
+            let first: String = (0..lines)
+                .map(|n| format!("fn {}() {{}}\n", name(n)))
                 .collect();
-            first += &format!("fn {}() {{}}\n", "x".repeat(more + 1));
             fs::write(files.join("a.rs"), first).unwrap();
             let paths = &["src/a.rs", "src/b.rs"];
             let prompt = prompt_for_worker(dir.path(), paths, true).unwrap();
             let body = outline_body(&prompt);
-            let lines: Vec<_> = body.lines().collect();
+            assert!(OUTLINES.len() + body.len() <= MAX_OUTLINES, "{size}");
+            let mut lines = body.lines().rev();
             if body.ends_with("for the rest]\n") {
-                assert!(!lines[lines.len() - 2].ends_with(".rs:"), "{more}: {body}");
+                let above = lines.nth(1).unwrap();
+                assert!(!above.ends_with(".rs:"), "{size}: {above}");
             }
-            assert!(OUTLINES.len() + body.len() <= MAX_OUTLINES, "{more}");
-            cut_before_b += usize::from(!body.contains("src/b.rs:"));
+            let has_b = body.contains("last_one_with_a_name");
+            (with_b, without_b) = (with_b + u32::from(has_b), without_b + u32::from(!has_b));
         }
-        assert!(cut_before_b > 0, "nothing was ever cut");
+        assert!(with_b > 0 && without_b > 0, "{with_b} and {without_b}");
     }
 
     #[test]
