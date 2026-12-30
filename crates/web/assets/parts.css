@@ -35,6 +35,9 @@
 .part-empty { background: var(--surface-2); border: 1px dashed var(--line); color: var(--muted); }
 .part-error { background: var(--bad-soft); border: 1px solid var(--bad); color: var(--bad); }
 .part-empty__msg, .part-error__msg { margin: 0; font-size: 11px; line-height: 1.4; }
+/* Code in a card's title: a quiet tint, no border, same family as the text. */
+.card code { padding: 0 3px; border-radius: 3px; background: var(--surface-2);
+  color: var(--muted); font: 500 0.92em var(--mono); }
 
 /* Login page (docs/UI.md). Colours only from tokens.css, so both themes work. */
 .login { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 var(--sans); }
