@@ -1,5 +1,4 @@
-/* Worker strip, seven columns and task cards (docs/UI.md, docs/ui/mockup.html).
-   Colours only from tokens.css; amber marks active work and what needs a person. */
+/* Task cards (docs/UI.md). Colours only from tokens.css; amber marks active work and what needs a person. */
 
 .tier { font: 600 10px/1 var(--sans); color: var(--muted); border: 1px solid var(--line);
   border-radius: 3px; padding: 2px 4px; }
@@ -119,11 +118,7 @@
   .board { display: flex; flex: 1; overflow-x: auto; overflow-y: hidden; }
   .col { flex: 0 0 200px; }
 }
-@media (max-width: 1000px) {
-  .worker-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
 @media (max-width: 640px) {
-  .worker-strip { grid-template-columns: 1fr; }
   .col { max-height: 320px; }
 }
 @media (prefers-reduced-motion: reduce) {

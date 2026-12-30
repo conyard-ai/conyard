@@ -1,10 +1,23 @@
 <section class="worker-strip" aria-label="{{ strip.label }}">
-{% for worker in strip.workers %}
-  <div class="worker-tile">
-    {% let chip = worker.chip %}
-    {% include "parts/worker.html" %}
-    <p class="worker-tile__now">{{ worker.current }}</p>
+{% for group in strip.groups %}
+  <div class="worker-strip__group" data-group="{{ group.key }}">
+    <h2 class="worker-strip__heading">{{ group.heading }}</h2>
+    <div class="worker-strip__items">
+    {% for worker in group.tiles %}
+      <div class="worker-tile">
+        {% let chip = worker.chip %}
+        {% include "parts/worker.html" %}
+        <p class="worker-tile__now">{{ worker.current }}</p>
+      </div>
+    {% endfor %}
+    {% if !group.chips.is_empty() %}
+      <ul class="worker-strip__chips">
+      {% for chip in group.chips %}
+        <li class="worker-strip__chip">{% include "parts/worker.html" %}</li>
+      {% endfor %}
+      </ul>
+    {% endif %}
+    </div>
   </div>
 {% endfor %}
 </section>
-{% match strip.legend %}{% when Some with (legend) %}<p class="worker-strip__legend">{{ legend }}</p>{% when None %}{% endmatch %}

@@ -374,9 +374,12 @@ fn the_worker_strip_shows_every_task_a_worker_does() {
         "{html}"
     );
     assert!(
-        html.contains("<p class=\"worker-tile__now\">No task</p>"),
+        html.contains(
+            "<li class=\"worker-strip__chip\"><span class=\"worker-chip\" data-worker=\"host-w\">"
+        ) && html.contains("<span class=\"worker-state__word\">idle</span>"),
         "{html}"
     );
+    assert!(!html.contains("No task"), "{html}");
 }
 
 /// The markup of one column, up to the next column's opening tag.
@@ -911,7 +914,7 @@ fn a_changed_card_flashes_in_the_colour_of_its_new_state() {
 }
 
 #[test]
-fn the_strip_marks_both_kinds_and_explains_them_only_when_both_are_present() {
+fn the_strip_groups_workers_by_origin_and_has_no_legend() {
     let info = |name: &str, own_agent| overview::WorkerInfo {
         name: name.into(),
         local: true,
@@ -919,23 +922,34 @@ fn the_strip_marks_both_kinds_and_explains_them_only_when_both_are_present() {
         state: "idle",
         tasks: Vec::new(),
     };
-    let own = "<span class=\"worker-chip__mark worker-chip__mark--own\" title=\"Conyard&#39;s own agent\"><span aria-hidden=\"true\">◆</span><span class=\"visually-hidden\">Conyard&#39;s own agent</span></span>";
-    let other = "<span class=\"worker-chip__mark worker-chip__mark--other\" title=\"through another program\"><span aria-hidden=\"true\">↗</span><span class=\"visually-hidden\">through another program</span></span>";
-    let legend = "<p class=\"worker-strip__legend\">◆ Conyard&#39;s own agent · ↗ through another program</p>";
+    let own_heading = "<h2 class=\"worker-strip__heading\">◆ Conyard&#39;s own harness</h2>";
+    let other_heading = "<h2 class=\"worker-strip__heading\">↗ Through other programs</h2>";
+    let chip = |name: &str| {
+        format!(
+            "<li class=\"worker-strip__chip\"><span class=\"worker-chip\" data-worker=\"{name}\">"
+        )
+    };
 
     for workers in [
-        vec![info("own-w", true), info("other-w", false)],
         vec![info("other-w", false), info("own-w", true)],
+        vec![info("own-w", true), info("other-w", false)],
     ] {
         let data = overview::Overview {
             cards: Vec::new(),
             workers,
         };
         let html = board::page(&data).unwrap();
-        assert!(html.contains(own), "{html}");
-        assert!(html.contains(other), "{html}");
-        assert_eq!(html.matches(legend).count(), 1, "{html}");
-        assert!(board::live(&data).unwrap().contains(legend));
+        let live = board::live(&data).unwrap();
+        for page in [&html, &live] {
+            assert!(page.contains(own_heading), "{page}");
+            assert!(page.contains(other_heading), "{page}");
+            assert!(page.find(own_heading).unwrap() < page.find(other_heading).unwrap());
+            assert!(page.contains(&chip("own-w")) && page.contains(&chip("other-w")));
+            assert!(page.contains("<span class=\"worker-state__word\">idle</span>"));
+            assert!(!page.contains("worker-strip__legend"), "{page}");
+            assert!(!page.contains("worker-tile__now\">No task"), "{page}");
+            assert_eq!(page.matches("data-group=\"").count(), 2);
+        }
     }
 
     let only_own = overview::Overview {
@@ -943,20 +957,17 @@ fn the_strip_marks_both_kinds_and_explains_them_only_when_both_are_present() {
         workers: vec![info("own-w", true), info("own-2", true)],
     };
     let html = board::page(&only_own).unwrap();
-    assert_eq!(html.matches(own).count(), 2, "{html}");
-    assert!(
-        !html.contains(other) && !html.contains("worker-strip__legend"),
-        "{html}"
-    );
+    assert_eq!(html.matches(own_heading).count(), 1, "{html}");
+    assert!(!html.contains(other_heading), "{html}");
+    assert_eq!(html.matches(&chip("own-w")).count(), 1);
+    assert_eq!(html.matches(&chip("own-2")).count(), 1);
 
     let only_other = overview::Overview {
         cards: Vec::new(),
         workers: vec![info("other-w", false)],
     };
     let html = board::page(&only_other).unwrap();
-    assert!(html.contains(other), "{html}");
-    assert!(
-        !html.contains(own) && !html.contains("worker-strip__legend"),
-        "{html}"
-    );
+    assert_eq!(html.matches(other_heading).count(), 1, "{html}");
+    assert!(!html.contains(own_heading), "{html}");
+    assert!(html.contains(&chip("other-w")), "{html}");
 }
