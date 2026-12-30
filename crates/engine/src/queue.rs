@@ -487,7 +487,10 @@ impl Queue {
     /// A known task that was cancelled comes back: the same transaction stores the
     /// new contract, worker and priority, sets the state to queued, clears the
     /// reason, deletes its old publication and records an event, and returns the
-    /// same id with true. Every other state stays untouched and returns false.
+    /// same id with true. An issue that is queued or proposed and has no attempt
+    /// yet takes the new contract, worker and priority when one of them differs,
+    /// and records an `updated` event; a worker that is not named keeps the old
+    /// one. Everything else stays untouched and returns false.
     pub fn add(&mut self, new: &New) -> Result<(i64, bool), String> {
         let contract = serde_json::to_string(new.contract).map_err(|e| e.to_string())?;
         let tx = self.write()?;
@@ -508,22 +511,64 @@ impl Queue {
             .optional()
             .map_err(text)?;
         if let Some(id) = known {
-            // A cancelled task is added again with the contract given now.
-            if state(&tx, id)? != Cancelled {
-                return Ok((id, false));
-            }
-            tx.execute(
-                "UPDATE tasks SET contract_json = ?1, worker = ?2, priority = ?3,
-                 state = ?4, reason = NULL WHERE id = ?5",
-                params![contract, new.worker, new.priority, Queued.name(), id],
-            )
-            .map_err(text)?;
-            // The old branch and pull request belong to the cancelled attempt.
-            tx.execute("DELETE FROM publications WHERE task_id = ?1", [id])
+            let (old_contract, old_worker, old_priority, old_state): (
+                String,
+                Option<String>,
+                i64,
+                String,
+            ) = tx
+                .query_row(
+                    "SELECT contract_json, worker, priority, state FROM tasks WHERE id = ?1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
                 .map_err(text)?;
-            event(&tx, id, None, "added", new.source)?;
-            tx.commit().map_err(text)?;
-            return Ok((id, true));
+            let old_state = State::parse(&old_state)?;
+            if old_state == Cancelled {
+                // A cancelled task is added again with the contract given now.
+                tx.execute(
+                    "UPDATE tasks SET contract_json = ?1, worker = ?2, priority = ?3,
+                     state = ?4, reason = NULL WHERE id = ?5",
+                    params![contract, new.worker, new.priority, Queued.name(), id],
+                )
+                .map_err(text)?;
+                // The old branch and pull request belong to the cancelled attempt.
+                tx.execute("DELETE FROM publications WHERE task_id = ?1", [id])
+                    .map_err(text)?;
+                event(&tx, id, None, "added", new.source)?;
+                tx.commit().map_err(text)?;
+                return Ok((id, true));
+            }
+            // An issue keeps its number when edited, so adding it again before it
+            // starts takes the contract, worker and priority given now. Other
+            // sources name the task by its contract or by a unique key.
+            if new.source == "github" && matches!(old_state, Queued | Proposed) {
+                let has_attempt: bool = tx
+                    .query_row(
+                        "SELECT EXISTS (SELECT 1 FROM attempts WHERE task_id = ?1)",
+                        [id],
+                        |r| r.get(0),
+                    )
+                    .map_err(text)?;
+                if !has_attempt {
+                    let old_worker = old_worker.as_deref();
+                    let worker = new.worker.or(old_worker);
+                    if contract != old_contract
+                        || worker != old_worker
+                        || new.priority != old_priority
+                    {
+                        tx.execute(
+                            "UPDATE tasks SET contract_json = ?1, worker = ?2, priority = ?3
+                             WHERE id = ?4",
+                            params![contract, worker, new.priority, id],
+                        )
+                        .map_err(text)?;
+                        event(&tx, id, None, "updated", new.source)?;
+                        tx.commit().map_err(text)?;
+                    }
+                }
+            }
+            return Ok((id, false));
         }
         tx.execute(
             "INSERT INTO tasks (project_id, source, source_key, contract_json, worker, state,
@@ -1560,6 +1605,100 @@ mod tests {
                 "task {id} lost its publication"
             );
         }
+    }
+
+    fn add_again(
+        q: &mut Queue,
+        key: &str,
+        paths: &str,
+        worker: Option<&str>,
+        priority: i64,
+    ) -> (i64, bool) {
+        let contract = contract(paths);
+        q.add(&New {
+            project: Path::new("/p"),
+            source: "github",
+            source_key: key,
+            contract: &contract,
+            worker,
+            priority,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn adding_an_issue_again_updates_a_task_that_has_not_started() {
+        let (_home, mut q) = open();
+        let id = add_again(&mut q, "10", "'a'", None, 2).0;
+        assert_eq!(add_again(&mut q, "10", "'b'", Some("fix"), 5), (id, false));
+        let task = q.task(id).unwrap();
+        assert_eq!(task.state, Queued);
+        assert_eq!(task.contract.paths, vec!["b".to_string()]);
+        assert_eq!(task.worker.as_deref(), Some("fix"));
+        assert_eq!(task.priority, 5);
+        let kinds: Vec<_> = q.events(id).unwrap().into_iter().map(|e| e.1).collect();
+        assert_eq!(kinds, ["added", "updated"]);
+
+        // Proposed work is updated in place, without starting it.
+        q.db.execute("UPDATE tasks SET state = 'proposed' WHERE id = ?1", [id])
+            .unwrap();
+        assert_eq!(add_again(&mut q, "10", "'c'", Some("fix"), 1), (id, false));
+        let task = q.task(id).unwrap();
+        assert_eq!(task.state, Proposed);
+        assert_eq!(task.contract.paths, vec!["c".to_string()]);
+        assert_eq!(task.priority, 1);
+    }
+
+    #[test]
+    fn adding_an_issue_again_with_the_same_contract_writes_no_event() {
+        let (_home, mut q) = open();
+        let id = add_again(&mut q, "10", "'a'", Some("fix"), 2).0;
+        assert_eq!(add_again(&mut q, "10", "'a'", Some("fix"), 2), (id, false));
+        assert_eq!(q.events(id).unwrap().len(), 1);
+        assert_eq!(q.task(id).unwrap().priority, 2);
+    }
+
+    #[test]
+    fn adding_an_issue_again_leaves_a_task_with_an_attempt_alone() {
+        let (_home, mut q) = open();
+        let id = add_again(&mut q, "10", "'a'", None, 2).0;
+        let c = claim(&mut q).unwrap();
+        q.postpone(&c, "cooling down", now() - 1).unwrap();
+        assert_eq!(q.task(id).unwrap().state, Queued);
+        assert_eq!(add_again(&mut q, "10", "'b'", Some("fix"), 5), (id, false));
+        let task = q.task(id).unwrap();
+        assert_eq!(task.contract.paths, vec!["a".to_string()]);
+        assert_eq!(task.worker, None);
+        assert_eq!(task.priority, 2);
+        let kinds: Vec<_> = q.events(id).unwrap().into_iter().map(|e| e.1).collect();
+        assert!(!kinds.contains(&"updated".to_string()));
+    }
+
+    #[test]
+    fn adding_an_issue_again_leaves_a_running_task_alone() {
+        let (_home, mut q) = open();
+        let id = add_again(&mut q, "10", "'a'", None, 2).0;
+        let _c = claim(&mut q).unwrap();
+        assert_eq!(add_again(&mut q, "10", "'b'", Some("fix"), 5), (id, false));
+        let task = q.task(id).unwrap();
+        assert_eq!(task.state, Running);
+        assert_eq!(task.contract.paths, vec!["a".to_string()]);
+        assert_eq!(task.priority, 2);
+        let kinds: Vec<_> = q.events(id).unwrap().into_iter().map(|e| e.1).collect();
+        assert_eq!(kinds, ["added", "running"]);
+    }
+
+    #[test]
+    fn adding_an_issue_again_without_a_worker_keeps_the_old_one() {
+        let (_home, mut q) = open();
+        let id = add_again(&mut q, "10", "'a'", Some("fix"), 2).0;
+        assert_eq!(add_again(&mut q, "10", "'b'", None, 5), (id, false));
+        let task = q.task(id).unwrap();
+        assert_eq!(task.worker.as_deref(), Some("fix"));
+        assert_eq!(task.contract.paths, vec!["b".to_string()]);
+        assert_eq!(task.priority, 5);
+        let kinds: Vec<_> = q.events(id).unwrap().into_iter().map(|e| e.1).collect();
+        assert_eq!(kinds, ["added", "updated"]);
     }
 
     #[test]
