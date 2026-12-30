@@ -72,7 +72,7 @@ Buttons appear only when the queue says the step is allowed. If a step is refuse
 
 The board and the task page keep one connection open. When a task changes, the changed part arrives by itself; there is no refresh button to press. When the connection is lost, the word **Live** changes to `Not connected, trying again`, and the page connects again by itself.
 
-After the board's own style or script changes, an open board loads the page again once so the new files take effect. It never reloads while you have a text field focused; the next update tries again.
+After a page's own style or script changes, an open board or task page loads the page again once so the new files take effect. It never reloads while you have a text field focused; the next update tries again.
 
 ## Stop the board
 

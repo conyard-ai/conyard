@@ -1,7 +1,7 @@
 //! The task panel: header, contract, attempts, checks, diff and log (docs/UI.md).
 //! Pure view models from `story::Story`; templates do the escaping.
 
-use crate::view::{checks, diff, parts};
+use crate::view::{build, checks, diff, parts};
 use askama::Template;
 use conyard_engine::{
     grades::{self, Grade},
@@ -304,12 +304,14 @@ fn model(story: &Story) -> Panel {
 #[template(path = "panel.html")]
 struct Page<'a> {
     panel: &'a Panel,
+    build: &'static str,
 }
 
 #[derive(Template)]
 #[template(path = "parts/panel_live.html")]
 struct Live<'a> {
     panel: &'a Panel,
+    build: &'static str,
 }
 
 #[derive(Template)]
@@ -333,17 +335,23 @@ pub fn refused(id: i64, why: &str) -> Result<String, String> {
 /// The whole panel page, for a normal browser load.
 pub fn page(story: &Story) -> Result<String, String> {
     let panel = model(story);
-    Page { panel: &panel }
-        .render()
-        .map_err(|e| format!("cannot render the task panel: {e}"))
+    Page {
+        panel: &panel,
+        build: build::panel_build(),
+    }
+    .render()
+    .map_err(|e| format!("cannot render the task panel: {e}"))
 }
 
 /// Only the contents of `#live-story`, for a live update.
 pub fn live(story: &Story) -> Result<String, String> {
     let panel = model(story);
-    Live { panel: &panel }
-        .render()
-        .map_err(|e| format!("cannot render the live task panel: {e}"))
+    Live {
+        panel: &panel,
+        build: build::panel_build(),
+    }
+    .render()
+    .map_err(|e| format!("cannot render the live task panel: {e}"))
 }
 
 /// A plain 404 page for an unknown or badly written task id.
