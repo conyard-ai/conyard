@@ -42,10 +42,21 @@ fn card(id: i64, state: State, goal: &str) -> Card {
 }
 
 fn worker(name: &str, local: bool, state: &'static str, task: Option<i64>) -> WorkerInfo {
+    worker_kind(name, local, false, state, task)
+}
+
+/// A worker with its kind of agent set, for the symbol on its line.
+fn worker_kind(
+    name: &str,
+    local: bool,
+    own_agent: bool,
+    state: &'static str,
+    task: Option<i64>,
+) -> WorkerInfo {
     WorkerInfo {
         name: name.into(),
         local,
-        own_agent: false,
+        own_agent,
         state,
         tasks: task.into_iter().collect(),
     }
@@ -110,9 +121,61 @@ fn worker_line_shows_name_tier_state_and_task() {
     };
     for (w, h) in [(160, 40), (80, 24)] {
         let strip = screen(w, h, &data, None);
-        assert!(strip.contains("local-w local working #42"));
-        assert!(strip.contains("host-w hosted idle -"));
+        assert!(strip.contains("↗ local-w local working #42"));
+        assert!(strip.contains("↗ host-w hosted idle -"));
     }
+}
+
+#[test]
+fn worker_line_marks_its_kind_before_the_name() {
+    let own_only = Overview {
+        cards: Vec::new(),
+        workers: vec![worker_kind("own-w", true, true, "working", Some(7))],
+    };
+    let text = screen(160, 40, &own_only, None);
+    assert!(text.contains("◆ own-w local working #7"), "{text}");
+    assert!(!text.contains('↗'), "{text}");
+    assert!(!text.contains("◆ own agent"), "{text}");
+    let other_only = Overview {
+        cards: Vec::new(),
+        workers: vec![worker("host-w", false, "idle", None)],
+    };
+    let text = screen(160, 40, &other_only, None);
+    assert!(text.contains("↗ host-w hosted idle -"), "{text}");
+    assert!(!text.contains('◆'), "{text}");
+    assert!(!text.contains("↗ other program"), "{text}");
+}
+
+#[test]
+fn worker_line_ends_with_a_legend_when_both_kinds_run() {
+    let data = Overview {
+        cards: Vec::new(),
+        workers: vec![
+            worker_kind("own-w", true, true, "working", Some(7)),
+            worker("host-w", false, "idle", None),
+        ],
+    };
+    let text = screen(200, 40, &data, None);
+    assert!(text.contains("◆ own-w local working #7"), "{text}");
+    assert!(text.contains("↗ host-w hosted idle -"), "{text}");
+    assert!(text.contains("· ◆ own agent  ↗ other program"), "{text}");
+}
+
+#[test]
+fn worker_line_keeps_its_marks_in_a_narrow_window() {
+    let data = Overview {
+        cards: Vec::new(),
+        workers: vec![
+            worker_kind("own-w", true, true, "working", Some(7)),
+            worker("host-w", false, "idle", None),
+        ],
+    };
+    let text = screen(40, 6, &data, None);
+    assert!(text.contains('◆') && text.contains('↗'), "{text}");
+    assert!(
+        text.lines().all(|l| l.chars().all(|c| !c.is_control())),
+        "{text}"
+    );
 }
 
 #[test]
