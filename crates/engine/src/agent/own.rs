@@ -386,7 +386,8 @@ fn known(talk: &[Message]) -> Known {
                 match name {
                     Some(CHECK) => {
                         let raw = result.strip_suffix(UNCHANGED).unwrap_or(result);
-                        let passed = raw == PASSED || raw == CLEAN;
+                        // The untouched code is no result, so it does not count as passed.
+                        let passed = raw == PASSED;
                         state.last = Some((passed, raw.to_string()));
                         state.changed = false;
                     }
@@ -776,6 +777,7 @@ mod tests {
         assert_eq!(ends(vec![read(), check(), edit()]), Stop::Finished);
         assert_eq!(ends(vec![edit(), check()]), Stop::Time);
         assert_eq!(ends(vec![edit()]), Stop::Time);
+        assert_eq!(ends(vec![check()]), Stop::Time);
     }
 
     #[test]
