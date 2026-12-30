@@ -18,6 +18,7 @@ There is no release yet. Everything so far is collected under Unreleased and bec
 - `conyard show` lists the latest steps of a running task and what to look at closer in a proven one. ([#94], [#144])
 - A project can name commands that tidy the code before the checks, such as a formatter. ([#148])
 - Conyard runs on Linux as well as macOS. ([#83])
+- Only a few checks run at the same moment on one computer, and `[work]` in the settings says how many. ([#526])
 - A guide for common messages. ([#202])
 
 **GitHub**
@@ -98,3 +99,4 @@ There is no release yet. Everything so far is collected under Unreleased and bec
 [#263]: https://github.com/conyard-ai/conyard/issues/263
 [#322]: https://github.com/conyard-ai/conyard/issues/322
 [#393]: https://github.com/conyard-ai/conyard/issues/393
+[#526]: https://github.com/conyard-ai/conyard/issues/526

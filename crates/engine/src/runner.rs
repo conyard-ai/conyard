@@ -14,7 +14,11 @@ use std::{
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::Stdio,
-    sync::mpsc::{self, RecvTimeoutError},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+        mpsc::{self, RecvTimeoutError},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -122,6 +126,8 @@ pub struct OpenCode<'a> {
     /// What must not leave the attempt: hidden in everything the agent says.
     pub secrets: Secrets,
     pub told_to_stop: &'a (dyn Fn() -> bool + Sync),
+    /// Milliseconds the checks waited for a place. They are no time of the agent.
+    pub waited: Arc<AtomicU64>,
 }
 
 /// Where the agent's processes are listed while it runs.
@@ -210,11 +216,13 @@ impl OpenCode<'_> {
         });
 
         let (start, mut heard, mut looked) = (Instant::now(), Instant::now(), Instant::now());
+        let waited = || Duration::from_millis(self.waited.load(Ordering::Relaxed));
+        let (waited_before, mut waited_when_heard) = (waited(), waited());
         let mut exit = None;
         let stop = loop {
             match lines.recv_timeout(Duration::from_millis(100)) {
                 Ok(line) => {
-                    heard = Instant::now();
+                    (heard, waited_when_heard) = (Instant::now(), waited());
                     let line = self.secrets.hide(&line);
                     let _ = writeln!(log, "{line}");
                     if let Some(stop) = progress.read(&line) {
@@ -238,10 +246,10 @@ impl OpenCode<'_> {
             if (self.told_to_stop)() {
                 break Stop::Told;
             }
-            if start.elapsed() > self.time_limit {
+            if start.elapsed() > self.time_limit + (waited() - waited_before) {
                 break Stop::Time;
             }
-            if heard.elapsed() > self.silence {
+            if heard.elapsed() > self.silence + (waited() - waited_when_heard) {
                 break Stop::Silence;
             }
         };

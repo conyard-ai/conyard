@@ -11,6 +11,7 @@ use crate::{
     refusal::Refusal,
     runner::{self, LocalProvider, OpenCode, Progress, Reply, Stop},
     settings::{self, Cli, Settings, Worker},
+    slots::Slots,
     verify::{Accepted, Verdict, Verifier},
     workspace::Workspace,
 };
@@ -44,6 +45,16 @@ impl Place {
             conyard_home,
             settings,
         })
+    }
+
+    /// The places in which checks may run, shared by every Conyard with this folder.
+    pub fn slots<'a>(&self, told_to_stop: &'a (dyn Fn() -> bool + Sync)) -> Slots<'a> {
+        Slots {
+            dir: self.conyard_home.join("slots"),
+            places: self.settings.work.checks_at_once,
+            told_to_stop,
+            waited: Default::default(),
+        }
     }
 
     /// The named worker, or the first one that can run tasks. Never swaps silently.
@@ -235,6 +246,7 @@ pub fn agent<'a>(
         log_dir: run_dir.into(),
         secrets,
         told_to_stop,
+        waited: Default::default(),
     };
     Ok((agent, socket))
 }
@@ -278,7 +290,8 @@ pub fn execute(
         &project.base_sha,
     )?;
     let mut progress = Progress::default();
-    let outcome = attempt(
+    let slots = place.slots(told_to_stop);
+    let outcome = match attempt(
         &Job {
             ws: &ws,
             place,
@@ -288,9 +301,14 @@ pub fn execute(
             run_dir: &run_dir,
             step,
             told_to_stop,
+            slots: &slots,
         },
         &mut progress,
-    )?;
+    ) {
+        // Told to stop while the checks waited for a place.
+        Err(_) if told_to_stop() => Err(Halt::Told),
+        other => other?,
+    };
     let reason = match &outcome {
         Ok(_) => None,
         Err(Halt::Ask(why)) | Err(Halt::Later(why)) => Some(why.as_str()),
@@ -348,6 +366,7 @@ pub fn check(dir: &Path) -> Result<bool, String> {
         &place.home,
         &files,
         &ws.root.join("check-tmp"),
+        &place.slots(&crate::work::stopping),
     )?;
     println!("{}", report.output.trim_end());
     let passed = report
@@ -380,6 +399,7 @@ struct Job<'a> {
     run_dir: &'a Path,
     step: &'a dyn Fn(State) -> Result<(), String>,
     told_to_stop: &'a (dyn Fn() -> bool + Sync),
+    slots: &'a Slots<'a>,
 }
 
 /// The outer error is Conyard's own; the inner one is why there is no result.
@@ -400,7 +420,8 @@ fn attempt(job: &Job, progress: &mut Progress) -> Result<Result<Accepted, Halt>,
         baseline.tests.len()
     );
 
-    let (agent, socket) = agent(job.place, job.ws, job.worker, job.run_dir, job.told_to_stop)?;
+    let (mut agent, socket) = agent(job.place, job.ws, job.worker, job.run_dir, job.told_to_stop)?;
+    agent.waited = job.slots.waited.clone();
     let verifier = Verifier {
         ws: job.ws,
         config: job.config,
@@ -409,6 +430,7 @@ fn attempt(job: &Job, progress: &mut Progress) -> Result<Result<Accepted, Halt>,
         baseline: &baseline,
         run_dir: job.run_dir,
         secrets: &agent.secrets,
+        slots: job.slots,
     };
     let config = runner::opencode_config(&job.worker.model);
     // Checks run on a copy, so what they write never lands in the result.
@@ -430,7 +452,7 @@ fn attempt(job: &Job, progress: &mut Progress) -> Result<Result<Accepted, Halt>,
                 }],
             });
         }
-        check::run(job.config, &job.place.home, &copy, &tmp)
+        check::run(job.config, &job.place.home, &copy, &tmp, job.slots)
     };
 
     let mut prompt = first_prompt(job)?;
@@ -506,7 +528,7 @@ fn later_reason(stop: &Stop, progress: &Progress) -> Option<String> {
 fn baseline(job: &Job) -> Result<Report, String> {
     let files = job.ws.fresh(None)?;
     let tmp = job.ws.root.join("check-tmp");
-    let report = check::run(job.config, &job.place.home, &files, &tmp)?;
+    let report = check::run(job.config, &job.place.home, &files, &tmp, job.slots)?;
     let _ = fs::write(job.run_dir.join("check-baseline.log"), &report.output);
     Ok(report)
 }
@@ -975,6 +997,7 @@ mod tests {
             run_dir: root,
             step: &step,
             told_to_stop: &told,
+            slots: &place.slots(&told),
         };
         first_prompt(&job)
     }

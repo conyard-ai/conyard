@@ -6,6 +6,7 @@ use crate::{
     intake::{Contract, TaskKind},
     project::{Config, TestFormat, globs},
     secrets::Secrets,
+    slots::Slots,
     workspace::{Change, Workspace, link_stays_inside},
 };
 use std::{
@@ -24,6 +25,8 @@ pub struct Verifier<'a> {
     pub run_dir: &'a Path,
     /// The login the agent was lent.
     pub secrets: &'a Secrets,
+    /// The places in which checks may run.
+    pub slots: &'a Slots<'a>,
 }
 
 pub enum Verdict {
@@ -206,7 +209,7 @@ impl Verifier<'_> {
 
     fn check(&self, files: &Path, name: &str) -> Result<Report, String> {
         let tmp = self.ws.root.join("check-tmp");
-        let report = check::run(self.config, self.home, files, &tmp)?;
+        let report = check::run(self.config, self.home, files, &tmp, self.slots)?;
         let _ = fs::write(
             self.run_dir.join(format!("check-{name}.log")),
             &report.output,
