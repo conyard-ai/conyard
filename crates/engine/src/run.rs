@@ -1,6 +1,7 @@
 //! One attempt at one task, from the untouched code to a verdict.
 
 use crate::{
+    agent::Agent,
     check::{self, Report},
     intake::{Contract, TaskKind},
     keystore::KeyStore,
@@ -10,6 +11,7 @@ use crate::{
     queue::{Claim, Queue, State},
     refusal::Refusal,
     runner::{self, LocalProvider, OpenCode, Progress, Reply, Stop},
+    secrets::Secrets,
     settings::{self, Cli, Settings, Worker},
     slots::Slots,
     verify::{Accepted, Verdict, Verifier},
@@ -423,17 +425,40 @@ fn attempt(job: &Job, progress: &mut Progress) -> Result<Result<Accepted, Halt>,
 
     let (mut agent, socket) = agent(job.place, job.ws, job.worker, job.run_dir, job.told_to_stop)?;
     agent.waited = job.slots.waited.clone();
+    let config = runner::opencode_config(&job.worker.model);
+    turns(
+        job,
+        &agent,
+        &agent.secrets,
+        &baseline,
+        &socket,
+        &config,
+        progress,
+    )
+}
+
+/// The turns of one attempt with any agent that can start and go on.
+/// The outer error is Conyard's own; the inner one is why there is no result.
+fn turns(
+    job: &Job,
+    agent: &dyn Agent,
+    secrets: &Secrets,
+    baseline: &Report,
+    socket: &Path,
+    config: &str,
+    progress: &mut Progress,
+) -> Result<Result<Accepted, Halt>, String> {
+    let ask = |why: String| Ok(Err(Halt::Ask(why)));
     let verifier = Verifier {
         ws: job.ws,
         config: job.config,
         contract: job.contract,
         home: &job.place.home,
-        baseline: &baseline,
+        baseline,
         run_dir: job.run_dir,
-        secrets: &agent.secrets,
+        secrets,
         slots: job.slots,
     };
-    let config = runner::opencode_config(&job.worker.model);
     // Checks run on a copy, so what they write never lands in the result.
     let answer = || {
         let copy = job.ws.snapshot("asked")?;
@@ -462,15 +487,9 @@ fn attempt(job: &Job, progress: &mut Progress) -> Result<Result<Accepted, Halt>,
         if turn > 0 {
             (job.step)(State::Running)?;
         }
-        job.ws.install_agent_config(&config)?;
+        job.ws.install_agent_config(config)?;
         println!("{} is working (turn {}).", job.worker.model, turn + 1);
-        let stop = check::serve(&socket, answer, || {
-            if turn == 0 {
-                agent.start(&prompt, progress)
-            } else {
-                agent.resume(&prompt, progress)
-            }
-        })??;
+        let stop = check::serve(socket, answer, || call(agent, turn, &prompt, progress))??;
         if stop != Stop::Finished {
             // Unfinished work is kept, but never offered as a result.
             verifier.keep_unfinished();
@@ -506,6 +525,20 @@ fn attempt(job: &Job, progress: &mut Progress) -> Result<Result<Accepted, Halt>,
     ask(format!(
         "{last}\nThe agent's last words, not checked: {said}"
     ))
+}
+
+/// Turn one starts; turn two goes on in the session it opened.
+fn call(
+    agent: &dyn Agent,
+    turn: usize,
+    prompt: &str,
+    progress: &mut Progress,
+) -> Result<Stop, String> {
+    if turn == 0 {
+        agent.start(prompt, progress)
+    } else {
+        agent.resume(prompt, progress)
+    }
 }
 
 /// Sorts a stop into a connection problem to retry later, or nothing to postpone.
@@ -1184,6 +1217,62 @@ mod tests {
         assert_eq!(
             p.choose_or_later(None, |_| Reply::NotSetUp).unwrap_err(),
             why
+        );
+    }
+
+    #[test]
+    fn turn_one_starts_and_turn_two_goes_on_in_the_same_session() {
+        use std::cell::RefCell;
+
+        struct Fake {
+            calls: RefCell<Vec<(String, String, Option<String>)>>,
+        }
+
+        impl Agent for Fake {
+            fn start(&self, prompt: &str, progress: &mut Progress) -> Result<Stop, String> {
+                progress.session = Some("same-session".into());
+                self.calls.borrow_mut().push((
+                    "start".into(),
+                    prompt.into(),
+                    progress.session.clone(),
+                ));
+                Ok(Stop::Finished)
+            }
+
+            fn resume(&self, prompt: &str, progress: &mut Progress) -> Result<Stop, String> {
+                let session = progress
+                    .session
+                    .clone()
+                    .ok_or("there is no session to resume")?;
+                self.calls
+                    .borrow_mut()
+                    .push(("resume".into(), prompt.into(), Some(session)));
+                Ok(Stop::Finished)
+            }
+        }
+
+        let fake = Fake {
+            calls: RefCell::new(Vec::new()),
+        };
+        let mut progress = Progress::default();
+        assert_eq!(
+            call(&fake, 0, "first", &mut progress).unwrap(),
+            Stop::Finished
+        );
+        assert_eq!(
+            call(&fake, 1, "repair", &mut progress).unwrap(),
+            Stop::Finished
+        );
+        assert_eq!(
+            fake.calls.into_inner(),
+            vec![
+                ("start".into(), "first".into(), Some("same-session".into())),
+                (
+                    "resume".into(),
+                    "repair".into(),
+                    Some("same-session".into())
+                ),
+            ]
         );
     }
 }
