@@ -60,7 +60,7 @@ pub fn draw(frame: &mut Frame, data: &Overview, selected: Option<i64>) {
     if area.area() == 0 {
         return;
     }
-    frame.render_widget(Paragraph::new(workers(&data.workers)), area);
+    frame.render_widget(Paragraph::new(workers(data)), area);
     let body = Rect::new(
         area.x,
         area.y.saturating_add(2),
@@ -140,7 +140,10 @@ fn draw_column(
 
 /// One line: kind symbol, worker name, local or hosted, state, and current task.
 /// A short key at the end explains the symbols when more than one kind is on the line.
-fn workers(list: &[WorkerInfo]) -> String {
+/// While nothing runs or checks, the row below says why no queued task can start: at the
+/// end of the first one it would be cut off as soon as there are a few workers.
+fn workers(data: &Overview) -> String {
+    let list = &data.workers;
     if list.is_empty() {
         return "Workers: none".into();
     }
@@ -180,6 +183,25 @@ fn workers(list: &[WorkerInfo]) -> String {
         .collect();
     if shown.len() > 1 {
         s.push_str(&format!(" · {}", shown.join("  ")));
+    }
+    if !data
+        .cards
+        .iter()
+        .any(|c| matches!(c.state, State::Running | State::Checking))
+    {
+        let states = data
+            .cards
+            .iter()
+            .map(|c| (c.id, c.state))
+            .collect::<Vec<_>>();
+        let reasons = data
+            .cards
+            .iter()
+            .filter(|c| c.state == State::Queued)
+            .filter_map(|c| c.waits.as_ref().map(|r| (c.id, r.clone())))
+            .collect::<Vec<_>>();
+        s.push('\n');
+        s.push_str(&waits::idle_words(&waits::idle(&states, &reasons)));
     }
     s
 }
