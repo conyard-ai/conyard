@@ -59,7 +59,7 @@ fn resets_at(value: Option<&Value>) -> Option<i64> {
 
 /// Epoch milliseconds are converted to seconds, as in `usage`.
 fn unix(number: i64) -> i64 {
-    if number.abs() > 100_000_000_000 {
+    if number.unsigned_abs() > 100_000_000_000 {
         number / 1_000
     } else {
         number
@@ -68,8 +68,10 @@ fn unix(number: i64) -> i64 {
 
 /// Reads an RFC 3339 timestamp such as `2026-12-30T14:36:01.000Z`.
 fn timestamp(raw: &str) -> Option<i64> {
+    // Only plain signs, so that every place below is the beginning of a sign.
     let b = raw.as_bytes();
-    if b.len() < 20
+    if !raw.is_ascii()
+        || b.len() < 20
         || b[4] != b'-'
         || b[7] != b'-'
         || !matches!(b[10], b'T' | b't')
@@ -87,7 +89,9 @@ fn timestamp(raw: &str) -> Option<i64> {
     let at = rest.find(['Z', 'z', '+', '-'])?;
     let fraction = &rest[..at];
     if !fraction.is_empty()
-        && !(fraction.starts_with('.') && fraction[1..].bytes().all(|c| c.is_ascii_digit()))
+        && !(fraction.len() > 1
+            && fraction.starts_with('.')
+            && fraction[1..].bytes().all(|c| c.is_ascii_digit()))
     {
         return None;
     }
@@ -232,5 +236,22 @@ mod tests {
                 ("weekly", Some(6.0), Some(1_798_641_361)),
             ],
         );
+    }
+
+    #[test]
+    fn odd_times_are_unknown_and_never_a_crash() {
+        let at = |time: Value| {
+            let body = serde_json::json!({"rolling": {"percent": 1, "resetsAt": time}});
+            read(&body.to_string())[0].resets_at
+        };
+        for odd in [
+            "2026-12-30T14:36:0\u{e9}",
+            "\u{e9}026-12-30T14:36:01Z",
+            "2026-12-30T14:36:01.Z",
+        ] {
+            assert_eq!(at(odd.into()), None, "{odd}");
+        }
+        assert_eq!(at(i64::MIN.into()), Some(i64::MIN / 1_000));
+        assert_eq!(at(i64::MIN.to_string().into()), Some(i64::MIN / 1_000));
     }
 }
