@@ -18,6 +18,10 @@ pub struct CardView {
     pub id: i64,
     pub priority: i64,
     pub goal: String,
+    /// The goal split into plain text and code, for the card's title.
+    pub goal_parts: Vec<Part>,
+    /// The goal without its backticks, for the title and the hidden preview.
+    pub goal_plain: String,
     pub project: String,
     pub issue: Option<u64>,
     pub state: &'static str,
@@ -115,6 +119,62 @@ fn short(reason: &str) -> String {
     format!("{}…", cut.trim_end())
 }
 
+/// One piece of a goal: plain text, or code that was between two backticks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Part {
+    pub text: String,
+    pub code: bool,
+}
+
+fn push_plain(parts: &mut Vec<Part>, text: &mut String) {
+    if !text.is_empty() {
+        parts.push(Part {
+            text: std::mem::take(text),
+            code: false,
+        });
+    }
+}
+
+/// Splits a goal into plain text and code. Text between two backticks on the
+/// same line is code. A lone backtick, and an empty pair of two backticks in a
+/// row, stay as plain text with their backticks.
+pub fn split_goal(goal: &str) -> Vec<Part> {
+    let mut parts = Vec::new();
+    let mut text = String::new();
+    let mut rest = goal;
+    while let Some(open) = rest.find('`') {
+        let after = &rest[open + 1..];
+        let line = after.split('\n').next().unwrap_or("");
+        match line.find('`') {
+            Some(close) if close > 0 => {
+                text.push_str(&rest[..open]);
+                push_plain(&mut parts, &mut text);
+                parts.push(Part {
+                    text: line[..close].to_string(),
+                    code: true,
+                });
+                rest = &after[close + 1..];
+            }
+            Some(_) => {
+                text.push_str(&rest[..open + 2]);
+                rest = &after[1..];
+            }
+            None => {
+                text.push_str(&rest[..open + 1]);
+                rest = after;
+            }
+        }
+    }
+    text.push_str(rest);
+    push_plain(&mut parts, &mut text);
+    parts
+}
+
+/// The goal as plain words: the code parts without their backticks.
+pub fn plain_goal(parts: &[Part]) -> String {
+    parts.iter().map(|part| part.text.as_str()).collect()
+}
+
 /// Elapsed running time as "2m 14s".
 pub fn format_time(seconds: u64) -> String {
     format!("{}m {:02}s", seconds / 60, seconds % 60)
@@ -181,6 +241,8 @@ pub fn from_card(card: &overview::Card) -> CardView {
             card.tokens_in, card.tokens_out
         )
     };
+    let goal_parts = split_goal(&card.goal);
+    let goal_plain = plain_goal(&goal_parts);
     let (area, all_kinds) = sort_labels(&card.labels);
     let area_href = area.as_deref().map(area_href);
     let kinds = all_kinds.iter().take(2).cloned().collect();
@@ -194,6 +256,8 @@ pub fn from_card(card: &overview::Card) -> CardView {
         id: card.id,
         priority: card.priority,
         goal: card.goal.clone(),
+        goal_parts,
+        goal_plain,
         project: card.project.clone(),
         issue: card.issue,
         state: card.state.name(),

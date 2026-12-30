@@ -1,12 +1,12 @@
-<article class="card" data-id="{{ card.id }}" data-state="{{ card.state }}" data-area="{{ card.area.as_deref().unwrap_or_default() }}" aria-label="Task {{ card.id }}, P{{ card.priority }}, {{ card.goal }}, {{ card.project }}{% match card.worker %}{% when Some with (w) %}, {{ w }}{% when None %}{% endmatch %}">
+<article class="card" data-id="{{ card.id }}" data-state="{{ card.state }}" data-area="{{ card.area.as_deref().unwrap_or_default() }}" aria-label="Task {{ card.id }}, P{{ card.priority }}, {{ card.goal_plain }}, {{ card.project }}{% match card.worker %}{% when Some with (w) %}, {{ w }}{% when None %}{% endmatch %}">
   <div class="card-top">
     <i class="dot{% if card.working %} dot--live{% endif %}" aria-hidden="true"></i><span class="visually-hidden">{{ card.label }}</span>
     <span class="id">#{{ card.id }}</span>
     <span class="pri p{{ card.priority }}">P{{ card.priority }}</span>
   </div>
-  <a class="card-open" href="/tasks/{{ card.id }}"><span class="goal">{{ card.goal }}</span></a>
+  <a class="card-open" href="/tasks/{{ card.id }}"><span class="goal">{% for part in card.goal_parts %}{% if part.code %}<code>{{ part.text }}</code>{% else %}{{ part.text }}{% endif %}{% endfor %}</span></a>
   <div class="preview" hidden>
-    <div class="preview-row" data-field="Goal">{{ card.goal }}</div>
+    <div class="preview-row" data-field="Goal">{{ card.goal_plain }}</div>
     <div class="preview-row" data-field="Done when">{{ card.done_when }}</div>
     <div class="preview-row" data-field="Time">{{ card.preview_time }}</div>
     <div class="preview-row" data-field="Attempt">{{ card.preview_attempt }}</div>
