@@ -50,8 +50,12 @@ impl Home {
 }
 
 fn add(queue: &mut Queue, key: &str) -> i64 {
+    add_contract(queue, key, "")
+}
+
+fn add_contract(queue: &mut Queue, key: &str, extra: &str) -> i64 {
     let contract = Contract::parse(&format!(
-        "goal='g'\ndone_when='d'\nkind='code'\npaths=['{key}']"
+        "goal='g'\ndone_when='d'\nkind='code'\npaths=['{key}']\n{extra}"
     ))
     .unwrap();
     queue
@@ -188,6 +192,26 @@ fn empty_queue_keeps_its_message_without_open_and_says_no_open_tasks_with_it() {
         "No tasks yet. Add one with: conyard add task.toml\n"
     );
     assert_eq!(home.conyard(&["list", "--open"]), "No open tasks.\n");
+}
+
+#[test]
+fn show_says_what_a_queued_task_waits_for() {
+    let home = Home::new();
+    let mut queue = home.queue();
+    let issue = add_contract(&mut queue, "issue.rs", "after=[12]\n");
+    let free = add_contract(&mut queue, "worker.rs", "");
+    let running = in_state(&mut queue, State::Running);
+    drop(queue);
+
+    let out = home.conyard(&["show", &issue.to_string()]);
+    assert!(out.lines().any(|l| l == "Waits for  issue #12"), "{out}");
+    let out = home.conyard(&["show", &free.to_string()]);
+    assert!(
+        out.lines().any(|l| l == "Waits for  a free worker"),
+        "{out}"
+    );
+    let out = home.conyard(&["show", &running.to_string()]);
+    assert!(!out.contains("Waits for"), "{out}");
 }
 
 fn stop(queue: &mut Queue, key: &str, why: &str) -> i64 {

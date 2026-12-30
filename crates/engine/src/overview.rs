@@ -107,7 +107,7 @@ pub fn read(conyard_home: &Path) -> Result<Overview, String> {
 }
 
 /// Source keys of merged github issues, grouped by their project path.
-fn merged_issues(
+pub(crate) fn merged_issues(
     queue: Option<&Queue>,
     summaries: &[queue::Summary],
 ) -> HashMap<String, Vec<String>> {
@@ -126,7 +126,7 @@ fn merged_issues(
 
 /// Asks `waits::reasons` for each project's queued tasks with the merged github
 /// issues of that project, and indexes the reasons by task id.
-fn wait_reasons(
+pub(crate) fn wait_reasons(
     tasks: &[queue::Task],
     merged: &HashMap<String, Vec<String>>,
     at: i64,
