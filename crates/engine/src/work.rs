@@ -7,7 +7,10 @@ use crate::{
     process::{self, Family},
     project::Project,
     publish,
-    queue::{Blocked, Claim, Ending, New, Owner, Queue, RENEW, State, Task, Unfinished},
+    queue::{
+        Blocked, Claim, Ending, LEASE_S, New, Owner, Queue, RENEW, RenewError, State, Task,
+        Unfinished,
+    },
     run::{self, Halt, Place},
     runner,
     workspace::{Workspace, git},
@@ -838,7 +841,7 @@ fn end_attempt_with(
     let ended = save_with_retry(
         queue,
         |queue| {
-            queue.renew(claim).and_then(|()| {
+            queue.renew(claim).map_err(String::from).and_then(|_| {
                 let tokens_in = progress.map(|p| p.tokens_in);
                 let tokens_out = progress.map(|p| p.tokens_out);
                 let session = progress.and_then(|p| p.session.as_deref());
@@ -896,23 +899,58 @@ fn end_attempt_with(
         .map_err(|why| Blocked::Ask(format!("NEEDS YOU: {why}")))
 }
 
+/// How often to look at the lease. More often than `RENEW`, so `conyard cancel` is quick.
+const LOOK: Duration = Duration::from_millis(100);
+
 fn keep_alive(place: &Place, claim: &Claim, lost: &AtomicBool, done: &AtomicBool) {
     let mut queue = None;
-    let mut last = Instant::now();
+    keep_alive_with(
+        lost,
+        done,
+        || {
+            if queue.is_none() {
+                queue = Queue::open(&place.conyard_home).ok();
+            }
+            match &mut queue {
+                Some(q) => q.renew(claim),
+                None => Err(RenewError::Unavailable(
+                    "cannot open the task database".into(),
+                )),
+            }
+        },
+        unix_now,
+        thread::sleep,
+    );
+}
+
+/// Keeps renewing while `done` is false. A claim the queue no longer owns stops the
+/// attempt at once; when the database cannot be reached, keep trying until the lease
+/// that was renewed last has run out. Pure when `renew`, `now` and `wait` are.
+fn keep_alive_with(
+    lost: &AtomicBool,
+    done: &AtomicBool,
+    mut renew: impl FnMut() -> Result<i64, RenewError>,
+    now: impl Fn() -> i64,
+    mut wait: impl FnMut(Duration),
+) {
+    let mut lease_until = now() + LEASE_S;
+    let mut since = Duration::ZERO;
     while !done.load(Ordering::Relaxed) {
-        thread::sleep(Duration::from_millis(100));
-        // Looking more often than renewing makes `conyard cancel` quick.
-        if last.elapsed() < RENEW / 5 {
+        wait(LOOK);
+        since += LOOK;
+        if since < RENEW / 5 {
             continue;
         }
-        last = Instant::now();
-        if queue.is_none() {
-            queue = Queue::open(&place.conyard_home).ok();
-        }
-        if let Some(q) = &mut queue
-            && q.renew(claim).is_err()
-            && !done.load(Ordering::Relaxed)
-        {
+        since = Duration::ZERO;
+        let stop = match renew() {
+            Ok(until) => {
+                lease_until = until;
+                false
+            }
+            Err(RenewError::Lost(_)) => true,
+            Err(RenewError::Unavailable(_)) => now() >= lease_until,
+        };
+        if stop && !done.load(Ordering::Relaxed) {
             lost.store(true, Ordering::Relaxed);
             return;
         }
@@ -1288,7 +1326,7 @@ pub fn decide(id: i64, to: State, why: Option<&str>) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::settings::Settings;
-    use std::{fs::File, path::PathBuf, time::UNIX_EPOCH};
+    use std::{cell::Cell, fs::File, path::PathBuf, time::UNIX_EPOCH};
 
     const OLD: Duration = Duration::from_secs(31 * 24 * 60 * 60);
     const RECENT: Duration = Duration::from_secs(2 * 24 * 60 * 60);
@@ -2701,5 +2739,110 @@ mod tests {
         }
         assert!(!cannot_save("attempt 1 of task 2 no longer counts"));
         assert!(cannot_save("the task database failed: database is locked"));
+    }
+
+    /// Runs keep_alive with a clock that moves `tick_s` seconds per look, and ends
+    /// the attempt after `looks` looks so no test waits for real time.
+    fn keeping_alive(
+        mut renew: impl FnMut() -> Result<i64, RenewError>,
+        looks: usize,
+        tick_s: i64,
+    ) -> (bool, bool, usize) {
+        let (lost, done) = (AtomicBool::new(false), AtomicBool::new(false));
+        let clock = Cell::new(1000);
+        let mut left = looks;
+        let mut calls = 0;
+        keep_alive_with(
+            &lost,
+            &done,
+            || {
+                calls += 1;
+                renew()
+            },
+            || clock.get(),
+            |_| {
+                clock.set(clock.get() + tick_s);
+                left -= 1;
+                if left == 0 {
+                    done.store(true, Ordering::Relaxed);
+                }
+            },
+        );
+        (
+            lost.load(Ordering::Relaxed),
+            done.load(Ordering::Relaxed),
+            calls,
+        )
+    }
+
+    #[test]
+    fn a_cancelled_claim_stops_the_attempt_at_the_first_look() {
+        let mut f = Fixture::new();
+        let id = f.add("cancelled");
+        let c = f.claim(id);
+        f.queue.decide(id, State::Cancelled, None).unwrap();
+        // Twenty looks with no clock advance: the lease has not run out.
+        let (lost, done, calls) = keeping_alive(|| f.queue.renew(&c), 25, 0);
+        assert!(lost && !done);
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn one_failed_renewal_followed_by_a_good_one_changes_nothing() {
+        let mut calls = 0;
+        let (lost, done, renews) = keeping_alive(
+            || {
+                calls += 1;
+                if calls == 1 {
+                    Err(RenewError::Unavailable(
+                        "the task database failed: locked".into(),
+                    ))
+                } else {
+                    Ok(1000 + calls * 20 + LEASE_S)
+                }
+            },
+            95,
+            1,
+        );
+        assert!(!lost && done, "the attempt goes on");
+        assert_eq!(renews, 4);
+    }
+
+    #[test]
+    fn failed_renewals_until_the_lease_ends_stop_the_attempt() {
+        let (lost, done, calls) = keeping_alive(
+            || {
+                Err(RenewError::Unavailable(
+                    "the task database failed: locked".into(),
+                ))
+            },
+            100,
+            1,
+        );
+        // The first try at 1020 goes on; at 1040 the lease is over and it stops.
+        assert!(lost && !done);
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn only_the_last_renewed_lease_decides_when_failures_stop_it() {
+        let mut calls = 0;
+        let (lost, done, renews) = keeping_alive(
+            || {
+                calls += 1;
+                if calls == 1 {
+                    Ok(1080)
+                } else {
+                    Err(RenewError::Unavailable(
+                        "the task database failed: locked".into(),
+                    ))
+                }
+            },
+            100,
+            1,
+        );
+        // The last good renewal set the lease until 1080; failures stop it there.
+        assert!(lost && !done);
+        assert_eq!(renews, 4);
     }
 }
