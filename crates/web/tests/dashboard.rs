@@ -215,7 +215,7 @@ async fn whole_board() {
     assert!(board.starts_with("HTTP/1.1 200 OK"), "{board}");
     let html = board.split_once("\r\n\r\n").unwrap().1;
     let head = &html[html.find("<span class=\"head-counts\">").unwrap()
-        ..html.find("<div id=\"live\">").unwrap()];
+        ..html.find("<div class=\"board\"").unwrap()];
     for count in ["1 running", "1 need you", "1 ready for review"] {
         assert!(head.contains(count), "{head}");
     }
