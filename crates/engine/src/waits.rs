@@ -111,12 +111,16 @@ pub enum Kind {
     Held,
 }
 
-/// Say why nothing in the queue can start, from `tasks` and the `reasons` of its
-/// queued tasks, in the order: reviews, no task, known waits, unknown.
-pub fn idle(tasks: &[queue::Task], reasons: &[(i64, Reason)]) -> Idle {
-    let review = tasks.iter().filter(|t| t.state == State::Review).count();
+/// Say why nothing in the queue can start, from the id and state of every task
+/// and the `reasons` of its queued tasks, in the order: reviews, no task, known
+/// waits, unknown.
+pub fn idle(tasks: &[(i64, State)], reasons: &[(i64, Reason)]) -> Idle {
+    let review = tasks
+        .iter()
+        .filter(|(_, state)| *state == State::Review)
+        .count();
     if reasons.iter().any(|(_, reason)| {
-        matches!(reason, Reason::Held(holder, _) if tasks.iter().any(|t| t.id == *holder && t.state == State::Review))
+        matches!(reason, Reason::Held(holder, _) if tasks.iter().any(|(id, state)| *id == *holder && *state == State::Review))
     }) {
         return Idle::Reviews(review);
     }
@@ -334,7 +338,8 @@ mod tests {
 
     fn idle_of(tasks: &[queue::Task]) -> Idle {
         let r = reasons(tasks, &[], 100);
-        idle(tasks, &r)
+        let states = tasks.iter().map(|t| (t.id, t.state)).collect::<Vec<_>>();
+        idle(&states, &r)
     }
 
     #[test]

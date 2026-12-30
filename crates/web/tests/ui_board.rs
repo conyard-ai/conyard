@@ -975,3 +975,50 @@ fn the_strip_groups_workers_by_origin_and_has_no_legend() {
     assert!(!html.contains(own_heading), "{html}");
     assert!(html.contains(&chip("other-w")), "{html}");
 }
+
+#[test]
+fn the_quiet_strip_line_says_why_no_worker_is_working() {
+    let quiet = |data: &overview::Overview| board::page(data).unwrap();
+
+    let mut held = card(302, queue::State::Queued);
+    held.waits = Some(waits::Reason::Held(301, "src/x.rs".into()));
+    let mut reviews = vec![card(301, queue::State::Review), held];
+    for id in 303..305 {
+        reviews.push(card(id, queue::State::Review));
+    }
+    let data = overview::Overview {
+        cards: reviews.clone(),
+        workers: Vec::new(),
+    };
+    let reason =
+        "<p class=\"worker-strip__quiet\">No worker is working: 3 results wait for your review</p>";
+    assert!(quiet(&data).contains(reason), "{}", quiet(&data));
+    assert!(board::live(&data).unwrap().contains(reason));
+
+    let none = overview::Overview {
+        cards: Vec::new(),
+        workers: Vec::new(),
+    };
+    let empty =
+        "<p class=\"worker-strip__quiet\">No worker is working: No task is ready to start</p>";
+    assert!(quiet(&none).contains(empty), "{}", quiet(&none));
+
+    reviews.push(card(310, queue::State::Running));
+    let running = overview::Overview {
+        cards: reviews,
+        workers: vec![overview::WorkerInfo {
+            name: "local-w".into(),
+            local: true,
+            own_agent: true,
+            reviews_only: false,
+            state: "working",
+            tasks: vec![310],
+        }],
+    };
+    let html = quiet(&running);
+    assert!(!html.contains("No worker is working"), "{html}");
+    assert!(
+        html.contains("<p class=\"worker-tile__now\">#310</p>"),
+        "{html}"
+    );
+}

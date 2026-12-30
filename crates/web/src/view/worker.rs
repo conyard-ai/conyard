@@ -157,6 +157,8 @@ pub struct Strip<'a> {
     pub summary: String,
     /// The headed groups of other workers, leaving out an empty one.
     pub groups: Vec<Group<'a>>,
+    /// One plain line why no worker is working, or `None` while a worker works.
+    pub idle: Option<String>,
 }
 
 /// Group order of the chips inside the fold: idle, cooling down, then off.
@@ -221,6 +223,7 @@ pub fn strip<'a>(workers: Vec<Worker<'a>>) -> Strip<'a> {
         tiles,
         summary: summary(&workers),
         groups: groups(&workers),
+        idle: None,
     }
 }
 
