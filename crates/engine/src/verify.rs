@@ -487,7 +487,9 @@ impl Verifier<'_> {
 /// the new one has no test module. It reads lines, not Rust: the module starts at the last
 /// `#[cfg(test)]` before a `mod` and ends at the first `}` that starts a line. Text that looks
 /// the same leads to a file that does not compile, so the tests count as "cannot run". A module
-/// name that appears twice could be a copy inside a text, so then nothing is taken over.
+/// name that appears twice, however it is spaced, could be a copy inside a text, so then nothing
+/// is taken over. This guards against mistakes. A test written to deceive can always tell old
+/// code from new, so a grade alone never replaces a look at the tests.
 fn old_code_new_tests(old: &str, new: &str) -> Option<String> {
     let module = |text: &str| {
         let (mut at, mut start, mut end) = (0, None, None);
@@ -505,8 +507,9 @@ fn old_code_new_tests(old: &str, new: &str) -> Option<String> {
         Some(start?..end?)
     };
     let tests = &new[module(new)?];
-    let name = tests.lines().nth(1)?.trim_end_matches(['{', ' ', '\r']);
-    if new.matches(name).count() != 1 {
+    let packed = |text: &str| text.split_whitespace().collect::<String>();
+    let name = packed(tests.lines().nth(1)?.split('{').next()?);
+    if packed(new).matches(&name).count() != 1 {
         return None;
     }
     let place = module(old).unwrap_or(old.len()..old.len());
@@ -635,8 +638,10 @@ mod tests {
         assert_eq!(both, file("fn a() {}\n\n", "new", "\nfn z() {}\n"));
         // A copy of the module inside a text could fail in place of the real one.
         let copy = "const T: &str = r\"\n#[cfg(test)]\nmod tests {\n    panic\n}\n\";\n";
-        let hidden = format!("{copy}#[cfg(test)]\n\nmod tests {{\n    new\n}}\n");
-        assert_eq!(old_code_new_tests(&old, &hidden), None);
+        for name in ["mod tests", "mod  tests", "mod\ttests", "pub mod tests"] {
+            let hidden = format!("{copy}#[cfg(test)]\n\n{name} {{\n    new\n}}\n");
+            assert_eq!(old_code_new_tests(&old, &hidden), None, "{name:?}");
+        }
         // The same words inside a text before the module are not the module.
         let text = "const T: &str = r\"\n#[cfg(test)]\nmod no {\n}\n\";\n";
         let both = old_code_new_tests(&file(text, "old", ""), &file(text, "new", "")).unwrap();
