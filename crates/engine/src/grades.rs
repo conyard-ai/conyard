@@ -98,6 +98,10 @@ pub fn card(contract: &Contract, result: &Value) -> Option<Vec<Entry>> {
         // The words of `WithoutChange` in `verify.rs`.
         match result["without_change"].as_str() {
             Some("fail") => (Grade::Proven, "A new test fails without the change."),
+            Some("unsteady") => (
+                Grade::Weak,
+                "A new test gives different results on the same code, so it proves nothing.",
+            ),
             Some("cannot run") => (
                 Grade::Weak,
                 "The new tests cannot run without the change, so they need it, but none was shown to notice a mistake in it.",
@@ -321,11 +325,12 @@ mod tests {
 
     #[test]
     fn only_a_new_test_that_fails_without_the_change_proves_the_goal() {
-        use crate::verify::WithoutChange::{CannotRun, Fail, NoNewTest, Pass};
+        use crate::verify::WithoutChange::{CannotRun, Fail, NoNewTest, Pass, Unsteady};
         let c = contract("kind='code'\n");
         let mut told = Vec::new();
         for (found, grade) in [
             (Fail, Grade::Proven),
+            (Unsteady, Grade::Weak),
             (CannotRun, Grade::Weak),
             (Pass, Grade::Weak),
             (NoNewTest, Grade::Weak),
