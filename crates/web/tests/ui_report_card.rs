@@ -117,3 +117,14 @@ fn a_task_without_a_card_shows_no_report_card_section() {
     assert!(!html.contains("report-h"), "{html}");
     assert!(!panel::live(&s).unwrap().contains("Report card"));
 }
+
+#[test]
+fn a_card_of_an_earlier_attempt_says_so() {
+    let card = vec![entry(Area::Goal, Grade::Proven, "A new test failed.")];
+    let s = story(vec![attempt(1, Some(card)), attempt(2, None)]);
+    let html = panel::page(&s).unwrap();
+    assert!(
+        html.contains("0 areas not checked · from attempt 1, not from the newest one</p>"),
+        "{html}"
+    );
+}

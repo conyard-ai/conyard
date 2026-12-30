@@ -186,17 +186,25 @@ fn tone(grade: Grade) -> &'static str {
 
 /// The card of the newest attempt that has one; a task without one shows nothing.
 fn report(story: &Story) -> Option<Report> {
-    let entries = story.attempts.iter().rev().find_map(|a| a.card.as_ref())?;
+    let (attempt, entries) = story
+        .attempts
+        .iter()
+        .rev()
+        .find_map(|a| Some((a.number, a.card.as_ref()?)))?;
     let (worst, not_checked) = grades::summary(entries);
     let areas = if not_checked == 1 {
         "1 area not checked".to_string()
     } else {
         format!("{not_checked} areas not checked")
     };
-    let line = format!(
+    let mut line = format!(
         "Worst grade: {} · {areas}",
         worst.map_or("none", Grade::name)
     );
+    // A later attempt without a card must not seem to have these grades.
+    if story.attempts.last().is_some_and(|a| a.number != attempt) {
+        line += &format!(" · from attempt {attempt}, not from the newest one");
+    }
     let rows = entries
         .iter()
         .map(|e| ReportRow {
