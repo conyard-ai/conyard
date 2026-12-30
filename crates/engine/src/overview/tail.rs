@@ -7,6 +7,7 @@ use std::{
 };
 
 /// A line longer than this is given out in parts, so a file without line ends fills no memory.
+/// Where such a line is cut, one character or its line end can be damaged.
 const MAX_LINE: usize = 1024 * 1024;
 
 /// Follows one growing file from a remembered byte position. The file may only grow or start
