@@ -149,6 +149,17 @@ impl Verifier<'_> {
         if !lost.is_empty() {
             return no(format!("existing tests changed: {}", lost.join("; ")));
         }
+        // Checks of some projects write into their own files. Then the untouched code does it too.
+        let (locks, touched): (Vec<&str>, Vec<&str>) = (report.touched.iter())
+            .filter(|path| !self.baseline.touched.contains(path))
+            .map(String::as_str)
+            .partition(|path| is_lock_file(path));
+        if !touched.is_empty() {
+            return no(format!(
+                "files of the project changed while the checks ran: {}",
+                touched.join(", ")
+            ));
+        }
 
         let new_tests: Vec<&String> = report
             .tests
@@ -157,6 +168,9 @@ impl Verifier<'_> {
             .map(|(name, _)| name)
             .collect();
         let mut flags = self.flags(&changes)?;
+        for path in locks {
+            flags.push(format!("the checks had to update {path}"));
+        }
         if self.contract.bug
             && let Some(reason) = self.bug_not_proven(&changes, &new_tests)?
         {
@@ -523,6 +537,26 @@ fn old_code_new_tests(old: &str, new: &str) -> Option<String> {
     ))
 }
 
+/// Files that build tools write themselves when a change adds a dependency.
+fn is_lock_file(path: &str) -> bool {
+    let names = [
+        "Cargo.lock",
+        "package-lock.json",
+        "npm-shrinkwrap.json",
+        "yarn.lock",
+        "pnpm-lock.yaml",
+        "bun.lock",
+        "poetry.lock",
+        "uv.lock",
+        "Gemfile.lock",
+        "composer.lock",
+        "go.sum",
+    ];
+    path.rsplit('/')
+        .next()
+        .is_some_and(|name| names.contains(&name))
+}
+
 /// The folder of a pattern such as `tests/**`.
 fn test_folder(pattern: &str) -> Option<&str> {
     let folder = pattern.strip_suffix("/**").or(pattern.strip_suffix('/'))?;
@@ -617,6 +651,16 @@ mod tests {
     }
 
     #[test]
+    fn only_lock_files_of_build_tools_may_change_during_the_checks() {
+        for path in ["Cargo.lock", "web/package-lock.json", "a/b/go.sum"] {
+            assert!(is_lock_file(path), "{path}");
+        }
+        for path in ["src/lock.rs", "tests/Cargo.lock.py", "Cargo.toml", "x.lock"] {
+            assert!(!is_lock_file(path), "{path}");
+        }
+    }
+
+    #[test]
     fn a_new_test_must_fail_twice_on_the_old_code() {
         let (a, b) = ("a".to_string(), "b".to_string());
         let told = |first: &[(&str, Status)], again: &[(&str, Status)]| {
@@ -670,6 +714,7 @@ mod tests {
     fn report(passed: bool, tests: &[(&str, Status)]) -> Report {
         Report {
             passed,
+            touched: Vec::new(),
             tests: tests
                 .iter()
                 .map(|(name, status)| ((*name).to_string(), *status))

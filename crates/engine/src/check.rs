@@ -13,7 +13,7 @@ use std::{
     fs,
     io::{self, Read, Write},
     os::unix::{
-        fs::PermissionsExt,
+        fs::{MetadataExt, PermissionsExt},
         net::{UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
@@ -42,6 +42,8 @@ pub struct Report {
     /// Why the printed results cannot be believed.
     pub doubt: Option<String>,
     pub steps: Vec<Step>,
+    /// Files of the project that something touched while the checks ran.
+    pub touched: Vec<String>,
 }
 
 /// One command of the checks.
@@ -183,6 +185,7 @@ pub fn run(
     let _place = slots.take()?;
     let lock = check_lock(home, files, tmp)?;
     let start = Instant::now();
+    let before = stamps(files);
     let mut report = Report {
         passed: true,
         tests: Tests::new(),
@@ -190,6 +193,7 @@ pub fn run(
         ms: 0,
         doubt: None,
         steps: Vec::new(),
+        touched: Vec::new(),
     };
     for name in config.setup.iter().chain(&config.checks) {
         let mut step = command(name, &lock, config.timeout_s)?;
@@ -217,7 +221,42 @@ pub fn run(
         report.steps.push(step);
     }
     report.ms = start.elapsed().as_millis();
+    report.touched = touched(&before, &stamps(files));
     Ok(report)
+}
+
+type Stamps = BTreeMap<PathBuf, (u64, i64, i64)>;
+
+/// The number of each file and when the system last saw it change. A program can set the time
+/// of a file back, but not this one, so writing the old content again shows too. What cannot
+/// be read, or is gone meanwhile, is left out: when it was there before, that shows as well.
+fn stamps(files: &Path) -> Stamps {
+    fn walk(dir: &Path, root: &Path, found: &mut Stamps) {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            // About a link itself, never what it points to.
+            let Ok(about) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if about.is_dir() {
+                walk(&path, root, found);
+            } else {
+                let name = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
+                found.insert(name, (about.ino(), about.ctime(), about.ctime_nsec()));
+            }
+        }
+    }
+    let mut found = Stamps::new();
+    walk(files, files, &mut found);
+    found
+}
+
+/// The files of `before` that are not exactly the same any more.
+fn touched(before: &Stamps, after: &Stamps) -> Vec<String> {
+    (before.iter())
+        .filter(|(path, stamp)| after.get(*path) != Some(stamp))
+        .map(|(path, _)| path.display().to_string())
+        .collect()
 }
 
 /// The same name twice keeps the worse result.
@@ -552,6 +591,7 @@ mod tests {
             output: "== secret".into(),
             ms: 0,
             doubt: None,
+            touched: Vec::new(),
             steps: vec![
                 step("fmt", ""),
                 step("test", "== secret\n$ secret\nRan secret"),
@@ -568,6 +608,33 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_was_written_back_still_counts_as_touched() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name);
+        fs::create_dir(path("tests")).unwrap();
+        for name in ["same", "tests/back", "gone", "swapped"] {
+            fs::write(path(name), "text").unwrap();
+        }
+        let before = stamps(dir.path());
+        assert_eq!(before.len(), 4);
+        let old = fs::metadata(path("tests/back"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        let file = fs::File::create(path("tests/back")).unwrap();
+        (&file).write_all(b"text").unwrap();
+        file.set_modified(old).unwrap();
+        fs::remove_file(path("gone")).unwrap();
+        fs::write(path("new"), "text").unwrap();
+        fs::rename(path("new"), path("swapped")).unwrap();
+        fs::read(path("same")).unwrap();
+        let found = touched(&before, &stamps(dir.path()));
+        assert_eq!(found, ["gone", "swapped", "tests/back"]);
+        // A folder that is gone or cannot be read is no error.
+        assert!(stamps(&path("nowhere")).is_empty());
+    }
+
+    #[test]
     fn an_early_failure_is_shown_first() {
         let step = |command: &str, passed: bool, output: &str| Step {
             command: command.into(),
@@ -581,6 +648,7 @@ mod tests {
             output: String::new(),
             ms: 0,
             doubt: None,
+            touched: Vec::new(),
             steps: vec![
                 step("fmt", false, "Diff in a.rs"),
                 step("test", true, &"fine\n".repeat(5000)),
