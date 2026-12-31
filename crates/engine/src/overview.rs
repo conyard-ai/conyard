@@ -136,13 +136,17 @@ fn broken_line(broken: &queue::Broken) -> String {
     let name = broken.project.rsplit('/').next().unwrap_or(&broken.project);
     let commit: String = broken.commit.chars().take(8).collect();
     // The output of a check may hold colours and signs that turn a line around.
+    let turns = |c: &char| matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
     let last: String = (broken.why.lines().rev())
-        .map(crate::story::plain)
-        .find(|line| !line.trim().is_empty())
+        .map(|line| {
+            let line: String = (crate::story::plain(line).chars())
+                .filter(|c| !turns(c))
+                .collect();
+            line.trim().to_string()
+        })
+        .find(|line| !line.is_empty())
         .unwrap_or_default()
-        .trim()
         .chars()
-        .filter(|c| !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
         .take(160)
         .collect();
     format!("The main branch of {name} fails its checks at {commit}: {last}")
@@ -1217,7 +1221,7 @@ mod tests {
         q.set_broken(
             "/projects/demo-shop",
             "abcdef1234567890",
-            "checking...\nerror[E0425]: cannot find value\n\nwarning: 1 warning\nerror: test failed\n   ",
+            "checking...\nerror[E0425]: cannot find value\n\nwarning: 1 warning\nerror: test failed\n   \n\u{202e}\n",
         )
         .unwrap();
         assert_eq!(

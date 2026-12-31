@@ -1240,5 +1240,6 @@ fn broken_main_branches_are_shown_above_the_columns_on_page_and_live() {
     let two = board::page(&data).unwrap();
     assert_eq!(two.matches("The main branch of ").count(), 2, "{two}");
     assert!(two.contains("&#60;repo&#62;") && !two.contains("<repo>"));
-    assert!(two.contains(&board::live(&data).unwrap()));
+    let live = board::live(&data).unwrap();
+    assert!(live.contains("&#60;repo&#62; fails its checks") && two.contains(&live));
 }
