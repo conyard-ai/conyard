@@ -1,4 +1,4 @@
-//! Reads the names of packages a change adds to Cargo.toml.
+//! Reads the names of packages a change adds to dependency files.
 
 use std::collections::BTreeSet;
 use toml::{Table, Value};
@@ -89,6 +89,147 @@ pub fn cargo(old: &str, new: &str) -> Result<Added, String> {
     })
 }
 
+fn norm(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.to_ascii_lowercase().chars() {
+        if !matches!(c, '-' | '_' | '.') {
+            out.push(c);
+        } else if !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    out
+}
+
+/// The name of one requirement line, up to the first delimiter or space.
+fn name(line: &str) -> &str {
+    let end = line
+        .find(|c: char| {
+            matches!(c, '[' | '<' | '>' | '=' | '!' | '~' | ';' | '@') || c.is_whitespace()
+        })
+        .unwrap_or(line.len());
+    &line[..end]
+}
+
+/// Whether a line starts with an address, a folder or a file instead of a name. No name holds
+/// a slash or starts with a dot; what follows an `@` is not part of the name.
+fn is_place(line: &str) -> bool {
+    let end = |c: char| c.is_whitespace() || c == ';';
+    let word = line.split(end).next().unwrap_or(line);
+    let start = word.split('@').next().unwrap_or(word);
+    start.contains(['/', '\\'])
+        || ["git+", "file:", "."].iter().any(|p| start.starts_with(p))
+        || [".whl", ".zip", ".tar.gz"]
+            .iter()
+            .any(|s| start.ends_with(s))
+}
+
+/// The lines of a requirements.txt, with those joined that a backslash at the end continues.
+/// A comment line is never continued.
+fn joined(text: &str) -> String {
+    let mut out = String::new();
+    for line in text.lines() {
+        let comment = line.trim_start().starts_with('#');
+        match line.strip_suffix('\\') {
+            Some(part) if !comment => out.push_str(part),
+            _ => {
+                // The space keeps a comment apart from a line that was continued into it.
+                out.push_str(if comment { " " } else { "" });
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+    }
+    out
+}
+
+/// What identifies a requirement from an address or a folder: the name in `#egg=`, or else
+/// the place itself. Options and markers after it are left out.
+fn place(line: &str) -> String {
+    let place = line.split(" --").next().unwrap_or(line);
+    let place = place.split(" ;").next().unwrap_or(place).trim();
+    let egg = place.split_once('#').and_then(|(_, fragment)| {
+        let mut parts = fragment.split('&');
+        parts.find_map(|part| part.strip_prefix("egg="))
+    });
+    match egg.map(name) {
+        Some(egg) if !egg.is_empty() => norm(egg),
+        _ => place.into(),
+    }
+}
+
+/// One requirement line: its identifying name and whether it comes from elsewhere.
+fn entry(line: &str) -> Option<(String, bool)> {
+    let line = line.replace('\t', " ");
+    let l = line.split(" #").next().unwrap_or(&line).trim();
+    // An editable install is an option by its form, but it adds a package.
+    for flag in ["--editable", "-e"] {
+        if let Some(rest) = l.strip_prefix(flag)
+            && rest.starts_with([' ', '='])
+        {
+            return Some((place(rest[1..].trim()), true));
+        }
+    }
+    if l.is_empty() || l.starts_with('#') || l.starts_with('-') {
+        return None;
+    }
+    if is_place(l) {
+        return Some((place(l), true));
+    }
+    let requirement = l.split(';').next().unwrap_or(l);
+    Some((norm(name(l)), requirement.contains('@')))
+}
+
+fn specs<'a>(items: impl Iterator<Item = &'a str>) -> Vec<(String, bool)> {
+    items.filter_map(entry).collect()
+}
+
+fn diff(old: Vec<(String, bool)>, new: Vec<(String, bool)>) -> Added {
+    let seen: BTreeSet<&str> = old.iter().map(|(n, _)| n.as_str()).collect();
+    let (mut registry, mut elsewhere) = (BTreeSet::new(), BTreeSet::new());
+    for (n, out) in new {
+        if !seen.contains(n.as_str()) {
+            let set = if out { &mut elsewhere } else { &mut registry };
+            set.insert(n);
+        }
+    }
+    Added {
+        registry: registry.into_iter().collect(),
+        elsewhere: elsewhere.into_iter().collect(),
+    }
+}
+
+/// Names added by the lines of a requirements.txt.
+pub fn requirements(old: &str, new: &str) -> Result<Added, String> {
+    Ok(diff(specs(joined(old).lines()), specs(joined(new).lines())))
+}
+
+/// Names added to `project.dependencies` or any `project.optional-dependencies` list.
+pub fn pyproject(old: &str, new: &str) -> Result<Added, String> {
+    let deps = |text: &str| -> Result<Vec<(String, bool)>, String> {
+        let root = read(text)?;
+        let items = root
+            .get("project")
+            .and_then(Value::as_table)
+            .into_iter()
+            .flat_map(|p| {
+                let main = p.get("dependencies").and_then(Value::as_array);
+                let opt = p
+                    .get("optional-dependencies")
+                    .and_then(Value::as_table)
+                    .into_iter()
+                    .flat_map(|t| t.values())
+                    .filter_map(Value::as_array);
+                main.into_iter()
+                    .flatten()
+                    .chain(opt.flatten())
+                    .filter_map(Value::as_str)
+            });
+        Ok(specs(items))
+    };
+    Ok(diff(deps(old)?, deps(new)?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,6 +273,95 @@ mod tests {
         );
         assert!(
             cargo("", "[dependencies")
+                .unwrap_err()
+                .contains("cannot be read")
+        );
+    }
+
+    #[test]
+    fn requirements_adds_normalized_names_and_skips_unchanged() {
+        let old = "# note\n\n-r other.txt\n--index-url https://x\nFoo.Bar==1.0\nz>=2\n";
+        let new = "foo_bar==2.0\nz>=2\nBaz_QuX[extra]>=1; python_version>'3'\nA.B\n";
+        let got = requirements(old, new).unwrap();
+        assert_eq!(got.registry, ["a-b", "baz-qux"]);
+        assert!(got.elsewhere.is_empty());
+    }
+
+    #[test]
+    fn requirements_sorts_direct_and_at_lines() {
+        let new = "Alpha @ https://example.invalid/a.whl\n\
+                   git+https://example.invalid/b.git\n\
+                   http://example.invalid/c.tar.gz\n\
+                   ./local\n\
+                   /abs/pkg\n\
+                   dep==1\n";
+        let got = requirements("", new).unwrap();
+        assert_eq!(got.registry, ["dep"]);
+        assert_eq!(
+            got.elsewhere,
+            [
+                "./local",
+                "/abs/pkg",
+                "alpha",
+                "git+https://example.invalid/b.git",
+                "http://example.invalid/c.tar.gz"
+            ]
+        );
+    }
+
+    #[test]
+    fn requirements_reads_editable_continued_and_http_named_lines() {
+        let new = "-e ./local\n--editable=../next\nhttpx==0.27 # see a@b\n\
+                   foo \\\n  >=1.0\na--b\nnear@https://example.invalid/n.whl\n";
+        let got = requirements("A_B\n", new).unwrap();
+        assert_eq!(got.registry, ["foo", "httpx"]);
+        assert_eq!(got.elsewhere, ["../next", "./local", "near"]);
+    }
+
+    #[test]
+    fn requirements_from_an_address_are_known_by_name_without_options() {
+        let new = "-e git+https://example.invalid/r.git@v1#subdirectory=a&egg=My_Pkg[x]\n\
+                   ./local\t--hash=sha256:2\t# note\n";
+        let got = requirements("./local --hash=sha256:1\n", new).unwrap();
+        assert!(got.registry.is_empty());
+        assert_eq!(got.elsewhere, ["my-pkg"]);
+    }
+
+    #[test]
+    fn requirements_knows_every_place_and_does_not_continue_a_comment() {
+        let new = "hg+https://h.invalid/a\ngit://h.invalid/b@v1\n.[dev]\nlibs/tool\nc-1.0.whl\n\
+                   git+ssh://git@h.invalid/d.git\n# note \\\nfoo==1\nbar \\\n# end\nzope.event\n";
+        let got = requirements("", new).unwrap();
+        assert_eq!(got.registry, ["bar", "foo", "zope-event"]);
+        assert_eq!(
+            got.elsewhere,
+            [
+                ".[dev]",
+                "c-1.0.whl",
+                "git+ssh://git@h.invalid/d.git",
+                "git://h.invalid/b@v1",
+                "hg+https://h.invalid/a",
+                "libs/tool"
+            ]
+        );
+    }
+
+    #[test]
+    fn pyproject_reads_dependencies_and_all_extras() {
+        let old = "[project]\ndependencies = ['Old.Pkg==1']\n\
+                   [project.optional-dependencies]\ndev = ['Dev_Tool']\n";
+        let new = "[project]\ndependencies = ['old-pkg==2', 'New_Dep>=1']\n\
+                   [project.optional-dependencies]\ndev = ['dev_tool', 'pytest>=8']\n\
+                   docs = ['Sphinx[extra]', 'Local @ file:///tmp/x']\n";
+        let got = pyproject(old, new).unwrap();
+        assert_eq!(got.registry, ["new-dep", "pytest", "sphinx"]);
+        assert_eq!(got.elsewhere, ["local"]);
+    }
+
+    #[test]
+    fn pyproject_invalid_toml_is_an_error() {
+        assert!(
+            pyproject("not toml", "[project]")
                 .unwrap_err()
                 .contains("cannot be read")
         );
