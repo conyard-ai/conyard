@@ -112,7 +112,7 @@ impl Overview {
 
 /// Reads what the board shows, without changing any file or task state.
 pub fn read(conyard_home: &Path) -> Result<Overview, String> {
-    let settings = read_settings(conyard_home);
+    let settings = Settings::look(conyard_home);
     let queue = Queue::open_read_only(conyard_home).ok();
     let summaries = queue
         .as_ref()
@@ -128,7 +128,8 @@ pub fn read(conyard_home: &Path) -> Result<Overview, String> {
         .and_then(|q| q.all_limits().ok())
         .unwrap_or_default();
     let merged = merged_issues(queue.as_ref());
-    let waits = wait_reasons(&tasks, &merged, now);
+    let most = settings.work.results_waiting();
+    let waits = wait_reasons(&tasks, &merged, most, now);
     let cards: Vec<Card> = summaries
         .into_iter()
         .map(|s| {
@@ -191,6 +192,7 @@ pub(crate) fn merged_issues(queue: Option<&Queue>) -> HashMap<String, Vec<String
 pub(crate) fn wait_reasons(
     tasks: &[queue::Task],
     merged: &HashMap<String, Vec<String>>,
+    most: usize,
     at: i64,
 ) -> HashMap<i64, waits::Reason> {
     let mut projects: Vec<&str> = tasks.iter().map(|t| t.project.as_str()).collect();
@@ -205,7 +207,7 @@ pub(crate) fn wait_reasons(
                 .cloned()
                 .collect();
             let keys = merged.get(*project).map(Vec::as_slice).unwrap_or(&[]);
-            waits::reasons(&list, keys, at)
+            waits::reasons(&list, keys, most, at)
         })
         .collect()
 }
@@ -225,14 +227,6 @@ pub fn idle_line(cards: &[Card]) -> Option<String> {
         .filter_map(|c| c.waits.as_ref().map(|r| (c.id, r.clone())))
         .collect::<Vec<_>>();
     Some(waits::idle_words(&waits::idle(&states, &reasons)))
-}
-
-/// Settings are read directly so that a missing file is never created here.
-fn read_settings(conyard_home: &Path) -> Settings {
-    fs::read_to_string(conyard_home.join("settings.toml"))
-        .ok()
-        .and_then(|text| toml::from_str::<Settings>(&text).ok())
-        .unwrap_or_default()
 }
 
 /// Reads a recorded code review only while its process still runs. Pure: time and

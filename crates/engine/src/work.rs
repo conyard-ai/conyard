@@ -550,7 +550,7 @@ pub fn work(watch: bool, publish: bool, only: Option<&str>) -> Result<bool, Stri
     list_from(&queue, false)?;
     if queue.tasks()?.iter().any(|t| t.state == State::Queued) && !stopping() {
         println!(
-            "\nThe queued tasks wait, because a result in review changes the same files, a worker did not answer, its limits forbid a start, or the queue kept changing."
+            "\nThe queued tasks wait, because a result in review changes the same files, too many results wait for review, a worker did not answer, its limits forbid a start, or the queue kept changing."
         );
     }
     Ok(true)

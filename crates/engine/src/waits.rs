@@ -11,6 +11,8 @@ pub enum Reason {
     Until(i64),
     /// An issue in `after` with this number is not merged yet.
     After(i64),
+    /// So many results of its project wait for review that no other task starts.
+    Full(usize),
     /// A running, checking or review task holds a shared path: its task number
     /// and the first path of this task that overlaps it.
     Held(i64, String),
@@ -19,16 +21,28 @@ pub enum Reason {
 }
 
 /// One reason for each queued task in `tasks`, in the order they appear there.
-/// `merged` holds the source keys of merged github issues of the same project.
-pub fn reasons(tasks: &[queue::Task], merged: &[String], at: i64) -> Vec<(i64, Reason)> {
+/// `merged` holds the source keys of merged github issues of the same project, and `most`
+/// is how many results of a project may wait for review.
+pub fn reasons(
+    tasks: &[queue::Task],
+    merged: &[String],
+    most: usize,
+    at: i64,
+) -> Vec<(i64, Reason)> {
     tasks
         .iter()
         .filter(|t| t.state == State::Queued)
-        .map(|t| (t.id, reason(t, tasks, merged, at)))
+        .map(|t| (t.id, reason(t, tasks, merged, most, at)))
         .collect()
 }
 
-fn reason(task: &queue::Task, tasks: &[queue::Task], merged: &[String], at: i64) -> Reason {
+fn reason(
+    task: &queue::Task,
+    tasks: &[queue::Task],
+    merged: &[String],
+    most: usize,
+    at: i64,
+) -> Reason {
     if let Some(until) = task.not_before.filter(|&until| until > at) {
         return Reason::Until(until);
     }
@@ -39,6 +53,10 @@ fn reason(task: &queue::Task, tasks: &[queue::Task], merged: &[String], at: i64)
         .find(|n| !merged.iter().any(|k| k == &n.to_string()))
     {
         return Reason::After(number);
+    }
+    let results = queue::results(tasks, &task.project);
+    if results >= most {
+        return Reason::Full(results);
     }
     if let Some(held) = tasks
         .iter()
@@ -76,6 +94,12 @@ pub fn words(reason: &Reason) -> Option<String> {
     match reason {
         Reason::Until(_) => None,
         Reason::After(number) => Some(format!("waits for issue #{number}")),
+        Reason::Full(1) => {
+            Some("waits for a merge, 1 result of this project waits for review".into())
+        }
+        Reason::Full(n) => Some(format!(
+            "waits for a merge, {n} results of this project wait for review"
+        )),
         Reason::Held(id, path) => {
             let name = Path::new(path)
                 .file_name()
@@ -90,7 +114,7 @@ pub fn words(reason: &Reason) -> Option<String> {
 /// Why no waiting task can start, from the tasks and their reasons alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Idle {
-    /// A queued task is held by a result in review; `n` results wait for review.
+    /// A queued task is held by results in review; `n` results wait for review.
     Reviews(usize),
     /// Nothing is queued.
     NoTask,
@@ -120,7 +144,8 @@ pub fn idle(tasks: &[(i64, State)], reasons: &[(i64, Reason)]) -> Idle {
         .filter(|(_, state)| *state == State::Review)
         .count();
     if reasons.iter().any(|(_, reason)| {
-        matches!(reason, Reason::Held(holder, _) if tasks.iter().any(|(id, state)| *id == *holder && *state == State::Review))
+        matches!(reason, Reason::Full(_))
+            || matches!(reason, Reason::Held(holder, _) if tasks.iter().any(|(id, state)| *id == *holder && *state == State::Review))
     }) {
         return Idle::Reviews(review);
     }
@@ -139,6 +164,8 @@ pub fn idle(tasks: &[(i64, State)], reasons: &[(i64, Reason)]) -> Idle {
                 until.1 = until.1.min(*at);
             }
             Reason::After(_) => after += 1,
+            // Such a task was told above already, as results that wait for review.
+            Reason::Full(_) => {}
             Reason::Held(_, _) => held += 1,
             Reason::FreeWorker => free += 1,
         }
@@ -204,6 +231,11 @@ mod tests {
             priority: 0,
             labels: vec![],
         }
+    }
+
+    /// With the usual limit, for the tests about something else.
+    fn reasons(tasks: &[queue::Task], merged: &[String], at: i64) -> Vec<(i64, Reason)> {
+        super::reasons(tasks, merged, 5, at)
     }
 
     fn queued(id: i64, paths: &[&str]) -> queue::Task {
@@ -358,6 +390,36 @@ mod tests {
             idle_words(&Idle::Reviews(1)),
             "1 result waits for your review"
         );
+    }
+
+    #[test]
+    fn a_full_project_holds_only_its_own_tasks_and_says_so() {
+        let result = |id| task(id, "/p", State::Review, &["other.rs"]);
+        // A postponed task keeps its own time. The other project has room.
+        let mut tasks = vec![
+            queued(1, &["a.rs"]),
+            until(queued(2, &["b.rs"]), 100),
+            task(3, "/q", State::Queued, &["a.rs"]),
+            result(4),
+        ];
+        let free = super::reasons(&tasks, &[], 2, 50);
+        assert_eq!(free[0], (1, Reason::FreeWorker));
+        tasks.push(result(5));
+        let full = super::reasons(&tasks, &[], 2, 50);
+        assert_eq!(
+            full,
+            [
+                (1, Reason::Full(2)),
+                (2, Reason::Until(100)),
+                (3, Reason::FreeWorker)
+            ]
+        );
+        assert_eq!(
+            words(&full[0].1).as_deref(),
+            Some("waits for a merge, 2 results of this project wait for review")
+        );
+        let states: Vec<_> = tasks.iter().map(|t| (t.id, t.state)).collect();
+        assert_eq!(idle(&states, &full[..1]), Idle::Reviews(2));
     }
 
     #[test]

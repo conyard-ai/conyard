@@ -153,7 +153,7 @@ pub fn publish(place: &Place, queue: &mut Queue, id: i64) -> Result<Published, S
         None => {
             // No commit before there is room for its pull request. `reserve` asks again
             // in its transaction, which makes the final decision.
-            queue.has_room()?;
+            queue.has_room(id)?;
             let commit = commit(place, queue, id, root, &title)?;
             queue.reserve(id, &branch(queue, id, &title)?, &commit)?
         }
