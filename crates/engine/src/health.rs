@@ -15,7 +15,7 @@ use std::{
     io::Read,
     path::Path,
     process::{Command, Stdio},
-    sync::Mutex,
+    sync::{Mutex, mpsc},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -403,22 +403,30 @@ fn answer_of(command: &mut Command) -> Option<(bool, String)> {
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
+    // Read while it runs, so that a long answer never blocks it. A helper of the program may
+    // keep its output open, so even the end of the output has a time limit.
+    let mut output = child.stdout.take()?;
+    let (send, receive) = mpsc::channel();
+    thread::spawn(move || {
+        let mut text = String::new();
+        let _ = send.send(output.read_to_string(&mut text).map(|_| text));
+    });
     let deadline = Instant::now() + ANSWER_TIMEOUT;
-    loop {
+    let text = receive
+        .recv_timeout(ANSWER_TIMEOUT)
+        .ok()
+        .and_then(Result::ok);
+    while text.is_some() && Instant::now() < deadline {
         if let Ok(Some(status)) = child.try_wait() {
-            let mut text = String::new();
-            child.stdout.take()?.read_to_string(&mut text).ok()?;
-            return Some((status.success(), text));
+            return text.map(|text| (status.success(), text));
         }
-        if Instant::now() >= deadline {
-            // A program that hangs in the system may not even end now, so only a thread waits
-            // for it, and the system can forget it afterwards.
-            let _ = child.kill();
-            thread::spawn(move || child.wait());
-            return None;
-        }
-        thread::sleep(Duration::from_millis(20));
+        thread::sleep(Duration::from_millis(5));
     }
+    // A program that hangs in the system may not even end now, so only a thread waits for it,
+    // and the system can forget it afterwards.
+    let _ = child.kill();
+    thread::spawn(move || child.wait());
+    None
 }
 
 #[cfg(test)]
@@ -780,6 +788,10 @@ mod tests {
         let answer = answer_of(Command::new("/bin/echo").arg("hello"));
         assert_eq!(answer, Some((true, "hello\n".into())));
         assert_eq!(answer_of(&mut Command::new("/no/such/program")), None);
+        // More than the system keeps between two programs.
+        let mut long = Command::new("/bin/sh");
+        long.args(["-c", "i=0; while [ $i -lt 3000 ]; do echo 0123456789012345678901234567890123456789; i=$((i+1)); done"]);
+        assert_eq!(answer_of(&mut long).unwrap().1.len(), 3000 * 41);
     }
 
     #[test]
