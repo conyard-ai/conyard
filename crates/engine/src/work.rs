@@ -900,7 +900,7 @@ fn end_attempt_with(
     }
     let off_reason = off_claim.map(|(why, _)| why);
     // A used-up plan rests the worker; its task waits and stays queued.
-    let rest_until = matches!(
+    let used_up_until = matches!(
         &result,
         Ok(run::Done {
             outcome: Err(Halt::UsedUp),
@@ -915,7 +915,9 @@ fn end_attempt_with(
         {
             println!("Could not rest {name}: {err}");
         }
-        until
+        // The task itself looks again soon, because another worker may be free to do it. The
+        // one that rests is refused at every look until its rest is over.
+        unix_now().saturating_add(LIMIT_PAUSE.as_secs() as i64)
     });
     // A task that stopped only because of the connection keeps its worker and gets another try.
     let later = match &result {
@@ -974,7 +976,7 @@ fn end_attempt_with(
                         session,
                     );
                 }
-                if let Some(until) = rest_until {
+                if let Some(until) = used_up_until {
                     return queue.postpone(
                         claim,
                         run::USED_UP,
@@ -1020,11 +1022,8 @@ fn end_attempt_with(
     }
     if let (Some((why, _)), Some(pause)) = (later, pause) {
         println!("{}", later_line(claim.task.id, why, pause));
-    } else if rest_until.is_some() {
-        println!(
-            "{}",
-            later_line(claim.task.id, run::USED_UP, Duration::from_secs(REST_SECS))
-        );
+    } else if used_up_until.is_some() {
+        println!("{}", later_line(claim.task.id, run::USED_UP, LIMIT_PAUSE));
     } else if let Some(ask) = &ask_later {
         println!("\nNEEDS YOU: {ask}");
     }
@@ -2100,12 +2099,16 @@ mod tests {
         assert_eq!(task.reason.as_deref(), Some(run::USED_UP));
         assert!(
             task.not_before
-                .is_some_and(|at| at >= before + REST_SECS as i64)
+                .is_some_and(|at| at < before + REST_SECS as i64),
+            "another worker may take it soon"
         );
-        assert_eq!(
-            f.queue.limits("w").unwrap().rests_until,
-            task.not_before,
-            "the limits of the worker have the rest"
+        assert!(
+            f.queue
+                .limits("w")
+                .unwrap()
+                .rests_until
+                .is_some_and(|at| at >= before + REST_SECS as i64),
+            "the worker rests for the whole hour"
         );
         assert_eq!(f.queue.postponements(id).unwrap(), 1);
     }
