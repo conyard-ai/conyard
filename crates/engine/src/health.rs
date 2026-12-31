@@ -4,7 +4,7 @@
 use crate::{
     limits::Limits,
     overview, process,
-    queue::{Queue, State},
+    queue::{MAX_WAITING, Queue, State},
     services,
     settings::Settings,
     story, work,
@@ -92,7 +92,7 @@ pub struct Task {
     pub reason: Option<String>,
     /// Seconds since the running attempt last gave a sign of life.
     pub sign_of_life: Option<u64>,
-    pub has_pr: bool,
+    pub pull_request: Option<String>,
     /// Seconds since the result was proven.
     pub proven: Option<u64>,
 }
@@ -152,6 +152,16 @@ fn start_command(w: &Worker) -> String {
         format!("Run: conyard work --watch --only {}", w.name)
     }
 }
+/// The number at the end of a pull request address, so the oldest one comes first.
+fn pr_number(address: &str) -> u64 {
+    address
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(u64::MAX)
+}
+
 /// The first line of a reason, cleaned and short enough for one health line.
 fn short_reason(reason: Option<&str>) -> Option<String> {
     let plain = story::plain(reason?);
@@ -207,6 +217,15 @@ pub fn lines(facts: &Facts) -> Vec<Line> {
         }
     }
 
+    let open: Vec<_> = facts
+        .tasks
+        .iter()
+        .filter(|t| t.state == State::Review)
+        .filter_map(|t| t.pull_request.as_deref())
+        .collect();
+    let open_count = open.len();
+    let mut blocked = 0;
+
     for t in &facts.tasks {
         if matches!(t.state, State::Running | State::Checking) {
             match t.sign_of_life {
@@ -219,9 +238,16 @@ pub fn lines(facts: &Facts) -> Vec<Line> {
             }
         }
         if t.state == State::Review {
+            if open_count >= MAX_WAITING as usize
+                && t.pull_request.is_none()
+                && t.proven.is_some_and(|s| s > MAX_PROVEN_WITHOUT_PR_S)
+            {
+                blocked += 1;
+                continue;
+            }
             match t.proven {
                 None => out.push(unknown(format!("Proof of task {}", t.id))),
-                Some(_) if t.has_pr => out.push(fine(format!(
+                Some(_) if t.pull_request.is_some() => out.push(fine(format!(
                     "Task {} has a pull request that waits for a merge",
                     t.id
                 ))),
@@ -236,6 +262,24 @@ pub fn lines(facts: &Facts) -> Vec<Line> {
                 Some(_) => out.push(fine(format!("Task {} waits for its pull request", t.id))),
             }
         }
+    }
+    if blocked > 0 {
+        let mut oldest = open;
+        oldest.sort_by_key(|a| pr_number(a));
+        let unit = if blocked == 1 {
+            "result waits"
+        } else {
+            "results wait"
+        };
+        let what = format!("{blocked} {unit}, because {open_count} pull requests are open already");
+        let next = format!(
+            "Merge or close one of them, the oldest first: {}",
+            oldest[..oldest.len().min(MAX_NAMED_WAITING)].join(", ")
+        );
+        out.push(Line {
+            count: blocked,
+            ..problem(what, next)
+        });
     }
 
     let mut waiting: Vec<_> = facts
@@ -429,7 +473,7 @@ fn tasks(conyard_home: &Path, now: i64) -> Vec<Task> {
                 .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
                 .map(|d| d.as_secs())
                 .map(|at| now.saturating_sub(at as i64).max(0) as u64),
-            has_pr: card.pull_request.is_some(),
+            pull_request: card.pull_request,
             proven: u64::try_from(now.saturating_sub(card.changed_at)).ok(),
         })
         .collect()
@@ -545,7 +589,7 @@ mod tests {
             state,
             reason: None,
             sign_of_life: None,
-            has_pr: false,
+            pull_request: None,
             proven: None,
         }
     }
@@ -706,11 +750,11 @@ mod tests {
             let next = (s > MAX_PROVEN_WITHOUT_PR_S).then_some("Run: conyard publish 3");
             check(&lines(&f), "Task 3", mark, next);
         }
-        t.has_pr = true;
+        t.pull_request = Some("https://github.com/o/r/pull/1".into());
         t.proven = Some(MAX_PROVEN_WITHOUT_PR_S + 10_000);
         f.tasks = vec![t.clone()];
         check(&lines(&f), "Task 3", Mark::Fine, None);
-        t.has_pr = false;
+        t.pull_request = None;
         t.proven = None;
         f.tasks = vec![t];
         cannot_check(&lines(&f), "Proof of task 3");
@@ -788,7 +832,7 @@ mod tests {
         let mut f = facts();
         let mut t = task(4, State::Review);
         t.proven = Some(10);
-        t.has_pr = true;
+        t.pull_request = Some("https://github.com/o/r/pull/1".into());
         f.tasks = vec![t, task(5, State::NeedsYou)];
         let got = lines(&f);
         check(
@@ -798,6 +842,67 @@ mod tests {
             None,
         );
         assert_eq!(top(&got), line(Mark::Problem, "1 problem", None));
+    }
+
+    #[test]
+    fn results_wait_when_pull_requests_fill_the_queue() {
+        let mut f = facts();
+        for (id, n) in [(1, 20), (2, 3), (3, 10), (4, 40), (5, 7)] {
+            let mut t = task(id, State::Review);
+            t.proven = Some(10);
+            t.pull_request = Some(format!("https://github.com/o/r/pull/{n}"));
+            f.tasks.push(t);
+        }
+        for id in [6, 7] {
+            let mut t = task(id, State::Review);
+            t.proven = Some(MAX_PROVEN_WITHOUT_PR_S + 1);
+            f.tasks.push(t);
+        }
+        let got = lines(&f);
+        check(
+            &got,
+            "2 results wait, because 5 pull requests are open already",
+            Mark::Problem,
+            Some(
+                "Merge or close one of them, the oldest first: https://github.com/o/r/pull/3, https://github.com/o/r/pull/7, https://github.com/o/r/pull/10",
+            ),
+        );
+        assert!(find(&got, "Task 6").is_none());
+        assert!(find(&got, "Task 7").is_none());
+    }
+
+    #[test]
+    fn one_less_than_the_limit_keeps_the_line_of_today() {
+        let mut f = facts();
+        for id in 1..MAX_WAITING {
+            let mut t = task(id, State::Review);
+            t.proven = Some(10);
+            t.pull_request = Some(format!("https://github.com/o/r/pull/{id}"));
+            f.tasks.push(t);
+        }
+        let mut t = task(9, State::Review);
+        t.proven = Some(MAX_PROVEN_WITHOUT_PR_S + 1);
+        f.tasks.push(t);
+        let got = lines(&f);
+        check(
+            &got,
+            "Task 9 has been proven without a pull request",
+            Mark::Problem,
+            Some("Run: conyard publish 9"),
+        );
+        assert!(find(&got, "results wait, because").is_none());
+    }
+
+    #[test]
+    fn a_full_queue_without_waiting_results_says_nothing() {
+        let mut f = facts();
+        for id in 1..=MAX_WAITING {
+            let mut t = task(id, State::Review);
+            t.proven = Some(10);
+            t.pull_request = Some(format!("https://github.com/o/r/pull/{id}"));
+            f.tasks.push(t);
+        }
+        assert!(find(&lines(&f), "results wait, because").is_none());
     }
 
     #[test]
