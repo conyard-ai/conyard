@@ -95,18 +95,24 @@ const LIMIT_PAUSE: Duration = Duration::from_secs(60);
 
 /// How long a worker rests after its plan is used up when no reset time is known.
 const REST_SECS: u64 = 3_600;
+/// A provider may name a reset only seconds away, again and again. Each try starts the task
+/// for nothing, so the worker always rests at least this long.
+const SHORTEST_REST_SECS: i64 = 300;
 /// A provider may report a reset weeks away, but waiting that long leaves the worker idle
 /// for no gain: after seven days Conyard tries again, in case the limit has changed.
 const LONGEST_REST_SECS: i64 = 7 * 24 * 3_600;
 
 /// When a worker whose plan is used up may try again: the reset time of the provider when
-/// it lies in the future, at most seven days from now, and an hour from now without a time
+/// it lies in the future, at least five minutes and at most seven days from now, and an hour from now without a time
 /// or with one that is past. Pure: no files, no clock.
 fn rest_until(resets_at: Option<i64>, now: i64) -> i64 {
     let fallback = now.saturating_add(REST_SECS as i64);
-    resets_at
-        .filter(|at| *at > now)
-        .map_or(fallback, |at| at.min(now.saturating_add(LONGEST_REST_SECS)))
+    resets_at.filter(|at| *at > now).map_or(fallback, |at| {
+        at.clamp(
+            now.saturating_add(SHORTEST_REST_SECS),
+            now.saturating_add(LONGEST_REST_SECS),
+        )
+    })
 }
 
 /// How long a broken base commit keeps every task of a project waiting.
@@ -2260,12 +2266,14 @@ mod tests {
     }
 
     #[test]
-    fn rest_until_caps_a_distant_reset_time_at_seven_days() {
+    fn rest_until_is_never_longer_than_seven_days_or_shorter_than_five_minutes() {
         let now = 1_800_000_000;
         assert_eq!(
             rest_until(Some(now + LONGEST_REST_SECS + 60), now),
             now + LONGEST_REST_SECS
         );
+        // A reset in a moment, named again and again, must not make a fast loop.
+        assert_eq!(rest_until(Some(now + 1), now), now + SHORTEST_REST_SECS);
     }
 
     #[test]

@@ -235,7 +235,8 @@ after the next look `its plan is used up, it rests until YYYY-MM-DD HH:MM UTC`.
 - Do nothing: the task waits in the queue, and Conyard looks at it again after the
   pause and starts it once the rest ends.
 - A `conyard work --only OTHER` for another worker may take the task when it names none.
-- The rest ends when the provider works again, at most seven days from now; without a
+- The rest ends when the provider works again, after at least five minutes and at most
+  seven days; without a
   time from the provider, or with one in the past, the worker rests for an hour. It
   needs no clearing. When the limit lasts longer, the next try is refused again and
   the worker rests once more.
