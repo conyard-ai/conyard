@@ -16,6 +16,7 @@ pub mod intake;
 pub mod keycmd;
 pub mod keys;
 pub mod keystore;
+pub mod leaks;
 pub mod limits;
 pub mod lint;
 pub mod lock;
