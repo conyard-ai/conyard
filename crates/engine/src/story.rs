@@ -213,7 +213,7 @@ const REASONS: &[(&str, &str, &str, &str)] = &[
         "Check the connection, then run `conyard retry ID`.",
     ),
     (
-        "the change has",
+        "lines, the limit is",
         "The change was too large.",
         "It changed more lines than the project's diff limit allows.",
         "Split it: run `conyard cancel ID`, then add smaller tasks.",
@@ -1607,7 +1607,16 @@ mod tests {
                 continue;
             }
             seen.insert(fixed);
-            if explain(fixed) == general {
+            // The whole text as a person sees it, with a number where Conyard puts a value.
+            let mut shown = String::new();
+            let mut rest = literal;
+            while let Some((before, after)) = rest.split_once('{') {
+                shown += before;
+                shown += "7";
+                rest = after.split_once('}').map_or("", |(_, end)| end);
+            }
+            shown += rest;
+            if explain(&shown) == general {
                 missing.push(fixed);
             }
         }
