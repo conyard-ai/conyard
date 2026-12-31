@@ -286,6 +286,9 @@ pub enum Halt {
     Off(&'static str),
     /// The provider says the plan is used up: rest the worker and let the task wait.
     UsedUp,
+    /// The checks of the main branch fail before any change: every task of the project waits
+    /// for a new commit, with the check output as the reason.
+    BrokenMain(String),
     /// Conyard is stopping, or the task was cancelled.
     Told,
 }
@@ -343,7 +346,9 @@ pub fn execute(
     };
     let reason = match &outcome {
         Ok(_) => None,
-        Err(Halt::Ask(why)) | Err(Halt::Later(why)) => Some(why.as_str()),
+        Err(Halt::Ask(why)) | Err(Halt::Later(why)) | Err(Halt::BrokenMain(why)) => {
+            Some(why.as_str())
+        }
         Err(Halt::Off(why)) => Some(*why),
         Err(Halt::UsedUp) => Some(USED_UP),
         Err(Halt::Told) => Some("stopped"),
@@ -372,6 +377,7 @@ pub fn execute(
     match &outcome {
         Ok(accepted) => print_accepted(accepted, &run_dir.join(PATCH), claim.task.id),
         Err(Halt::Ask(reason)) => println!("\nNEEDS YOU: {reason}"),
+        Err(Halt::BrokenMain(reason)) => println!("\n{reason}"),
         // `next` prints the one line about the pause and when the task goes on.
         Err(Halt::Later(_)) | Err(Halt::Off(_)) | Err(Halt::UsedUp) => {}
         Err(Halt::Told) => println!("\nStopped."),
@@ -476,7 +482,9 @@ fn attempt(
     let ask = |why: String| Ok((Err(Halt::Ask(why)), Vec::new()));
     let (baseline, shaky) = match baseline(job)? {
         Ok(chosen) => chosen,
-        Err(why) => return ask(why),
+        Err(why) => {
+            return Ok((Err(failed_baseline(why, (job.told_to_stop)())), Vec::new()));
+        }
     };
     if baseline.tests.is_empty() && job.config.test_format != TestFormat::None {
         return ask("no test names could be read. unittest and pytest need -v in the check".into());
@@ -770,6 +778,15 @@ fn baseline_run(job: &Job, log: &str) -> Result<Report, String> {
     let report = check::run(job.config, &job.place.home, &files, &tmp, job.slots)?;
     let _ = fs::write(job.run_dir.join(log), &report.output);
     Ok(report)
+}
+
+/// A check that was stopped says nothing about the main branch. Pure: no files, no state.
+fn failed_baseline(why: String, stopped: bool) -> Halt {
+    if stopped {
+        Halt::Told
+    } else {
+        Halt::BrokenMain(why)
+    }
 }
 
 /// The baseline to work with, and every test that gave two different results. A test that is
@@ -1306,6 +1323,18 @@ mod tests {
             progress.refusal = Some(Refusal::WrongKey);
             assert_eq!(off_reason(&stop, &progress), None, "{stop:?}");
         }
+    }
+
+    #[test]
+    fn a_stopped_check_says_nothing_about_the_main_branch() {
+        assert!(matches!(
+            failed_baseline("it was stopped".into(), true),
+            Halt::Told
+        ));
+        assert!(matches!(
+            failed_baseline("the checks already fail".into(), false),
+            Halt::BrokenMain(_)
+        ));
     }
 
     #[test]
