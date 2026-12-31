@@ -139,7 +139,7 @@ fn per_worker(tasks: &[MergedTask]) -> Vec<(Option<&str>, usize, usize)> {
         .collect()
 }
 
-/// One line per worker, sorted by the number of merged tasks and then by name.
+/// One line per worker, the one with the most merged tasks first, equal ones by name.
 /// Pure: no clock, no files. Nothing without any worker at all.
 fn worker_merged_text(workers: &[(Option<&str>, usize, usize)]) -> Vec<String> {
     if workers.is_empty() {
@@ -147,7 +147,7 @@ fn worker_merged_text(workers: &[(Option<&str>, usize, usize)]) -> Vec<String> {
     }
     let mut sorted = workers.to_vec();
     sorted.sort_by(|a, b| {
-        a.1.cmp(&b.1)
+        b.1.cmp(&a.1)
             .then_with(|| worker_name(a.0).cmp(worker_name(b.0)))
     });
     sorted
@@ -515,12 +515,12 @@ mod tests {
 
     #[test]
     fn two_workers_get_one_line_each() {
-        let workers = [(Some("own-coder"), 12, 11), (Some("small"), 3, 1)];
+        let workers = [(Some("small"), 3, 1), (Some("own-coder"), 12, 11)];
         assert_eq!(
             worker_merged_text(&workers),
             [
-                "  small: 3 merged, 1 needed nobody",
                 "  own-coder: 12 merged, 11 needed nobody",
+                "  small: 3 merged, 1 needed nobody",
             ]
         );
     }
