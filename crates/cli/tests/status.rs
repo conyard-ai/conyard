@@ -69,6 +69,80 @@ mod needs_lock {
         assert_eq!(std::fs::read_dir(home.join("services")).unwrap().count(), 0);
     }
 
+    /// Starts a background program and waits until it has its file.
+    fn started(home: &Path, args: &[&str]) -> std::process::Child {
+        let child = own_home::conyard(home)
+            .args(args)
+            .env("CONYARD_HOME", home)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let name = format!("{}: running since ", args[0]);
+        let start = Instant::now();
+        while !conyard(home, &["status"]).contains(&name) {
+            assert!(start.elapsed() < Duration::from_secs(30), "no {args:?}");
+            thread::sleep(Duration::from_millis(200));
+        }
+        // The file comes before the program listens for signals.
+        thread::sleep(Duration::from_secs(1));
+        child
+    }
+
+    fn send(child: &std::process::Child, signals: &[&str]) {
+        for signal in signals {
+            let sent = Command::new("/bin/kill")
+                .args([signal, child.id().to_string().as_str()])
+                .status();
+            assert!(sent.unwrap().success(), "{signal}");
+        }
+    }
+
+    fn code(child: &mut std::process::Child) -> Option<i32> {
+        let start = Instant::now();
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                return status.code();
+            }
+            if start.elapsed() > Duration::from_secs(20) {
+                let _ = child.kill();
+                panic!("the program did not stop");
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    #[test]
+    fn a_program_that_somebody_stopped_leaves_no_note() {
+        // Paused, a worker gets both signals at once, as from a quick second Ctrl-C.
+        let twice: &[&str] = &["-STOP", "-INT", "-TERM", "-CONT"];
+        for (args, signals, wanted) in [
+            (&["web", "--port", "0"][..], &["-TERM"][..], 0),
+            (&["web", "--port", "0"], &["-HUP"], 0),
+            (&["work", "--watch"], twice, 130),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path().join("home");
+            let mut child = started(&home, args);
+            send(&child, signals);
+            assert_eq!(code(&mut child), Some(wanted), "{args:?} {signals:?}");
+            conyard(&home, &["status"]);
+            let left = std::fs::read_dir(home.join("services")).unwrap().count();
+            assert_eq!(left, 0, "{args:?} {signals:?}");
+        }
+    }
+
+    #[test]
+    fn a_board_that_was_killed_hard_leaves_a_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let mut child = started(&home, &["web", "--port", "0"]);
+        send(&child, &["-KILL"]);
+        assert_eq!(code(&mut child), None);
+        conyard(&home, &["status"]);
+        assert_eq!(conyard_engine::services::ended(&home).len(), 1);
+    }
+
     /// A program that ends by itself, here with an error, is remembered as ended.
     #[test]
     fn a_failed_program_is_remembered_as_ended() {
