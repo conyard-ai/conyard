@@ -355,7 +355,9 @@ fn builds(line: &str, name: &str) -> bool {
         }
         let after = after.trim_start_matches([' ', '\t']);
         // An odd number of quotes before it: it stands in a text.
-        let is_code = !before.contains("// ") && before.matches('"').count() % 2 == 0;
+        let is_code = !before.contains("//")
+            && !before.contains("/*")
+            && before.matches('"').count() % 2 == 0;
         let ends = before.trim_end();
         // Its definition, the block of an `impl`, and the type that a function returns.
         let defines = ends.ends_with("->")
