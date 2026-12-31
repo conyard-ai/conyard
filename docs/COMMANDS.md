@@ -90,7 +90,8 @@ conyard check
 
 Run one task from a task file and prove the result.
 `--project DIR` names the project (`.` by default).
-`--worker NAME` makes only that approved worker do the task.
+`--worker NAME` makes only that approved worker do the task. When it does not answer, the
+task waits in the queue, and `conyard work` tries it again.
 ```sh
 conyard run task.toml
 ```
