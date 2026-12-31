@@ -338,3 +338,25 @@ fn a_project_that_is_gone_does_not_hide_the_reviews_of_the_others() {
     let here = all.iter().find(|s| s.id == id).unwrap();
     assert_eq!(here.code_review, Some(CodeReview::Read(Some(2))));
 }
+
+#[test]
+fn each_project_recognises_the_reviews_of_its_own_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut queue = Queue::open(&dir.path().join("home")).unwrap();
+    // The fake `gh` is another person in the folder `other`, as with a second account.
+    let gh = REVIEW_GH
+        .replace("echo me ;;", "basename \"$PWD\" ;;")
+        .replace("\"login\":\"me\"", "\"login\":\"here\"");
+    let (here, other) = (dir.path().join("here"), dir.path().join("other"));
+    fs::create_dir_all(&here).unwrap();
+    fs::create_dir_all(&other).unwrap();
+    let foreign = review_task(&mut queue, &other, "other", "https://example.test/pull/3");
+    let ours = review_task(&mut queue, &here, "here", "https://example.test/pull/3");
+    let gone = dir.path().join("gone");
+    review_task(&mut queue, &gone, "gone", "https://example.test/pull/4");
+    failing_sync(dir.path(), dir.path(), &gh);
+    let all = queue.summaries().unwrap();
+    let said = |id| all.iter().find(|s| s.id == id).unwrap().code_review;
+    assert_eq!(said(foreign), Some(CodeReview::Waiting));
+    assert_eq!(said(ours), Some(CodeReview::Read(Some(2))));
+}

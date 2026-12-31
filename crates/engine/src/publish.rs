@@ -10,6 +10,7 @@ use crate::{
 };
 use serde_json::Value;
 use std::{
+    collections::HashMap,
     ffi::OsStr,
     fs,
     path::{Path, PathBuf},
@@ -645,8 +646,9 @@ pub struct SyncChanges {
 /// while GitHub is asked.
 pub fn sync_changes(queue: &mut Queue) -> Result<SyncChanges, String> {
     let mut found = SyncChanges::default();
-    // Our login is asked once, only when there is a pull request to read.
-    let mut me: Option<String> = None;
+    // Our login is asked once for each project, because two projects may use different
+    // accounts, and only when there is a pull request to read.
+    let mut logins: HashMap<String, String> = HashMap::new();
     for task in queue.tasks()? {
         if task.state != State::Review {
             continue;
@@ -663,11 +665,12 @@ pub fn sync_changes(queue: &mut Queue) -> Result<SyncChanges, String> {
         };
         let Some(url) = url else { continue };
         let root = Path::new(&task.project);
-        if me.is_none() {
+        if !logins.contains_key(&task.project) {
             match tool("gh", &["api", "user", "-q", ".login"], root) {
-                Ok(login) => me = Some(login),
-                // Then no review counts as ours, but merges are still recorded. The next task
-                // may be in a project where the question works.
+                Ok(login) => {
+                    logins.insert(task.project.clone(), login);
+                }
+                // Then no review counts as ours, but merges are still recorded.
                 Err(why) => {
                     let why = format!("our own reviews could not be recognised: {why}");
                     if !found.errors.contains(&why) {
@@ -676,7 +679,7 @@ pub fn sync_changes(queue: &mut Queue) -> Result<SyncChanges, String> {
                 }
             }
         }
-        let login = me.as_deref().unwrap_or("");
+        let login = logins.get(&task.project).map_or("", String::as_str);
         let (view, to) = match look_at(&url, root, login) {
             Ok(found) => found,
             // An error of GitHub or of a project belongs to this task only.
