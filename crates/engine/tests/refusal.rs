@@ -60,6 +60,11 @@ fn reads_each_refusal_from_codes_and_words() {
             r#"{"type":"error","error":{"message":"Billing is not set up"}}"#,
             Refusal::NoMoney,
         ),
+        // A load balancer is no account, so nothing may be switched off because of it.
+        (
+            r#"{"type":"error","error":{"message":"upstream load balancer closed the connection"}}"#,
+            Refusal::Unknown,
+        ),
         // Wrong key: 401, 403 and key words.
         (
             r#"{"type":"error","error":{"status":401}}"#,

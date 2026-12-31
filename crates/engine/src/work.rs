@@ -874,20 +874,27 @@ fn end_attempt_with(
             })
             .or_else(|| claim.task.worker.clone())
             .unwrap_or_default();
+        // The same text for the worker and its task: the next look at the queue writes the
+        // text of the worker over that of the task, and the way out must not get lost.
+        let why = format!("{why}; switch it on again with conyard worker {name} --on");
         (why, name)
     });
-    if let Some((why, name)) = &off_claim {
+    // An attempt that somebody else took over meanwhile says nothing about the worker of now.
+    if let Some((why, name)) = &off_claim
+        && queue.renew(claim).is_ok()
+    {
         let already = queue
             .limits(name)
             .ok()
             .is_some_and(|limits| limits.off_why.is_some());
-        if !already && let Err(err) = queue.set_off(name, why) {
-            println!("Could not switch {name} off: {err}");
+        if !already {
+            match queue.set_off(name, why) {
+                Ok(()) => println!("\n{name} is switched off: {why}"),
+                Err(err) => println!("Could not switch {name} off: {err}"),
+            }
         }
     }
-    let off_reason = off_claim
-        .as_ref()
-        .map(|(why, name)| format!("{why}; switch it on again with conyard worker {name} --on"));
+    let off_reason = off_claim.map(|(why, _)| why);
     // A task that stopped only because of the connection keeps its worker and gets another try.
     let later = match &result {
         Ok(done) => match &done.outcome {
@@ -2033,9 +2040,24 @@ mod tests {
         );
         assert_eq!(
             f.queue.limits("w").unwrap().off_why.as_deref(),
-            Some("the provider refused its key or login")
+            task.reason.as_deref(),
+            "the way back stays visible when the queue shows the text of the worker"
         );
         assert_eq!(f.queue.postponements(id).unwrap(), 1);
+    }
+
+    #[test]
+    fn an_attempt_that_was_taken_over_switches_no_worker_off() {
+        let mut f = Fixture::new();
+        let id = f.add("off");
+        let c = f.claim(id);
+        f.queue.decide(id, State::Cancelled, None).unwrap();
+        let off = run::Done {
+            outcome: Err(Halt::Off("the provider refused its key or login")),
+            progress: runner::Progress::default(),
+        };
+        assert!(!end_attempt(&mut f.queue, &c, Ok(off), None).unwrap());
+        assert_eq!(f.queue.limits("w").unwrap().off_why, None);
     }
 
     #[test]
