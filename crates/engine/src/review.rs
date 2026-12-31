@@ -158,7 +158,13 @@ struct Noted {
 
 impl Noted {
     /// None when no task in review has this pull request, or when the note cannot be made.
-    fn start(conyard_home: &Path, url: &str, commit: &str, by: &str) -> Option<Self> {
+    fn start(
+        conyard_home: &Path,
+        url: &str,
+        commit: &str,
+        by: &str,
+        started: impl Fn(u32) -> Option<String>,
+    ) -> Option<Self> {
         let mut queue = Queue::open(conyard_home).ok()?;
         let task = (queue.summaries().ok()?.iter())
             .filter(|task| task.state == State::Review)
@@ -172,7 +178,7 @@ impl Noted {
             by: by.into(),
             since: unix_now(),
             pid,
-            started: process::started(pid)?,
+            started: started(pid)?,
         };
         queue.start_reading(task, commit, &reading).ok()?;
         Some(Noted {
@@ -367,7 +373,15 @@ fn review(
     }
     // A dry run posts nothing, so nobody has to wait for it.
     let _noted = (!dry_run)
-        .then(|| Noted::start(&place.conyard_home, &pr.url, &commit, &worker.name))
+        .then(|| {
+            Noted::start(
+                &place.conyard_home,
+                &pr.url,
+                &commit,
+                &worker.name,
+                process::started,
+            )
+        })
         .flatten();
     let (mut summaries, mut findings) = (Vec::new(), Vec::new());
     for (i, part) in parts.iter().enumerate() {
@@ -771,14 +785,15 @@ mod tests {
         let url = "https://github.com/o/r/pull/7";
         queue.record_pull_request(id, url).unwrap();
 
-        let start = |url: &str| Noted::start(dir.path(), url, "commit", "mine");
+        let start =
+            |url: &str| Noted::start(dir.path(), url, "commit", "mine", |_| Some("now".into()));
         let reading = || queue.summaries().unwrap()[0].reading.clone();
         assert!(start("https://github.com/o/r/pull/70").is_none());
         assert_eq!(reading(), None);
         let noted = start(url).unwrap();
         let shown = reading().unwrap();
         assert_eq!((shown.by.as_str(), shown.pid), ("mine", std::process::id()));
-        assert_eq!(process::started(shown.pid), Some(shown.started));
+        assert_eq!(shown.started, "now");
         drop(noted);
         assert_eq!(reading(), None);
     }
