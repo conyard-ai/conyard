@@ -29,10 +29,11 @@ pub fn outline(root: &Path, path: &str) -> Result<String, String> {
         }
     };
     let (_, text) = super::place::text(root, path)?;
-    let mut found = text
-        .lines()
-        .enumerate()
-        .filter(|(_, line)| declares(line, lang));
+    let mut group = GoGroup::default();
+    let mut found = text.lines().enumerate().filter(|(_, line)| match lang {
+        Lang::Go => group.declares(line),
+        _ => declares(line, lang),
+    });
     let mut out: Vec<_> = found
         .by_ref()
         .take(MAX)
@@ -61,6 +62,32 @@ fn declares(line: &str, lang: Lang) -> bool {
         Lang::Js => js_starts(body),
         Lang::Go => body.starts_with("func ") || body.starts_with("type "),
         Lang::Sh => sh_starts(body),
+    }
+}
+
+/// Go may put several types into one group: `type (`, one or more types, `)`.
+#[derive(Default)]
+struct GoGroup {
+    open: bool,
+    /// How far the first type of the group is indented. What stands deeper is part of a type.
+    indent: Option<usize>,
+}
+
+impl GoGroup {
+    fn declares(&mut self, line: &str) -> bool {
+        let body = line.trim();
+        if !self.open {
+            self.open = body.strip_prefix("type").is_some_and(|a| a.trim() == "(");
+            self.indent = None;
+            return !self.open && declares(line, Lang::Go);
+        }
+        if line.starts_with(')') {
+            self.open = false;
+            return false;
+        }
+        let deep = line.len() - line.trim_start().len();
+        body.starts_with(|c: char| c.is_alphabetic() || c == '_')
+            && deep == *self.indent.get_or_insert(deep)
     }
 }
 
@@ -149,7 +176,8 @@ fn sh_starts(s: &str) -> bool {
     after.trim_start().strip_prefix("()").is_some_and(|a| {
         !name.is_empty()
             && !matches!(name, "if" | "for" | "while" | "until" | "case")
-            && a.trim_start().starts_with('{')
+            // The brace may stand on the next line.
+            && (a.trim().is_empty() || a.trim_start().starts_with('{'))
     })
 }
 
@@ -334,6 +362,18 @@ export default class Main {}
             outline(&root, "src/a.sh").unwrap(),
             "   2 setup()\n   3 function greet()"
         );
+    }
+
+    #[test]
+    fn a_group_of_go_types_and_a_shell_brace_on_the_next_line() {
+        let text = "type (\n\t// A comment.\n\tUser struct {\n\t\tName string\n\t}\n\n\tRole string\n)\n\nfunc run() {\n\tUser := 1\n}\n";
+        let (_dir, root) = file("src/a.go", text);
+        assert_eq!(
+            outline(&root, "src/a.go").unwrap(),
+            "   3 \tUser struct\n   7 \tRole string\n  10 func run()"
+        );
+        let (_dir, root) = file("src/a.sh", "deploy()\n{\n  echo hi\n}\ndeploy now\n");
+        assert_eq!(outline(&root, "src/a.sh").unwrap(), "   1 deploy()");
     }
 
     #[test]
