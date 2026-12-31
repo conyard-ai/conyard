@@ -610,11 +610,12 @@ fn describe(r: &Review) -> String {
         );
     }
     let short: String = r.commit.chars().take(7).collect();
+    let all_read = r.unread == 0 && r.skipped.is_empty();
     text += &format!(
         "\n---\nRead by {} through Conyard, at {short}. It can be wrong: it did not run the \
          code, and it does not approve. A person decides.\n\n{}\n",
         r.model,
-        marker(r.commit, (r.unread == 0).then_some(r.kept.len()))
+        marker(r.commit, all_read.then_some(r.kept.len()))
     );
     text
 }
@@ -790,6 +791,10 @@ mod tests {
             "a part that nobody read may hold one"
         );
         assert_eq!(body.matches("<!--").count(), 1);
+        review.unread = 0;
+        let skipped = ["Cargo.lock".to_string()];
+        review.skipped = &skipped;
+        assert!(!describe(&review).contains("findings="));
         assert!(body.contains("No defects") && body.contains("at abcdefg."));
     }
 
