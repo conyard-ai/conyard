@@ -24,7 +24,7 @@ pub const LEASE_S: i64 = 40;
 /// So many interruptions of one task mean that something is wrong with it.
 const MAX_INTERRUPTED: i64 = 3;
 /// Reviewing is the slow part, so only this many pull requests wait at once.
-const MAX_WAITING: i64 = 5;
+pub(crate) const MAX_WAITING: i64 = 5;
 /// How often a claim looks again when the queue changed while its worker was asked.
 const CLAIM_TRIES: usize = 3;
 
