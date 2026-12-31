@@ -154,6 +154,8 @@ CREATE TABLE publications (
     ",
 ];
 
+/// The version of the database that knows which commit the code review read.
+const CODE_REVIEW_SINCE: i64 = 12;
 /// The version of the database that brought the table `done_issues`.
 const DONE_ISSUES_SINCE: i64 = 10;
 
@@ -518,19 +520,26 @@ impl Queue {
 
     /// Every task with its goal and the time it last changed.
     pub fn summaries(&self) -> Result<Vec<Summary>, String> {
+        // The board only reads, and right after an update nobody may have changed the
+        // database yet. Then it shows all cards, without what the code review said.
+        let code_review = if version(&self.db)? >= CODE_REVIEW_SINCE {
+            "COALESCE(publications.newest_commit, publications.commit_sha),
+             publications.reviewed_commit, publications.review_findings"
+        } else {
+            "publications.commit_sha, NULL, NULL"
+        };
         let mut q = self
             .db
-            .prepare(
+            .prepare(&format!(
                 "SELECT t.id, t.contract_json, p.path, t.worker, t.state, t.reason, t.priority,
                         COALESCE((SELECT MAX(e.at) FROM events e WHERE e.task_id = t.id), t.created_at),
                         publications.review, publications.reviewers, t.labels, t.not_before,
                         publications.pr_url,
-                        COALESCE(publications.newest_commit, publications.commit_sha),
-                        publications.reviewed_commit, publications.review_findings
+                        {code_review}
                  FROM tasks t JOIN projects p ON p.id = t.project_id
                  LEFT JOIN publications ON publications.task_id = t.id
                  ORDER BY t.priority, t.id",
-            )
+            ))
             .map_err(text)?;
         let mut rows = q.query([]).map_err(text)?;
         let mut out = Vec::new();
@@ -1514,6 +1523,11 @@ fn select(db: &Connection, rest: &str, with: impl rusqlite::Params) -> Result<Ve
     Ok(tasks)
 }
 
+fn version(db: &Connection) -> Result<i64, String> {
+    db.pragma_query_value(None, "user_version", |r| r.get(0))
+        .map_err(text)
+}
+
 /// Project path and source key of every merged github task and recorded done issue.
 fn merged_issues(db: &Connection) -> Result<Vec<(String, String)>, String> {
     let mut sql = "SELECT p.path, t.source_key FROM tasks t JOIN projects p ON p.id = t.project_id
@@ -1521,10 +1535,7 @@ fn merged_issues(db: &Connection) -> Result<Vec<(String, String)>, String> {
         .to_string();
     // The board only reads. Right after an update it may see a database that no other
     // program has changed yet, and must not lose the merged tasks because of that.
-    let version: i64 = db
-        .pragma_query_value(None, "user_version", |r| r.get(0))
-        .map_err(text)?;
-    if version >= DONE_ISSUES_SINCE {
+    if version(db)? >= DONE_ISSUES_SINCE {
         sql += " UNION SELECT p.path, CAST(d.number AS TEXT) FROM done_issues d
              JOIN projects p ON p.id = d.project_id";
     }
@@ -3159,6 +3170,26 @@ mod tests {
         );
         // The published commit still names our own pull request.
         assert_eq!(q.publication(id).unwrap().unwrap().commit, "c");
+    }
+
+    #[test]
+    fn the_cards_can_be_read_before_the_database_was_upgraded() {
+        let home = tempfile::tempdir().unwrap();
+        let mut db = Connection::open(home.path().join("conyard.db")).unwrap();
+        migrate(&mut db, &MIGRATIONS[..11], home.path()).unwrap();
+        db.execute_batch(
+            "INSERT INTO projects (path) VALUES ('/p');
+             INSERT INTO tasks (project_id, source, source_key, contract_json, state, priority, created_at)
+             VALUES (1, 'test', 'old', '{}', 'review', 0, 1);
+             INSERT INTO publications (task_id, branch, commit_sha, pr_url)
+             VALUES (1, 'b', 'c', 'https://github.com/o/r/pull/7');",
+        )
+        .unwrap();
+        drop(db);
+        let q = Queue::open_read_only(home.path()).unwrap();
+        let cards = q.summaries().unwrap();
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].code_review, Some(CodeReview::Waiting));
     }
 
     #[test]
