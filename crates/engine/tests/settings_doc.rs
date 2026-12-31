@@ -1,6 +1,9 @@
 //! Keeps docs/SETTINGS.md in step with the settings structs.
 
-use std::{collections::BTreeSet, path::Path};
+use std::{collections::BTreeMap, path::Path};
+
+/// How often each name stands there. Two sections may have a setting of the same name.
+type Names = BTreeMap<String, usize>;
 
 /// The structs a reader of the settings file fills in, and the one of the project file.
 const SETTINGS_STRUCTS: [&str; 5] = ["Settings", "Worker", "Provider", "Reviews", "Work"];
@@ -31,8 +34,8 @@ fn field_of(line: &str) -> Option<&str> {
 }
 
 /// The field names of the named structs, read from the source text of one file.
-fn fields(rel_path: &str, structs: &[&str]) -> BTreeSet<String> {
-    let mut names = BTreeSet::new();
+fn fields(rel_path: &str, structs: &[&str]) -> Names {
+    let mut names = Names::new();
     let mut inside = false;
     for line in source(rel_path) {
         let trimmed = line.trim();
@@ -42,7 +45,7 @@ fn fields(rel_path: &str, structs: &[&str]) -> BTreeSet<String> {
                 continue;
             }
             if let Some(field) = field_of(&line) {
-                names.insert(field.to_owned());
+                *names.entry(field.to_owned()).or_default() += 1;
             }
             continue;
         }
@@ -58,8 +61,10 @@ fn fields(rel_path: &str, structs: &[&str]) -> BTreeSet<String> {
 }
 
 /// The names in the first column of every table of the page, in backticks.
-fn named_settings(page: &str) -> BTreeSet<String> {
-    page.lines()
+fn named_settings(page: &str) -> Names {
+    let mut names = Names::new();
+    let cells = page
+        .lines()
         .filter(|l| l.starts_with('|'))
         .filter_map(|l| l.split('|').nth(1))
         .map(str::trim)
@@ -68,7 +73,27 @@ fn named_settings(page: &str) -> BTreeSet<String> {
             name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
                 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
         })
-        .map(str::to_owned)
+        .map(str::to_owned);
+    for name in cells {
+        *names.entry(name).or_default() += 1;
+    }
+    names
+}
+
+/// Every setting of the code, from both files.
+fn known() -> Names {
+    let mut known = fields("settings.rs", &SETTINGS_STRUCTS);
+    for (name, n) in fields("project.rs", &PROJECT_STRUCTS) {
+        *known.entry(name).or_default() += n;
+    }
+    known
+}
+
+/// The names that stand more often in `a` than in `b`.
+fn more_often(a: &Names, b: &Names) -> Vec<String> {
+    a.iter()
+        .filter(|(name, n)| *n > b.get(*name).unwrap_or(&0))
+        .map(|(name, _)| name.clone())
         .collect()
 }
 
@@ -79,10 +104,7 @@ fn doc() -> String {
 
 #[test]
 fn every_setting_stands_on_the_page_as_a_backticked_name() {
-    let mut known = fields("settings.rs", &SETTINGS_STRUCTS);
-    known.extend(fields("project.rs", &PROJECT_STRUCTS));
-    let named = named_settings(&doc());
-    let missing: Vec<_> = known.difference(&named).collect();
+    let missing = more_often(&known(), &named_settings(&doc()));
     assert!(
         missing.is_empty(),
         "docs/SETTINGS.md does not name these settings\n  missing: {missing:?}"
@@ -91,10 +113,7 @@ fn every_setting_stands_on_the_page_as_a_backticked_name() {
 
 #[test]
 fn the_page_names_no_setting_that_does_not_exist() {
-    let mut known = fields("settings.rs", &SETTINGS_STRUCTS);
-    known.extend(fields("project.rs", &PROJECT_STRUCTS));
-    let named = named_settings(&doc());
-    let stale: Vec<_> = named.difference(&known).collect();
+    let stale = more_often(&named_settings(&doc()), &known());
     assert!(
         stale.is_empty(),
         "docs/SETTINGS.md names settings the code does not have\n  stale: {stale:?}"
