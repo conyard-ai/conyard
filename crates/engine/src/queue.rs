@@ -29,7 +29,7 @@ const MAX_WAITING: i64 = 5;
 const CLAIM_TRIES: usize = 3;
 
 /// One step per version. Never change a step that was released; add a new one.
-const MIGRATIONS: [&str; 12] = [
+const MIGRATIONS: [&str; 13] = [
     "
 CREATE TABLE projects (
     id INTEGER PRIMARY KEY,
@@ -152,10 +152,20 @@ CREATE TABLE publications (
     ALTER TABLE publications ADD COLUMN review_findings INTEGER;
     ALTER TABLE publications ADD COLUMN newest_commit TEXT;
     ",
+    "
+    CREATE TABLE broken_bases (
+        project_id INTEGER PRIMARY KEY REFERENCES projects(id),
+        commit_sha TEXT NOT NULL,
+        why TEXT NOT NULL,
+        at INTEGER NOT NULL
+    );
+    ",
 ];
 
 /// The version of the database that knows which commit the code review read.
 const CODE_REVIEW_SINCE: i64 = 12;
+/// The version of the database that brought the table `broken_bases`.
+const BROKEN_BASES_SINCE: i64 = 13;
 /// The version of the database that brought the table `done_issues`.
 const DONE_ISSUES_SINCE: i64 = 10;
 
@@ -420,6 +430,15 @@ pub struct Active {
 /// One event of a task: when, in which attempt, its kind and its details.
 pub type Happening = (i64, Option<i64>, String, String);
 
+/// A commit of a project's main branch whose checks fail on untouched code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Broken {
+    pub project: String,
+    pub commit: String,
+    pub why: String,
+    pub at: i64,
+}
+
 pub struct Queue {
     pub(crate) db: Connection,
 }
@@ -475,6 +494,52 @@ impl Queue {
     /// Project path and source key of every merged github task or recorded done issue.
     pub fn merged_issues(&self) -> Result<Vec<(String, String)>, String> {
         merged_issues(&self.db)
+    }
+
+    /// Remembers which commit of the project's main branch fails the checks untouched.
+    pub fn set_broken(&self, project: &str, commit: &str, why: &str) -> Result<(), String> {
+        let at = now();
+        let why: String = why.chars().take(600).collect();
+        self.db
+            .execute(
+                "INSERT OR IGNORE INTO projects (path) VALUES (?1)",
+                [project],
+            )
+            .map_err(text)?;
+        self.db
+            .execute(
+                "INSERT INTO broken_bases (project_id, commit_sha, why, at)
+                 SELECT id, ?2, ?3, ?4 FROM projects WHERE path = ?1
+                 ON CONFLICT(project_id) DO UPDATE SET
+                     commit_sha = excluded.commit_sha,
+                     why = excluded.why,
+                     at = excluded.at",
+                params![project, commit, why, at],
+            )
+            .map_err(text)?;
+        Ok(())
+    }
+
+    /// Forgets the broken base of a project; removing nothing is no error.
+    pub fn clear_broken(&self, project: &str) -> Result<(), String> {
+        self.db
+            .execute(
+                "DELETE FROM broken_bases WHERE project_id IN
+                 (SELECT id FROM projects WHERE path = ?1)",
+                [project],
+            )
+            .map_err(text)?;
+        Ok(())
+    }
+
+    /// The broken base of one project, if its main branch fails the checks untouched.
+    pub fn broken(&self, project: &str) -> Result<Option<Broken>, String> {
+        Ok(broken_bases(&self.db, Some(project))?.into_iter().next())
+    }
+
+    /// Every project whose main branch fails the checks on untouched code.
+    pub fn all_broken(&self) -> Result<Vec<Broken>, String> {
+        broken_bases(&self.db, None)
     }
 
     /// Records that an issue was done outside a merged pull request. Twice is no error.
@@ -1545,6 +1610,34 @@ fn merged_issues(db: &Connection) -> Result<Vec<(String, String)>, String> {
         .map_err(text)?
         .collect::<Result<_, _>>()
         .map_err(text)
+}
+
+/// The broken main-branch commit of one project, or of all projects, by path.
+fn broken_bases(db: &Connection, project: Option<&str>) -> Result<Vec<Broken>, String> {
+    // The board only reads. Right after an update it may see a database that no other
+    // program has changed yet, and must not fail because the table is not there yet.
+    if version(db)? < BROKEN_BASES_SINCE {
+        return Ok(Vec::new());
+    }
+    let mut q = db
+        .prepare(
+            "SELECT p.path, b.commit_sha, b.why, b.at
+             FROM broken_bases b JOIN projects p ON p.id = b.project_id
+             WHERE ?1 IS NULL OR p.path = ?1
+             ORDER BY p.path",
+        )
+        .map_err(text)?;
+    let rows = q
+        .query_map([project], |r| {
+            Ok(Broken {
+                project: r.get(0)?,
+                commit: r.get(1)?,
+                why: r.get(2)?,
+                at: r.get(3)?,
+            })
+        })
+        .map_err(text)?;
+    rows.collect::<Result<_, _>>().map_err(text)
 }
 
 /// The one rule for which task is next. The look before `base_of` and the choice under
@@ -3669,5 +3762,98 @@ mod tests {
         assert!(!q.mark_interrupted(c.attempt, seen.lease_until).unwrap());
         q.step(&c, Checking).unwrap();
         assert!(mark(&mut q, c.attempt));
+    }
+
+    #[test]
+    fn a_broken_base_can_be_written_replaced_and_cleared() {
+        let (_home, q) = open();
+        assert_eq!(q.broken("/p").unwrap(), None);
+        assert_eq!(q.all_broken().unwrap(), []);
+
+        q.set_broken("/p", "aaa", "checks failed").unwrap();
+        let got = q.broken("/p").unwrap().unwrap();
+        assert_eq!(
+            (got.project.as_str(), got.commit.as_str(), got.why.as_str()),
+            ("/p", "aaa", "checks failed")
+        );
+        assert!(now() - got.at < 60, "at is a Unix second");
+        assert_eq!(q.all_broken().unwrap(), [got]);
+
+        let long = "x".repeat(700);
+        q.set_broken("/p", "bbb", &long).unwrap();
+        let got = q.broken("/p").unwrap().unwrap();
+        assert_eq!(got.commit, "bbb");
+        assert_eq!(got.why.chars().count(), 600);
+        assert_eq!(q.all_broken().unwrap().len(), 1, "the row was replaced");
+
+        q.clear_broken("/p").unwrap();
+        q.clear_broken("/p").unwrap();
+        assert_eq!(q.broken("/p").unwrap(), None);
+        assert_eq!(q.all_broken().unwrap(), []);
+    }
+
+    #[test]
+    fn broken_bases_are_kept_per_project() {
+        let (_home, mut q) = open();
+        add(&mut q, "k", "'a'", 0);
+        q.set_broken("/p", "p1", "p checks").unwrap();
+        q.set_broken("/other", "o1", "other checks").unwrap();
+        assert_eq!(q.broken("/p").unwrap().unwrap().commit, "p1");
+        assert_eq!(q.broken("/other").unwrap().unwrap().commit, "o1");
+        assert_eq!(q.broken("/missing").unwrap(), None);
+        let all = q.all_broken().unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(
+            (all[0].project.as_str(), all[1].project.as_str()),
+            ("/other", "/p")
+        );
+        q.clear_broken("/p").unwrap();
+        assert_eq!(q.broken("/other").unwrap().unwrap().commit, "o1");
+        assert_eq!(q.all_broken().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn broken_bases_can_be_read_before_the_database_was_upgraded() {
+        let home = tempfile::tempdir().unwrap();
+        let mut db = Connection::open(home.path().join("conyard.db")).unwrap();
+        migrate(&mut db, &MIGRATIONS[..12], home.path()).unwrap();
+        db.execute_batch(
+            "INSERT INTO projects (path) VALUES ('/p');
+             INSERT INTO tasks (project_id, source, source_key, contract_json, state, priority, created_at)
+             VALUES (1, 'test', 'old', '{}', 'queued', 0, 1);",
+        )
+        .unwrap();
+        drop(db);
+        let q = Queue::open_read_only(home.path()).unwrap();
+        assert_eq!(q.broken("/p").unwrap(), None);
+        assert_eq!(q.all_broken().unwrap(), []);
+    }
+
+    #[test]
+    fn upgrading_a_version_12_database_adds_broken_bases_and_keeps_its_tasks() {
+        let home = tempfile::tempdir().unwrap();
+        let mut db = Connection::open(home.path().join("conyard.db")).unwrap();
+        migrate(&mut db, &MIGRATIONS[..12], home.path()).unwrap();
+        db.execute("INSERT INTO projects (path) VALUES ('/p')", [])
+            .unwrap();
+        db.execute(
+            "INSERT INTO tasks (project_id, source, source_key, contract_json, state, priority, created_at)
+             VALUES (1, 'test', 'old', ?1, 'queued', 0, 1);",
+            params![serde_json::to_string(&contract("'a'")).unwrap()],
+        )
+        .unwrap();
+        drop(db);
+
+        let mut q = Queue::open(home.path()).unwrap();
+        assert_eq!(q.tasks().unwrap().len(), 1);
+        assert_eq!(claim(&mut q).unwrap().task.id, 1);
+        q.set_broken("/p", "c0ffee", "cargo test failed").unwrap();
+        let got = q.broken("/p").unwrap().unwrap();
+        assert_eq!(
+            (got.project.as_str(), got.commit.as_str(), got.why.as_str()),
+            ("/p", "c0ffee", "cargo test failed")
+        );
+        assert!(now() - got.at < 60);
+        assert_eq!(q.all_broken().unwrap().len(), 1);
     }
 }
