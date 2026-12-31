@@ -1,6 +1,7 @@
 //! What each worker spent inside one span of time, read from the recorded
 //! event lines (PLAN section 6: missing numbers are unknown, never zero).
 
+pub mod window;
 use crate::{queue::Queue, usage};
 use serde_json::Value;
 use std::{fs, path::Path};
