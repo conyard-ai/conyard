@@ -18,11 +18,8 @@ pub fn find(patch: &str) -> Vec<Leak> {
     for raw in patch.lines() {
         if old_left == 0 && new_left == 0 {
             if let Some(path) = raw.strip_prefix("+++ ") {
-                file = path
-                    .trim()
-                    .trim_matches('"')
-                    .trim_start_matches("b/")
-                    .to_string();
+                let path = path.trim().trim_matches('"');
+                file = path.strip_prefix("b/").unwrap_or(path).to_string();
             } else if let Some((start, old, new)) = hunk(raw) {
                 (line_no, old_left, new_left) = (start, old, new);
             }
@@ -69,12 +66,10 @@ fn classify(line: &str) -> Option<&'static str> {
     if line.contains("-----BEGIN") && line.contains("PRIVATE KEY-----") && !placeholder(line) {
         return Some("private key");
     }
-    // Brackets and template markers mean a placeholder, not a key.
-    if !line.contains("${")
-        && !line.contains('<')
-        && line
-            .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_' | '<' | '>'))
-            .any(provider_key)
+    // `<` and `$` stay in the word, because around a key they mean a placeholder.
+    if line
+        .split(|c: char| !c.is_ascii_alphanumeric() && !"-_<>$".contains(c))
+        .any(provider_key)
     {
         return Some("provider key");
     }
@@ -96,7 +91,6 @@ fn provider_key(word: &str) -> bool {
 }
 
 fn secret_value(line: &str) -> bool {
-    const KEYS: [&str; 4] = ["password", "secret", "token", "api_key"];
     let mut at = 0;
     while let Some(rel) = line[at..].find(['"', '\'']) {
         let open = at + rel;
@@ -110,23 +104,31 @@ fn secret_value(line: &str) -> bool {
             && value.chars().any(|c| c.is_ascii_alphabetic())
             && value.chars().any(|c| c.is_ascii_digit())
             && !placeholder(value)
-            && ['=', ':'].iter().any(|sep| {
-                line[..open].match_indices(*sep).any(|(pos, _)| {
-                    let name = line[..pos]
-                        .trim_end()
-                        .rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                        .next()
-                        .unwrap_or("")
-                        .to_ascii_lowercase();
-                    KEYS.iter().any(|k| name.contains(k))
-                })
-            })
+            && names_a_secret(&line[..open])
         {
             return true;
         }
         at = open + end + 2;
     }
     false
+}
+
+/// Whether the name that gets the value after `before` speaks of a secret. Only the part since
+/// the last end of an expression belongs to it: `let api_key: &str = ` or `"api-key": `.
+fn names_a_secret(before: &str) -> bool {
+    const NAMES: [&str; 4] = ["password", "secret", "token", "apikey"];
+    let trimmed = before.trim_end();
+    let own = trimmed
+        .rsplit_once([';', ',', '{'])
+        .map_or(trimmed, |(_, own)| own);
+    let Some((name, _)) = own.split_once(['=', ':']) else {
+        return false;
+    };
+    let name: String = (name.chars())
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    NAMES.iter().any(|n| name.contains(n))
 }
 
 fn placeholder(text: &str) -> bool {
@@ -191,6 +193,37 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn a_value_belongs_to_its_own_name_in_every_spelling() {
+        let value = format!("{VAL_A}{VAL_B}");
+        let kind = |line: String| classify(&line);
+        for name in [
+            "const apiKey =",
+            "\"api-key\":",
+            "let api_key: &str =",
+            "TOKEN =",
+        ] {
+            assert_eq!(
+                kind(format!("{name} \"{value}\"")),
+                Some("secret value"),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            kind(format!("let api_key = \"short\"; let label = \"{value}\";")),
+            None
+        );
+        assert_eq!(kind(format!("let label = \"{value}\"; // no token")), None);
+        let compared = format!("let ok = a < b; let k = \"{SK_A}{SK_B}\";");
+        assert_eq!(kind(compared), Some("provider key"));
+        assert_eq!(kind(format!("key: <{SK_A}{SK_B}>")), None);
+        let p = patch(
+            "b/config.rs",
+            &[("-0,0 +1,1", &[&format!("+{PEM_A}{PEM_B}")])],
+        );
+        assert_eq!(find(&p)[0].file, "b/config.rs");
     }
 
     #[test]
