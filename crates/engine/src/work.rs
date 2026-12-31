@@ -11,8 +11,10 @@ use crate::{
         Blocked, Claim, Ending, LEASE_S, New, Owner, Queue, RENEW, RenewError, State, Task,
         Unfinished,
     },
-    run::{self, Halt, Place},
-    runner, waits,
+    run::{self, Halt, Place, Wait},
+    runner,
+    settings::Worker,
+    waits,
     workspace::{Workspace, git},
 };
 use serde_json::Value;
@@ -794,6 +796,80 @@ fn question_before_start(
     }
 }
 
+/// Whether `worker` may start a task now, by its switch, end date, rest and budget. The outer
+/// error means that this could not be read.
+fn may_start_now(place: &Place, worker: &str, now: i64) -> Result<Result<(), String>, String> {
+    let limits = Queue::open_read_only(&place.conyard_home)?.limits(worker)?;
+    let used = if limits.budget_requests.is_some() || limits.budget_tokens.is_some() {
+        limits::used_in_meter(&place.conyard_home, worker, now)?
+    } else {
+        limits::no_use()
+    };
+    Ok(limits::may_start(&limits, &used, now))
+}
+
+/// The worker and enabled project for `task`, or why it waits. The limits of each worker are
+/// checked before it is asked whether it answers.
+fn base_of<'a>(
+    place: &'a Place,
+    task: &Task,
+    only: Option<&str>,
+    waiting: &RefCell<Option<(i64, String, Duration, i64)>>,
+) -> Result<(&'a Worker, Project), Blocked> {
+    let name = task.worker.as_deref().or(only);
+    let now = unix_now();
+    let read_error = RefCell::new(None);
+    let may = |worker: &Worker| -> Result<(), String> {
+        match may_start_now(place, &worker.name, now) {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(why)) => Err(why),
+            Err(why) => {
+                *read_error.borrow_mut() = Some(why.clone());
+                Err(why)
+            }
+        }
+    };
+    let worker = match place.worker_or_wait(name, &may) {
+        Ok(worker) => worker,
+        Err(Wait::Limited(why)) => {
+            if let Some(why) = read_error.into_inner() {
+                return Err(Blocked::Ask(why));
+            }
+            let pause = LIMIT_PAUSE;
+            let until = now.saturating_add(pause.as_secs() as i64);
+            *waiting.borrow_mut() = Some((task.id, why.clone(), pause, until));
+            return Err(Blocked::Limited(why, until));
+        }
+        Err(Wait::Silent) => {
+            let why = run::silent_why(name, None);
+            let tries = Queue::open_read_only(&place.conyard_home)
+                .map_err(Blocked::Ask)?
+                .postponements(task.id)
+                .map_err(Blocked::Ask)?;
+            let Some(pause) = later_pause(tries) else {
+                return Err(Blocked::Ask(later_give_up(&why, tries)));
+            };
+            let until = now.saturating_add(pause.as_secs() as i64);
+            *waiting.borrow_mut() = Some((task.id, why.clone(), pause, until));
+            return Err(Blocked::Later(why, until));
+        }
+        Err(Wait::Ask(why)) => return Err(Blocked::Ask(why)),
+    };
+    let project = run::open_enabled(Path::new(&task.project), &place.conyard_home)?;
+    let broken = Queue::open_read_only(&place.conyard_home)
+        .map_err(Blocked::Ask)?
+        .broken(&task.project, &project.base_sha)
+        .map_err(Blocked::Ask)?;
+    if broken.is_some_and(|b| still_broken(&b, now)) {
+        // Looks again soon: a new commit may come at any time.
+        let why = broken_reason(&project.base_sha);
+        let until = now.saturating_add(LIMIT_PAUSE.as_secs() as i64);
+        *waiting.borrow_mut() = Some((task.id, why.clone(), LIMIT_PAUSE, until));
+        return Err(Blocked::Limited(why, until));
+    }
+    Ok((worker, project))
+}
+
 /// Runs the next task. False when none may run now. `only` is the worker named
 /// by `--only`: tasks that name another worker are left queued and block nothing.
 /// A worker that does not answer waits after `later_pause`; one whose limits
@@ -815,54 +891,7 @@ fn next(
             .map(|(name, model)| (name.as_str(), model.as_str())),
         owner,
         |task| {
-            // A task without a named worker runs with the one named by `--only`.
-            let name = task.worker.as_deref().or(only);
-            let worker = match place.worker_or_later(name) {
-                Ok(worker) => worker,
-                Err(Some(why)) => return Err(Blocked::Ask(why)),
-                Err(None) => {
-                    let why = run::silent_why(name, None);
-                    let tries = Queue::open_read_only(&place.conyard_home)
-                        .map_err(Blocked::Ask)?
-                        .postponements(task.id)
-                        .map_err(Blocked::Ask)?;
-                    let Some(pause) = later_pause(tries) else {
-                        return Err(Blocked::Ask(later_give_up(&why, tries)));
-                    };
-                    let until = unix_now().saturating_add(pause.as_secs() as i64);
-                    *waiting.borrow_mut() = Some((task.id, why.clone(), pause, until));
-                    return Err(Blocked::Later(why, until));
-                }
-            };
-            let now = unix_now();
-            let limits = Queue::open_read_only(&place.conyard_home)
-                .map_err(Blocked::Ask)?
-                .limits(&worker.name)
-                .map_err(Blocked::Ask)?;
-            let used = if limits.budget_requests.is_some() || limits.budget_tokens.is_some() {
-                limits::used_in_meter(&place.conyard_home, &worker.name, now)
-                    .map_err(Blocked::Ask)?
-            } else {
-                limits::no_use()
-            };
-            if let Err(why) = limits::may_start(&limits, &used, now) {
-                let pause = LIMIT_PAUSE;
-                let until = now.saturating_add(pause.as_secs() as i64);
-                *waiting.borrow_mut() = Some((task.id, why.clone(), pause, until));
-                return Err(Blocked::Limited(why, until));
-            }
-            let project = run::open_enabled(Path::new(&task.project), &place.conyard_home)?;
-            let broken = Queue::open_read_only(&place.conyard_home)
-                .map_err(Blocked::Ask)?
-                .broken(&task.project, &project.base_sha)
-                .map_err(Blocked::Ask)?;
-            if broken.is_some_and(|b| still_broken(&b, now)) {
-                // Looks again soon: a new commit may come at any time.
-                let why = broken_reason(&project.base_sha);
-                let until = now.saturating_add(LIMIT_PAUSE.as_secs() as i64);
-                *waiting.borrow_mut() = Some((task.id, why.clone(), LIMIT_PAUSE, until));
-                return Err(Blocked::Limited(why, until));
-            }
+            let (worker, project) = base_of(place, task, only, &waiting)?;
             let found = (worker.name.clone(), project.base_sha.clone());
             *chosen.borrow_mut() = Some((project, worker));
             Ok(found)
@@ -3110,6 +3139,86 @@ mod tests {
             .unwrap();
         assert_eq!(claim.task.id, second, "the task behind it still runs");
         assert_eq!(claim.task.worker.as_deref(), Some("free"));
+    }
+
+    #[test]
+    fn an_unnamed_task_waits_with_the_first_off_workers_reason() {
+        let mut f = limited_fixture();
+        let id = f.add("any");
+        f.queue.set_off("off", "first paused").unwrap();
+        f.queue.set_off("free", "second paused").unwrap();
+        let blocked = next(&f.place, &mut f.queue, &test_owner(), Some(id), None).unwrap_err();
+        let Blocked::Later(why, _) = blocked else {
+            panic!("it should wait: {blocked:?}");
+        };
+        assert_eq!(why, "first paused");
+        assert_eq!(f.queue.task(id).unwrap().state, State::Queued);
+    }
+
+    #[test]
+    fn an_unnamed_task_skips_a_worker_that_ended_rests_or_is_over_its_budget() {
+        type Limit = fn(&Fixture, i64);
+        let limits: [Limit; 4] = [
+            |f, _| f.queue.set_off("off", "paused").unwrap(),
+            |f, _| f.queue.set_ends_at("off", 1).unwrap(),
+            |f, _| f.queue.set_rest("off", unix_now() + 600).unwrap(),
+            |f, id| {
+                spend(f, id, "off", 1, 1, 1);
+                f.queue.set_budget_requests("off", 1).unwrap();
+            },
+        ];
+        for (n, limit) in limits.iter().enumerate() {
+            let mut f = limited_fixture();
+            let id = f.add("any");
+            let may = |f: &Fixture| {
+                let may = |w: &Worker| may_start_now(&f.place, &w.name, unix_now()).unwrap();
+                f.place.worker_or_wait(None, &may).unwrap().name.clone()
+            };
+            assert_eq!(may(&f), "off", "without a limit, case {n}");
+            limit(&f, id);
+            assert_eq!(may(&f), "free", "case {n}");
+        }
+    }
+
+    #[test]
+    fn an_unnamed_task_waits_for_a_worker_whose_key_or_account_was_refused() {
+        for refused in [
+            "the provider refused its key or login",
+            "the provider says there is no money left",
+        ] {
+            let mut f = limited_fixture();
+            let first = f.add_for("first", Some("off"));
+            let claim = f.claim(first);
+            db(&f)
+                .execute("UPDATE attempts SET worker = 'off'", [])
+                .unwrap();
+            let done = run::Done {
+                outcome: Err(Halt::Off(refused)),
+                progress: runner::Progress::default(),
+            };
+            end_attempt(&mut f.queue, &claim, Ok(done), None).unwrap();
+            let id = f.add("any");
+            let blocked = next(&f.place, &mut f.queue, &test_owner(), Some(id), None).unwrap_err();
+            let Blocked::Later(why, _) = blocked else {
+                panic!("it should wait: {blocked:?}");
+            };
+            assert!(why.starts_with(refused), "{why}");
+            assert!(why.contains("conyard worker off --on"), "{why}");
+            assert!(f.queue.attempts(id).unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_named_off_worker_is_never_swapped_for_a_free_one() {
+        let mut f = limited_fixture();
+        let id = f.add_for("named", Some("off"));
+        f.queue.set_off("off", "paused").unwrap();
+        let blocked = next(&f.place, &mut f.queue, &test_owner(), Some(id), None).unwrap_err();
+        let Blocked::Later(why, _) = blocked else {
+            panic!("a named off worker must wait: {blocked:?}");
+        };
+        assert_eq!(why, "paused");
+        assert!(f.queue.attempts(id).unwrap().is_empty());
     }
 
     /// This process as an owner, with a live recorded start time.

@@ -179,6 +179,11 @@ again in 1 min because <reason>.`, and it looks again after the pause, never
 giving up. Limits do not stop a task already running; a budget counts the use
 of the last 30 days.
 
+A task that names no worker goes through the approved workers in the order of
+`settings.toml`. It skips such a worker, also one that rests, and waits only when none is
+left, with the reason of the first. At a worker that Conyard switched off after a refused
+key or for an empty account it stops and waits, as the sections below say.
+
 - `conyard worker NAME` shows the switch, end date and budget of one worker.
 - Switch it on with `conyard worker NAME --on`; set new limits with `--until`,
   `--requests` or `--tokens`; remove all limits with `--clear`.
@@ -205,7 +210,9 @@ authentication or an access that is forbidden. Conyard switches that worker off,
 key or login; switch it on again with conyard worker NAME --on`, and keeps the task
 it held in the queue with the same reason. The queue looks at the task again
 every minute. A task that names this worker keeps the reason until the worker is on
-again. One that names none can be taken by a `conyard work --only OTHER` that runs for
+again. One that names none waits too: `conyard work` does not give it to a worker that
+comes later in `settings.toml`, because that one may cost more. One that comes earlier
+and is free again can take it, and so can a `conyard work --only OTHER` that runs for
 another worker.
 
 - Store the key again with `conyard key add`, or sign in again for a worker that signs in by itself.
@@ -219,7 +226,7 @@ The provider refused the call because the account has nothing to pay with: the
 status is 402, or its message speaks of a credit, a balance or billing. Conyard
 switches that worker off with `the provider says there is no money left; switch it
 on again with conyard worker NAME --on`, and the task it held stays queued with that
-reason.
+reason. When it names no worker, it waits in the same way as after a refused key.
 
 - Add credits at the provider.
 - Then switch it on with `conyard worker NAME --on`; the waiting task starts by itself.

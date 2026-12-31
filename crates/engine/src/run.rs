@@ -34,6 +34,26 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
+/// Why no worker could be chosen for a task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Wait {
+    /// A worker does not answer: try the same task later.
+    Silent,
+    /// No worker may start now: wait with the first reason and look again.
+    Limited(String),
+    /// Something needs a person to decide or fix.
+    Ask(String),
+}
+
+impl Wait {
+    fn into_option(self) -> Option<String> {
+        match self {
+            Wait::Silent => None,
+            Wait::Limited(why) | Wait::Ask(why) => Some(why),
+        }
+    }
+}
+
 /// The folders and settings every command needs.
 pub struct Place {
     pub home: PathBuf,
@@ -70,7 +90,21 @@ impl Place {
     /// The named worker, or the first one that can run tasks. Never swaps silently.
     /// `Err(None)` means a worker does not answer: try the same task later.
     pub fn worker_or_later(&self, name: Option<&str>) -> Result<&Worker, Option<String>> {
-        self.choose_or_later(name, |w| self.reply(w))
+        self.worker_or_wait(name, &|_| Ok(()))
+            .map_err(Wait::into_option)
+    }
+
+    /// The named worker, or the first approved one that `may` allows and that answers.
+    /// `may` is asked before the worker is asked whether it answers. A refused login
+    /// stops the choice, and so does a worker that Conyard switched off after a refused key
+    /// or for an empty account: no other model steps in for it. When no worker is left and
+    /// `may` refused at least one, the task waits with the first refusal (`Wait::Limited`).
+    pub fn worker_or_wait(
+        &self,
+        name: Option<&str>,
+        may: &dyn Fn(&Worker) -> Result<(), String>,
+    ) -> Result<&Worker, Wait> {
+        self.choose_or_later_with(name, may, |w| self.reply(w))
     }
 
     /// The named worker, or the first one that can run tasks. Never swaps silently.
@@ -104,48 +138,74 @@ impl Place {
             .map_err(|why| silent_why(name, why))
     }
 
+    #[cfg(test)]
     fn choose_or_later(
         &self,
         name: Option<&str>,
         ask: impl Fn(&Worker) -> Reply,
     ) -> Result<&Worker, Option<String>> {
+        self.choose_or_later_with(name, &|_| Ok(()), ask)
+            .map_err(Wait::into_option)
+    }
+
+    fn choose_or_later_with(
+        &self,
+        name: Option<&str>,
+        may: &dyn Fn(&Worker) -> Result<(), String>,
+        ask: impl Fn(&Worker) -> Reply,
+    ) -> Result<&Worker, Wait> {
         // A direct model only reads. Our own agent and Claude Code are on trial, so a task
         // must name them.
         let trial = |w: &Worker| w.own_agent || w.cli == Cli::Claude;
         let able = |w: &Worker| !w.direct && (!trial(w) || name.is_some());
-        let refused = |w: &Worker| Some(format!("{} {}", w.name, runner::LOGIN_REFUSED));
+        let refused = |w: &Worker| format!("{} {}", w.name, runner::LOGIN_REFUSED);
         if let Some(name) = name {
-            let worker = self.settings.approved(name).map_err(Some)?;
+            let worker = self.settings.approved(name).map_err(Wait::Ask)?;
             if !able(worker) {
-                return Err(Some(format!("{} cannot run tasks yet", worker.name)));
+                return Err(Wait::Ask(format!("{} cannot run tasks yet", worker.name)));
+            }
+            if let Err(why) = may(worker) {
+                return Err(Wait::Limited(why));
             }
             return match ask(worker) {
                 Reply::Ready => Ok(worker),
-                Reply::Refused => Err(refused(worker)),
-                Reply::Silent => Err(None),
-                Reply::NotSetUp => Err(Some(runner::NOT_SET_UP.into())),
+                Reply::Refused => Err(Wait::Ask(refused(worker))),
+                Reply::Silent => Err(Wait::Silent),
+                Reply::NotSetUp => Err(Wait::Ask(runner::NOT_SET_UP.into())),
             };
         }
         let mut silent = false;
         let mut unset = false;
+        let mut limited = None;
         for worker in self.settings.workers.iter().filter(|w| able(w)) {
+            if let Err(why) = may(worker) {
+                // The same mistake as a refused login below: the task waits for this worker.
+                if off_by_itself(&why) {
+                    return Err(Wait::Limited(why));
+                }
+                limited.get_or_insert(why);
+                continue;
+            }
             match ask(worker) {
                 Reply::Ready => return Ok(worker),
                 // A wrong key is a mistake to fix, not a reason to use a paid model instead.
-                Reply::Refused => return Err(refused(worker)),
+                Reply::Refused => return Err(Wait::Ask(refused(worker))),
                 // A machine of the user costs nothing, but it may be off. Then the next works.
                 Reply::Silent => silent = true,
                 // Not set up needs fixing too, but never stops trying the next worker.
                 Reply::NotSetUp => unset = true,
             }
         }
+        if let Some(why) = limited {
+            return Err(Wait::Limited(why));
+        }
         if silent {
-            return Err(None);
+            return Err(Wait::Silent);
         }
         if unset {
-            return Err(Some(runner::NOT_SET_UP.into()));
+            return Err(Wait::Ask(runner::NOT_SET_UP.into()));
         }
-        Err(Some(
+        Err(Wait::Ask(
             "no approved model can work now. Choose one with `conyard setup`".into(),
         ))
     }
@@ -718,13 +778,22 @@ fn call(
     }
 }
 
+const KEY_REFUSED: &str = "the provider refused its key or login";
+const NO_MONEY: &str = "the provider says there is no money left";
+
+/// Whether Conyard itself switched a worker off for this reason, because its key was refused
+/// or its account is empty. A person who switches a worker off gives another reason.
+fn off_by_itself(why: &str) -> bool {
+    why.starts_with(KEY_REFUSED) || why.starts_with(NO_MONEY)
+}
+
 /// Sorts a refused key or an empty account into a switch-off the user must undo.
 /// Pure: no files, no state.
 fn off_reason(stop: &Stop, progress: &Progress) -> Option<&'static str> {
     if matches!(stop, Stop::Crash(_)) {
         return match progress.refusal {
-            Some(Refusal::WrongKey) => Some("the provider refused its key or login"),
-            Some(Refusal::NoMoney) => Some("the provider says there is no money left"),
+            Some(Refusal::WrongKey) => Some(KEY_REFUSED),
+            Some(Refusal::NoMoney) => Some(NO_MONEY),
             _ => None,
         };
     }
@@ -1143,6 +1212,31 @@ mod tests {
         let why = choose(Some("mine"), Reply::Silent).unwrap_err();
         assert!(why.contains("does not answer"), "{why}");
         assert_eq!(choose(Some("hosted"), Reply::Refused).unwrap(), "hosted");
+    }
+
+    #[test]
+    fn an_off_worker_is_skipped_before_it_is_asked() {
+        let settings = "[[workers]]\nname='off'\ncli='opencode'\nmodel='a/off'\n\
+                        [[workers]]\nname='free'\ncli='opencode'\nmodel='a/free'\n";
+        let place = Place {
+            home: "/".into(),
+            conyard_home: "/".into(),
+            settings: toml::from_str(settings).unwrap(),
+        };
+        let asked = std::cell::RefCell::new(Vec::new());
+        let may = |w: &Worker| {
+            (w.name != "off")
+                .then_some(())
+                .ok_or_else(|| "paused".into())
+        };
+        let chosen = place
+            .choose_or_later_with(None, &may, |w| {
+                asked.borrow_mut().push(w.name.clone());
+                Reply::Ready
+            })
+            .unwrap();
+        assert_eq!(chosen.name, "free");
+        assert_eq!(asked.into_inner(), vec!["free"]);
     }
 
     #[test]
