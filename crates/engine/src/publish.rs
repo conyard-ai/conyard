@@ -10,7 +10,7 @@ use crate::{
 };
 use serde_json::Value;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     ffi::OsStr,
     fs,
     path::{Path, PathBuf},
@@ -611,6 +611,16 @@ fn look_at(url: &str, root: &Path, me: &str) -> Result<(PrView, Option<State>), 
     Ok((view, to))
 }
 
+/// Gets the newest code. A project without `origin` starts its tasks from its own main
+/// branch, so there is nothing to get.
+fn fetch_origin(root: &Path) -> Result<(), String> {
+    let remotes = tool("git", &["remote"], root)?;
+    if !remotes.lines().any(|name| name.trim() == "origin") {
+        return Ok(());
+    }
+    tool("git", &["fetch", "-q", "origin"], root).map(|_| ())
+}
+
 /// Reads one `gh issue view NUMBER --json state,stateReason` answer.
 /// Only an issue closed as completed is done; an open issue and other closures are not.
 fn issue_is_done(json: &str) -> Result<bool, String> {
@@ -726,19 +736,22 @@ pub fn sync_changes(queue: &mut Queue) -> Result<SyncChanges, String> {
         found.errors.push(why);
         Vec::new()
     });
-    let mut fetched: HashSet<String> = HashSet::new();
+    // Whether the newest code of each project is here. Asked once, also when it failed.
+    let mut fetched: HashMap<String, bool> = HashMap::new();
     for (project, number) in awaited {
         match look_at_issue(&project, number) {
             Ok(true) => {
                 // The next task must start from the code that closed the issue.
-                if !fetched.contains(&project) {
-                    if let Err(why) = tool("git", &["fetch", "-q", "origin"], Path::new(&project)) {
-                        found
-                            .errors
-                            .push(format!("Issue {number} could not be read: {why}"));
-                        continue;
-                    }
-                    fetched.insert(project.clone());
+                let here = *fetched.entry(project.clone()).or_insert_with(|| {
+                    fetch_origin(Path::new(&project))
+                        .map_err(|why| {
+                            let why = format!("Issue {number} could not be read: {why}");
+                            found.errors.push(why);
+                        })
+                        .is_ok()
+                });
+                if !here {
+                    continue;
                 }
                 match queue.record_done_issue(&project, number) {
                     Ok(()) => found.done_issues.push(number),

@@ -442,4 +442,23 @@ fn an_issue_is_not_done_before_its_code_could_be_fetched() {
     let said = failing_sync(dir.path(), &project, ISSUE_GH);
     assert!(said.contains("Issue 17"), "{said}");
     assert_eq!(queue.merged_issues().unwrap(), []);
+
+    // Without `origin` the task starts from the project's own main branch, so it need not wait.
+    git(&project, &["remote", "remove", "origin"]);
+    let out = Command::new(env!("CARGO_BIN_EXE_conyard"))
+        .arg("sync")
+        .current_dir(&project)
+        .env("CONYARD_HOME", dir.path().join("home"))
+        .env(
+            "PATH",
+            format!(
+                "{}:{}",
+                dir.path().join("bin").display(),
+                std::env::var("PATH").unwrap()
+            ),
+        )
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_eq!(queue.merged_issues().unwrap().len(), 1);
 }
