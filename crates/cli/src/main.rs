@@ -9,9 +9,9 @@ use conyard_engine::{
     agent::desk,
     breaks, check, doctor,
     ideas::IdeaState,
-    keycmd, project,
+    keycmd, process, project,
     queue::{Queue, State},
-    reasons, review, run, settings, setup, work,
+    reasons, review, run, services, settings, setup, work,
 };
 use conyard_web::server;
 use std::{
@@ -304,7 +304,9 @@ fn main() -> ExitCode {
             watch,
             publish,
             only,
-        } => work::work(watch, publish, only.as_deref()),
+        } => service_run(services::WORK, only.as_deref(), || {
+            work::work(watch, publish, only.as_deref())
+        }),
         Command::Publish { id } => work::publish(id).map(|()| true),
         Command::Review {
             number,
@@ -312,7 +314,14 @@ fn main() -> ExitCode {
             dry_run,
             project,
             worker,
-        } => review::run(number, watch, dry_run, &project, worker.as_deref()),
+        } => {
+            let run = || review::run(number, watch, dry_run, &project, worker.as_deref());
+            if watch {
+                service_run(services::REVIEW, worker.as_deref(), run)
+            } else {
+                run()
+            }
+        }
         Command::Sync => work::sync().map(|()| true),
         Command::Status => status(),
         Command::Key {
@@ -347,7 +356,9 @@ fn main() -> ExitCode {
         Command::Retry { id } => work::decide(id, State::Queued, None).map(|()| true),
         Command::Cancel { id } => work::decide(id, State::Cancelled, None).map(|()| true),
         Command::Board => board(),
-        Command::Web { port, show_token } => web(port, show_token),
+        Command::Web { port, show_token } => {
+            service_run(services::WEB, None, || web(port, show_token))
+        }
         Command::Usage { watch } => usage_cmd(watch),
     };
     match result {
@@ -358,6 +369,38 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+/// Remembers this background program while it runs, and forgets it afterwards,
+/// also after an error. A write error is printed and stops nothing.
+fn service_run(
+    kind: &str,
+    worker: Option<&str>,
+    run: impl FnOnce() -> Result<bool, String>,
+) -> Result<bool, String> {
+    let service = std::env::var_os("HOME").and_then(|home| {
+        let pid = std::process::id();
+        Some((
+            settings::conyard_home(Path::new(&home)),
+            services::Service {
+                kind: kind.into(),
+                worker: worker.map(str::to_string),
+                pid,
+                started: process::started(pid)?,
+            },
+        ))
+    });
+    let Some((home, service)) = service else {
+        return run();
+    };
+    if let Err(e) = services::save(&home, service.clone()) {
+        eprintln!("conyard: {e}");
+    }
+    let result = run();
+    if let Err(e) = services::forget(&home, &service) {
+        eprintln!("conyard: {e}");
+    }
+    result
 }
 
 /// When the reader of stdout goes away, `println!` panics with a broken pipe
