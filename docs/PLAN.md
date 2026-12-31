@@ -54,7 +54,7 @@ A task is a contract. Small models do better with one, and it makes checking pos
 | hard | Yes for design, security, concurrency, unclear bugs |
 | can_wait | Yes if hours do not matter: it waits for the local machine or a fresh usage window instead of moving to a paid worker |
 
-Claude writes contracts from a loose request. A task touching more than about 5 files is split first. Missing `goal` or `done_when` means the task does not start.
+Claude writes contracts from a loose request, **planned**: no MCP tool `task_add` exists yet. A task touching more than about 5 files is split first, **planned**: the contract only hints to split it today. Missing `goal` or `done_when` means the task does not start.
 
 ### States
 
@@ -65,7 +65,9 @@ proposed → queued → running → checking → publishing → review → merge
 any → needs_you   any → cancelled
 ```
 
-- `proposed` is work Conyard found itself. **Only the user moves it to `queued`.** Tasks the user or Claude adds start in `queued`. The queue runs by priority.
+`publishing` in this picture is **planned**: `State` in `crates/engine/src/queue.rs` has no such state, and a task stays in `review` while `publish` pushes, opens and records.
+
+- `proposed` is work Conyard found itself, **planned**: the state exists but nothing creates such tasks yet. **Only the user moves it to `queued`.** Tasks the user or Claude adds start in `queued`. The queue runs by priority.
 - Every transition is one database transaction that also writes an event. Only the queue module writes state.
 - Every run has an attempt number and a lease, renewed every 10 seconds. A finishing run must present both, or its result is dropped. An expired attempt is first marked dead in the database, then its process group is killed and confirmed gone, and only then may the task run again.
 - The exact patch and check results are saved before a task leaves `checking`, so finished work is never paid for twice.
@@ -122,7 +124,7 @@ max_diff_lines = 400
 keep_builds = ["target"]           # optional: stays between the checks an agent asks for, never for the proof
 ```
 
-- **`conyard init`** detects languages, tests and checks without AI. Then one approved cheap model drafts `map.md` and `strategy.md`, and the user approves the result.
+- **`conyard init`** detects languages, tests and checks without AI. Then one approved cheap model drafts `map.md` and `strategy.md`, and the user approves the result: **planned** (#50), no part of it drafts these files today.
 - **Importing:** a folder that comes with a project is untrusted, since its checks are commands and its notes go into prompts. Conyard shows the checks and privacy setting and does nothing until the user enables the project. A changed `project.toml` needs approval again (`conyard enable`).
 - **Approved models and usage limits live in `~/.conyard/settings.toml`**, on this Mac. A project may narrow them, never widen them.
 - **Task package:** each task gets only the parts that match its `paths` and `kind`, with a size limit, never the whole folder.
@@ -206,7 +208,7 @@ What this cannot catch: code that passes and is still wrong. That is why the use
 ## 9. Publishing
 
 - Conyard pushes and opens the pull request; agents never get a GitHub token.
-- The branch is `conyard/<task>`. `publishing` is its own state: push, open and record are separate steps, each safe to repeat.
+- The branch is `conyard/<task>`. `publishing` is its own state, **planned**: `State` has no such state, and the task stays in `review` while a `publishing` event marks each step. Push, open and record are separate steps, each safe to repeat.
 - The commit is made without touching the user's files, index or branches. `conyard work --publish` opens a pull request for every proven task, and `conyard sync` learns what was merged or closed.
 - The description shows: contract, worker, attempts, checks with real output, cost, flags.
 - **At most 5 pull requests wait for review.** Then new tasks for that project hold. The queue module reserves the slot in the same transaction that starts publishing, so two tasks cannot both take the last one. Teams running agents report review, not coding, as the bottleneck.
@@ -226,7 +228,7 @@ Ctrl-C stops the agent and puts the task back in the queue. On start: mark unfin
 
 ## 11. Dashboard
 
-The first screen answers three questions: what is running, what needs me, what did it cost. Then the board: tasks in columns by state, ordered by priority, where the user approves, reorders or drops proposed work. Then a live step view for each run (as `dell` shows now), the diff with check results, and usage per worker. Listens on 127.0.0.1 with a login token and an origin check. The portal gets a card later. Command & Conquer flavour in words only: missions, units, credits.
+The first screen answers three questions: what is running, what needs me, what did it cost. Then the board: tasks in columns by state, ordered by priority, where the user approves, reorders or drops proposed work, **planned**: the board has no such request yet, only retry and cancel. Then a live step view for each run (as `dell` shows now), the diff with check results, and usage per worker. Listens on 127.0.0.1 with a login token and an origin check. The portal gets a card later. Command & Conquer flavour in words only: missions, units, credits.
 
 The full design is in [UI.md](UI.md), with a clickable [mockup](ui/mockup.html). Steps 1 to 3 (a board to look at, live updates, the task panel) come before the M3 decision, because they change nothing in how tasks run and the overview is needed now.
 
