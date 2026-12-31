@@ -1,5 +1,7 @@
 //! `conyard list`, `conyard list --open` and `conyard list --reasons`.
 
+mod own_home;
+
 use conyard_engine::{
     intake::Contract,
     queue::{Claim, Ending, New, Owner, Queue, State},
@@ -8,7 +10,6 @@ use std::{
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 struct Home(tempfile::TempDir);
@@ -23,10 +24,8 @@ impl Home {
     }
 
     fn call(&self, args: &[&str]) -> std::process::Output {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_conyard"));
-        cmd.args(args)
-            .env("HOME", self.0.path())
-            .env("CONYARD_HOME", self.0.path().join("conyard"));
+        let mut cmd = own_home::conyard(self.0.path());
+        cmd.args(args);
         let bin = self.0.path().join("bin");
         if bin.is_dir() {
             cmd.env(
@@ -283,7 +282,7 @@ fn silent_setup(home: &Home) -> (PathBuf, PathBuf) {
     )
     .unwrap();
     let git = |args: &[&str]| {
-        let ok = Command::new("git")
+        let ok = own_home::git(&root)
             .args([
                 "-c",
                 "user.name=t",
@@ -295,7 +294,6 @@ fn silent_setup(home: &Home) -> (PathBuf, PathBuf) {
                 "core.hooksPath=/dev/null",
             ])
             .args(args)
-            .current_dir(&root)
             .status()
             .unwrap();
         assert!(ok.success());
@@ -311,8 +309,9 @@ fn silent_setup(home: &Home) -> (PathBuf, PathBuf) {
         "[[workers]]\nname='silent'\ncli='opencode'\nmodel='no-such-provider/m'\nlocal=true\n",
     )
     .unwrap();
+    fs::create_dir_all(home.0.path().join("home")).unwrap();
     fs::write(
-        home.0.path().join("opencode.json"),
+        home.0.path().join("home/opencode.json"),
         r#"{"providers":{"no-such-provider":{"settings":{"baseURL":"http://127.0.0.1:9"}}}}"#,
     )
     .unwrap();

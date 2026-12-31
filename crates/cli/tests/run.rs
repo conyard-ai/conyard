@@ -1,5 +1,7 @@
 //! Whole runs of `conyard run` with the fake agent. No model is called.
 
+mod own_home;
+
 use std::{
     fs,
     os::unix::fs::PermissionsExt,
@@ -76,7 +78,7 @@ impl Setup {
     }
 
     fn git(&self, args: &[&str]) {
-        let ok = Command::new("git")
+        let ok = own_home::git(&self.dir.path().join("project"))
             .args(["-c", "user.name=t", "-c", "user.email=t@localhost"])
             .args([
                 "-c",
@@ -85,7 +87,6 @@ impl Setup {
                 "core.hooksPath=/dev/null",
             ])
             .args(args)
-            .current_dir(self.dir.path().join("project"))
             .status()
             .unwrap();
         assert!(ok.success());
@@ -97,7 +98,7 @@ impl Setup {
     }
 
     fn conyard(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_conyard"))
+        own_home::conyard(self.dir.path())
             .args(args)
             .current_dir(self.dir.path().join("project"))
             .env("CONYARD_HOME", self.dir.path().join("home"))
@@ -298,10 +299,9 @@ mod needs_lock {
                     }
                 }
             });
-            let out = Command::new(env!("CARGO_BIN_EXE_conyard"))
+            let out = own_home::conyard(s.dir.path())
                 .args(["run", "../task.toml", "--worker", "fake"])
                 .current_dir(s.dir.path().join("project"))
-                .env("CONYARD_HOME", s.dir.path().join("home"))
                 .env(keystore::FILE_ENV, &file)
                 .output();
             done.store(true, Ordering::Relaxed);
@@ -547,9 +547,8 @@ mod needs_lock {
 
     /// The first 8 characters of the commit that is checked out in the project folder.
     fn short_head(s: &Setup) -> String {
-        let out = Command::new("git")
+        let out = own_home::git(&s.dir.path().join("project"))
             .args(["rev-parse", "HEAD"])
-            .current_dir(s.dir.path().join("project"))
             .output()
             .unwrap();
         String::from_utf8(out.stdout).unwrap()[..8].to_string()
@@ -739,10 +738,9 @@ mod needs_lock {
 
     /// Starts `conyard work`, waits until its agent runs, and returns it.
     fn start_work(s: &Setup) -> std::process::Child {
-        let child = Command::new(env!("CARGO_BIN_EXE_conyard"))
+        let child = own_home::conyard(s.dir.path())
             .arg("work")
             .current_dir(s.dir.path().join("project"))
-            .env("CONYARD_HOME", s.dir.path().join("home"))
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
@@ -872,10 +870,9 @@ mod needs_lock {
         assert!(list.contains("queued"), "{list}");
 
         fs::remove_dir_all(s.dir.path().join("home/runs/1/1")).unwrap();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_conyard"))
+        let mut child = own_home::conyard(s.dir.path())
             .arg("work")
             .current_dir(s.dir.path().join("project"))
-            .env("CONYARD_HOME", s.dir.path().join("home"))
             .stdout(std::process::Stdio::null())
             .spawn()
             .unwrap();
@@ -941,10 +938,9 @@ esac
             std::env::var("PATH").unwrap()
         );
         let conyard = |args: &[&str]| {
-            let out = Command::new(env!("CARGO_BIN_EXE_conyard"))
+            let out = own_home::conyard(s.dir.path())
                 .args(args)
                 .current_dir(s.dir.path().join("project"))
-                .env("CONYARD_HOME", s.dir.path().join("home"))
                 .env("PATH", &path)
                 .output()
                 .unwrap();
@@ -971,9 +967,8 @@ esac
         }
         // The branch holds the change, and the user's own files and branch do not.
         s.git(&["fetch", "-q", "origin"]);
-        let show = Command::new("git")
+        let show = own_home::git(&s.dir.path().join("project"))
             .args(["show", "origin/conyard/1-add-adds:calc.py"])
-            .current_dir(s.dir.path().join("project"))
             .output()
             .unwrap();
         assert!(text(&show).contains("a + b"));
@@ -1005,10 +1000,9 @@ esac
         let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
         let conyard = |args: &[&str]| {
             text(
-                &Command::new(env!("CARGO_BIN_EXE_conyard"))
+                &own_home::conyard(s.dir.path())
                     .args(args)
                     .current_dir(s.dir.path().join("project"))
-                    .env("CONYARD_HOME", s.dir.path().join("home"))
                     .env("PATH", &path)
                     .output()
                     .unwrap(),
@@ -1063,11 +1057,9 @@ esac
             r#"{"providers":{"no-such-provider":{"settings":{"baseURL":"http://127.0.0.1:9"}}}}"#,
         );
         let conyard = |args: &[&str]| {
-            Command::new(env!("CARGO_BIN_EXE_conyard"))
+            own_home::conyard(s.dir.path())
                 .args(args)
                 .current_dir(s.dir.path().join("project"))
-                .env("HOME", s.dir.path().join("home"))
-                .env("CONYARD_HOME", s.dir.path().join("home"))
                 .output()
                 .unwrap()
         };
@@ -1155,10 +1147,9 @@ esac
                  cli='opencode'\nprogram='/nowhere'\nmodel='made-up/team/m'\ndirect=true\n"
             ),
         );
-        let out = Command::new(env!("CARGO_BIN_EXE_conyard"))
+        let out = own_home::conyard(s.dir.path())
             .args(["review", "7", "--worker", "reader"])
             .current_dir(s.dir.path().join("project"))
-            .env("CONYARD_HOME", s.dir.path().join("home"))
             .env("PATH", &path)
             .output()
             .unwrap();
@@ -1186,9 +1177,8 @@ esac
         s.write("project/calc.py", "def add(a, b):\n    return a + b\n");
         s.commit();
         s.git(&["push", "-q", "origin", "HEAD:refs/pull/7/head"]);
-        let head = Command::new("git")
+        let head = own_home::git(&s.dir.path().join("project"))
             .args(["rev-parse", "HEAD"])
-            .current_dir(s.dir.path().join("project"))
             .output()
             .unwrap();
         s.write("bin/head", text(&head).trim());
@@ -1205,10 +1195,9 @@ esac
     fn a_labelled_pull_request_is_reviewed_once_and_never_approved() {
         let (s, path) = with_pull_request();
         let review = || {
-            let out = Command::new(env!("CARGO_BIN_EXE_conyard"))
+            let out = own_home::conyard(s.dir.path())
                 .arg("review")
                 .current_dir(s.dir.path().join("project"))
-                .env("CONYARD_HOME", s.dir.path().join("home"))
                 .env("PATH", &path)
                 .output()
                 .unwrap();
