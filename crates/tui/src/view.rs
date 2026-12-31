@@ -134,21 +134,20 @@ fn draw_column(
     let sel_pos = items.iter().position(|(s, _)| *s);
     let sel_h = sel_pos.map(|p| items[p].1.len() as u16 + 2);
     // The place of each card that fits above this line, as its number and its row.
+    // A skipped card adds no row, and the gap between two cards exists only once a card was placed.
     let place = |bottom: u16| {
         let mut placed = Vec::new();
         let mut y = body.y.saturating_add(2);
         for (pos, (is_sel, lines)) in items.iter().enumerate() {
             let h = lines.len() as u16 + 2 * u16::from(*is_sel);
-            if pos > 0 && y < bottom {
-                y += 1;
-            }
-            if y + h > bottom
-                || (sel_pos.is_some_and(|p| pos < p) && y + h + 1 + sel_h.unwrap_or(0) > bottom)
+            let at = y + u16::from(!placed.is_empty() && y < bottom);
+            if at + h > bottom
+                || (sel_pos.is_some_and(|p| pos < p) && at + h + 1 + sel_h.unwrap_or(0) > bottom)
             {
                 continue;
             }
-            placed.push((pos, y));
-            y += h;
+            placed.push((pos, at));
+            y = at + h;
         }
         placed
     };

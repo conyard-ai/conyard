@@ -41,6 +41,14 @@ fn column(count: i64) -> Overview {
     }
 }
 
+fn single(id: i64) -> Overview {
+    Overview {
+        cards: vec![card(id, &format!("Task {id}"))],
+        workers: Vec::new(),
+        broken: Vec::new(),
+    }
+}
+
 #[test]
 fn three_cards_that_fit_show_no_more_line() {
     let text = screen(160, 40, &column(3), None);
@@ -68,6 +76,26 @@ fn the_count_never_hides_the_selected_card() {
         for count in 2..5 {
             let text = screen(160, h, &column(count), Some(1));
             assert_eq!(text.contains("#1 P0"), alone, "{h} lines:\n{text}");
+        }
+    }
+}
+
+#[test]
+fn every_selected_card_is_drawn_whenever_it_is_drawn_alone() {
+    for h in 1..=20 {
+        for id in 1..=12 {
+            let alone = screen(160, h, &single(id), Some(id)).contains(&format!("#{id} P0"));
+            for count in id..=12 {
+                if count < 2 {
+                    continue;
+                }
+                let text = screen(160, h, &column(count), Some(id));
+                assert_eq!(
+                    text.contains(&format!("#{id} P0")),
+                    alone,
+                    "{h} lines, {count} cards, selected #{id}:\n{text}"
+                );
+            }
         }
     }
 }
