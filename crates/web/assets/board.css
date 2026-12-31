@@ -18,7 +18,8 @@
   letter-spacing: .04em; margin: 0; white-space: nowrap; }
 .count { font: 700 10px/1 var(--mono); background: var(--surface);
   border: 1px solid var(--line); border-radius: 10px; padding: 3px 5px; }
-.col-sub { margin-left: auto; font-size: 10px; color: var(--muted); white-space: nowrap; }
+/* Two lines fit into the height of one head, so all heads stay equal. */
+.col-sub { margin: -6px 0 -6px auto; min-width: 0; font-size: 10px; line-height: 1.2; color: var(--muted); text-align: right; }
 .cards { flex: 1; min-height: 0; overflow-y: auto; padding: 8px;
   display: flex; flex-direction: column; gap: 8px; scrollbar-width: thin; }
 .folded { flex: none; margin: 0; padding: 5px 9px; font-size: 10px; color: var(--muted);

@@ -160,3 +160,41 @@ fn a_reader_with_html_signs_is_shown_as_text() {
     assert!(!html.contains("<script>alert(1)</script>"));
     assert!(!html.contains("code not reviewed"));
 }
+
+/// The head of the column and the pull requests in it, from top to bottom.
+fn head_and_order(cards: Vec<overview::Card>) -> (String, Vec<String>) {
+    let board = board::board(&overview_of(cards, vec![reviewer("idle")]));
+    let col = board
+        .columns
+        .into_iter()
+        .find(|c| c.key == "code-review")
+        .unwrap();
+    let order = col.cards.into_iter().filter_map(|c| c.pull_request);
+    (col.subtitle, order.collect())
+}
+
+#[test]
+fn the_head_counts_what_is_read_and_what_waits() {
+    let waits = |id| review_card(id, None, queue::CodeReview::Waiting);
+    let read = |id| review_card(id, Some(("alice", 940)), queue::CodeReview::Waiting);
+    assert_eq!(head_and_order(vec![]).0, "");
+    assert_eq!(head_and_order(vec![waits(1), waits(2)]).0, "2\u{a0}waiting");
+    assert_eq!(head_and_order(vec![read(1), read(2)]).0, "2\u{a0}reading");
+    let (head, _) = head_and_order(vec![waits(1), read(2), waits(3)]);
+    assert_eq!(head, "1\u{a0}reading, 2\u{a0}waiting");
+    // The live update carries the same head.
+    let data = overview_of(vec![waits(1), read(2)], vec![reviewer("idle")]);
+    let live = board::live(&data).unwrap();
+    assert!(live.contains("1\u{a0}reading, 1\u{a0}waiting"), "{live}");
+}
+
+#[test]
+fn what_is_read_stands_on_top_and_the_oldest_pull_request_waits_next() {
+    let mut urgent = review_card(30, None, queue::CodeReview::Waiting);
+    urgent.priority = 0;
+    let mut old = review_card(9, None, queue::CodeReview::Waiting);
+    old.priority = 3;
+    let read = review_card(40, Some(("alice", 940)), queue::CodeReview::Waiting);
+    // The reviewer takes the oldest first, whatever the priority of the task.
+    assert_eq!(head_and_order(vec![urgent, old, read]).1, ["40", "9", "30"]);
+}
