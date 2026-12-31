@@ -842,11 +842,11 @@ const SEARCH_FIRST: &str = "\
 Search first to find the right place. For a file with more than about 300 lines, read only the \
 needed part: a long conversation is cut and what it read is lost.";
 
-fn how_to_work(own: bool) -> String {
-    how_to_work_with(&[], own)
+fn how_to_work(own: bool, max_lines: usize) -> String {
+    how_to_work_with(&[], own, max_lines)
 }
 
-fn how_to_work_with(named: &[String], own: bool) -> String {
+fn how_to_work_with(named: &[String], own: bool, max_lines: usize) -> String {
     let test_rule = if named.is_empty() {
         "Never edit, delete or skip an existing test. If one looks wrong, leave it, stop and say why."
             .to_string()
@@ -857,6 +857,11 @@ fn how_to_work_with(named: &[String], own: bool) -> String {
             named.join(", ")
         )
     };
+    let limit_rule = format!(
+        "- The whole change may have at most {max_lines} lines, added and removed ones together, \
+         tests included. Plan small, short tests. Never leave out a test that the task asks for. \
+         If the task cannot fit, stop and say so."
+    );
     let check = if own {
         "The tool `check` runs the project's checks. Run it after your edits and fix what fails."
             .to_string()
@@ -874,6 +879,7 @@ fn how_to_work_with(named: &[String], own: bool) -> String {
          - {SEARCH_FIRST}\n\
          - {check}\n\
          - {test_rule}\n\
+         - {limit_rule}\n\
          - End with a short answer: what you changed and anything that is not certain.\n"
     )
 }
@@ -927,12 +933,13 @@ fn rules(
     contract: &Contract,
     files: &[String],
     own: bool,
+    max_lines: usize,
 ) -> Result<String, String> {
     let named = named_existing_tests(config, contract, files)?;
     Ok(if named.is_empty() {
-        how_to_work(own)
+        how_to_work(own, max_lines)
     } else {
-        how_to_work_with(&named, own)
+        how_to_work_with(&named, own, max_lines)
     })
 }
 
@@ -1027,6 +1034,7 @@ fn first_prompt(job: &Job) -> Result<String, String> {
         &base_files(&job.ws.files)?,
         // Both run the checks with a tool and have no shell.
         job.worker.own_agent || job.worker.cli == Cli::Claude,
+        job.config.max_diff_lines as usize,
     )?;
     for name in ["AGENTS.md", "CLAUDE.md"] {
         let path = job.ws.files.join(name);
@@ -1369,9 +1377,9 @@ mod tests {
 
     #[test]
     fn first_prompt_rules_say_to_search_before_reading_big_files() {
-        let rules = how_to_work(false);
+        let rules = how_to_work(false, 400);
         // Our own agent has a tool for it and no commands at all.
-        assert!(rules.contains("conyard-check") && !how_to_work(true).contains("command"));
+        assert!(rules.contains("conyard-check") && !how_to_work(true, 400).contains("command"));
         assert!(rules.contains(SEARCH_FIRST), "{rules}");
         for phrase in [
             "Search first",
@@ -1410,6 +1418,7 @@ mod tests {
             &contract(&["crates/engine/src/run.rs"]),
             &files,
             false,
+            400,
         )
         .unwrap();
         assert!(
@@ -1435,14 +1444,51 @@ mod tests {
                 "crates/web/tests/server.rs".to_string(),
             ]
         );
-        let named = rules(&config, &contract(paths), &files, false).unwrap();
+        let named = rules(&config, &contract(paths), &files, false, 400).unwrap();
         assert!(
             named.contains(
                 "- Never edit, delete or skip an existing test, except in these files, and there only what the task asks for: crates/engine/tests/refusal.rs, crates/web/tests/server.rs."
             ),
             "{named}"
         );
+        assert!(named.contains(&limit_rule(400)), "{named}");
         assert!(!named.contains("If one looks wrong"), "{named}");
+    }
+
+    fn limit_rule(max_lines: usize) -> String {
+        format!(
+            "- The whole change may have at most {max_lines} lines, added and removed ones \
+             together, tests included. Plan small, short tests. Never leave out a test that the \
+             task asks for. If the task cannot fit, stop and say so."
+        )
+    }
+
+    #[test]
+    fn the_limit_rule_names_the_number_of_the_project() {
+        let config: Config = toml::from_str(
+            "checks = ['cargo test']\ntest_format = 'cargo'\nmax_diff_lines = 250\n",
+        )
+        .unwrap();
+        let contract = toml::from_str("kind = 'code'\npaths = ['a.rs']\n").unwrap();
+        let text = rules(
+            &config,
+            &contract,
+            &[],
+            false,
+            config.max_diff_lines as usize,
+        )
+        .unwrap();
+        assert!(text.contains(&limit_rule(250)), "{text}");
+    }
+
+    #[test]
+    fn the_limit_rule_stands_in_the_message_for_own_and_other_workers() {
+        let dir = tempfile::tempdir().unwrap();
+        for own in [true, false] {
+            fs::create_dir_all(dir.path().join("files")).unwrap();
+            let prompt = prompt_for_worker(dir.path(), &["src/a.rs"], own).unwrap();
+            assert!(prompt.contains(&limit_rule(400)), "{prompt}");
+        }
     }
 
     /// Builds a first message for a base copy whose files are in `root/files`.
