@@ -18,8 +18,7 @@ fn read(text: &str) -> Result<Table, String> {
     text.parse().map_err(|e| format!("cannot be read: {e}"))
 }
 
-/// Every dependency entry in the usual Cargo.toml tables, and every entry of `[patch]` and
-/// `[replace]`.
+/// Every dependency entry in the usual Cargo.toml tables, and every entry of `[replace]`.
 fn entries(root: &Table) -> Vec<(&str, &Value)> {
     let mut tables: Vec<&Table> = KINDS
         .iter()
@@ -37,10 +36,6 @@ fn entries(root: &Table) -> Vec<(&str, &Value)> {
     if let Some(deps) = root.get("workspace").and_then(|w| w.get("dependencies")) {
         tables.extend(deps.as_table());
     }
-    // `[patch]` holds one table per source; a part that is no table is left out.
-    if let Some(patch) = root.get("patch").and_then(Value::as_table) {
-        tables.extend(patch.values().filter_map(Value::as_table));
-    }
     tables
         .into_iter()
         .flat_map(|t| t.iter().map(|(k, v)| (k.as_str(), v)))
@@ -50,6 +45,17 @@ fn entries(root: &Table) -> Vec<(&str, &Value)> {
                 .into_iter()
                 .flat_map(|t| t.iter().map(|(k, v)| (name_of_key(k), v))),
         )
+        .collect()
+}
+
+/// Every entry of `[patch]`, which holds one table for each source. That source belongs to
+/// what tells an entry apart: below another one, it no longer replaces the same package.
+fn patched(root: &Table) -> Vec<(String, bool, String)> {
+    let tables = root.get("patch").and_then(Value::as_table);
+    (tables.into_iter().flatten())
+        .filter_map(|(of, t)| Some((of, t.as_table()?)))
+        .flat_map(|(of, t)| t.iter().filter_map(move |(k, v)| Some((of, detail(k, v)?))))
+        .map(|(of, (name, outside, from))| (name, outside, format!("patch {of} {from}")))
         .collect()
 }
 
@@ -133,6 +139,7 @@ pub fn cargo(old: &str, new: &str) -> Result<Added, String> {
         entries(root)
             .into_iter()
             .filter_map(|(k, v)| detail(k, v))
+            .chain(patched(root))
             .collect()
     };
     // An entry that takes its source from the workspace is known by name, so a source of its
@@ -433,6 +440,10 @@ mod tests {
         assert_eq!(got.moved, ["p"]);
         assert_eq!(got.elsewhere, ["r", "renamed"]);
         assert!(got.registry.is_empty());
+        // Below another source it no longer replaces the package of the first one.
+        let other = new.replace("[patch.crates-io]", "[patch.'https://example.invalid/two']");
+        assert_eq!(cargo(new, &other).unwrap().moved, ["p", "renamed"]);
+        assert_eq!(cargo(new, new).unwrap(), Added::default());
     }
 
     #[test]
