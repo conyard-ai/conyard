@@ -22,6 +22,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -398,6 +399,10 @@ async fn board() -> Result<bool, String> {
         tokio::spawn(async move {
             signals.recv().await;
             ended.store(true, Ordering::Relaxed);
+            // When its window is gone, reading a key never returns, and the board would
+            // run on unseen for ever. By now a living terminal is in order again.
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            std::process::exit(0);
         });
     }
     tokio::task::spawn_blocking(move || {
