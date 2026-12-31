@@ -59,6 +59,33 @@ pub fn left(headers: &[(String, String)], now: i64) -> Left {
     }
 }
 
+/// When a provider that refused because its plan is used up works again, in Unix seconds.
+///
+/// `retry-after` is its own answer to that. Without it the limit with nothing left counts,
+/// and with two of them the later one. When no header says which limit is used up, the
+/// earliest reset is taken: asking too early costs one refusal, waiting for the wrong
+/// limit could cost days.
+pub fn works_again_at(headers: &[(String, String)], now: i64) -> Option<i64> {
+    let only = |names: &[&str]| {
+        let wanted = |key: &str| names.iter().any(|name| key.eq_ignore_ascii_case(name));
+        let headers = headers.iter().filter(|(key, _)| wanted(key));
+        left(&headers.cloned().collect::<Vec<_>>(), now).resets_at
+    };
+    if let Some(at) = only(&["retry-after"]) {
+        return Some(at);
+    }
+    let all = left(headers, now);
+    let limits = [
+        (all.requests, only(&["x-ratelimit-reset-requests"])),
+        (all.tokens, only(&["x-ratelimit-reset-tokens"])),
+    ];
+    let used_up = limits.iter().filter(|(rest, _)| *rest == Some(0));
+    used_up
+        .filter_map(|(_, at)| *at)
+        .max()
+        .or_else(|| limits.iter().filter_map(|(_, at)| *at).min())
+}
+
 fn count(raw: &str) -> Option<u64> {
     let raw = raw.trim();
     if raw.is_empty() || raw.starts_with('+') {
@@ -1028,6 +1055,34 @@ mod tests {
             ("x-ratelimit-reset-tokens", "1h2m"),
         ]);
         assert_eq!(left(&headers, now).resets_at, Some(now + 3_720));
+    }
+
+    #[test]
+    fn the_used_up_limit_says_when_the_provider_works_again() {
+        let requests = ("x-ratelimit-reset-requests", "10s");
+        let tokens = ("X-RateLimit-Reset-Tokens", "20h");
+        let none = |what| (what, "0");
+        let (r, t) = (
+            "x-ratelimit-remaining-requests",
+            "x-ratelimit-remaining-tokens",
+        );
+        for (headers, wanted) in [
+            (vec![requests, tokens, none(r), (t, "5")], Some(1_010)),
+            (vec![requests, tokens, none(t), (r, "5")], Some(73_000)),
+            (vec![requests, tokens, none(r), none(t)], Some(73_000)),
+            // Nobody says which one it is.
+            (vec![requests, tokens], Some(1_010)),
+            (
+                vec![requests, tokens, none(t), ("Retry-After", "60")],
+                Some(1_060),
+            ),
+            (vec![none(r)], None),
+        ] {
+            let owned: Vec<_> = (headers.iter())
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            assert_eq!(works_again_at(&owned, 1_000), wanted, "{headers:?}");
+        }
     }
 
     #[test]
