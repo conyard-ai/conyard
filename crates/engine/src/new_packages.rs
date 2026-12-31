@@ -1,4 +1,4 @@
-//! Reads the names of packages a change adds to Cargo.toml.
+//! Reads the names of packages a change adds to dependency files.
 
 use std::collections::BTreeSet;
 use toml::{Table, Value};
@@ -89,6 +89,90 @@ pub fn cargo(old: &str, new: &str) -> Result<Added, String> {
     })
 }
 
+fn norm(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.to_ascii_lowercase().chars() {
+        if matches!(c, '-' | '_' | '.') && !out.ends_with('-') {
+            out.push('-');
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The name of one requirement line, up to the first delimiter or space.
+fn name(line: &str) -> &str {
+    let end = line
+        .find(|c: char| {
+            matches!(c, '[' | '<' | '>' | '=' | '!' | '~' | ';' | '@') || c.is_whitespace()
+        })
+        .unwrap_or(line.len());
+    &line[..end]
+}
+
+/// One requirement line: its identifying name and whether it comes from elsewhere.
+fn entry(line: &str) -> Option<(String, bool)> {
+    let l = line.trim();
+    if l.is_empty() || l.starts_with('#') || l.starts_with('-') {
+        return None;
+    }
+    let direct = ["git+", "http", "./", "/"].iter().any(|p| l.starts_with(p));
+    let out = direct || l.contains(" @ ");
+    let item = if direct { l.into() } else { norm(name(l)) };
+    Some((item, out))
+}
+
+fn specs<'a>(items: impl Iterator<Item = &'a str>) -> Vec<(String, bool)> {
+    items.filter_map(entry).collect()
+}
+
+fn diff(old: Vec<(String, bool)>, new: Vec<(String, bool)>) -> Added {
+    let seen: BTreeSet<&str> = old.iter().map(|(n, _)| n.as_str()).collect();
+    let (mut registry, mut elsewhere) = (BTreeSet::new(), BTreeSet::new());
+    for (n, out) in new {
+        if !seen.contains(n.as_str()) {
+            let set = if out { &mut elsewhere } else { &mut registry };
+            set.insert(n);
+        }
+    }
+    Added {
+        registry: registry.into_iter().collect(),
+        elsewhere: elsewhere.into_iter().collect(),
+    }
+}
+
+/// Names added by the lines of a requirements.txt.
+pub fn requirements(old: &str, new: &str) -> Result<Added, String> {
+    Ok(diff(specs(old.lines()), specs(new.lines())))
+}
+
+/// Names added to `project.dependencies` or any `project.optional-dependencies` list.
+pub fn pyproject(old: &str, new: &str) -> Result<Added, String> {
+    let deps = |text: &str| -> Result<Vec<(String, bool)>, String> {
+        let root = read(text)?;
+        let items = root
+            .get("project")
+            .and_then(Value::as_table)
+            .into_iter()
+            .flat_map(|p| {
+                let main = p.get("dependencies").and_then(Value::as_array);
+                let opt = p
+                    .get("optional-dependencies")
+                    .and_then(Value::as_table)
+                    .into_iter()
+                    .flat_map(|t| t.values())
+                    .filter_map(Value::as_array);
+                main.into_iter()
+                    .flatten()
+                    .chain(opt.flatten())
+                    .filter_map(Value::as_str)
+            });
+        Ok(specs(items))
+    };
+    Ok(diff(deps(old)?, deps(new)?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,6 +216,58 @@ mod tests {
         );
         assert!(
             cargo("", "[dependencies")
+                .unwrap_err()
+                .contains("cannot be read")
+        );
+    }
+
+    #[test]
+    fn requirements_adds_normalized_names_and_skips_unchanged() {
+        let old = "# note\n\n-r other.txt\n--index-url https://x\nFoo.Bar==1.0\nz>=2\n";
+        let new = "foo_bar==2.0\nz>=2\nBaz_QuX[extra]>=1; python_version>'3'\nA.B\n";
+        let got = requirements(old, new).unwrap();
+        assert_eq!(got.registry, ["a-b", "baz-qux"]);
+        assert!(got.elsewhere.is_empty());
+    }
+
+    #[test]
+    fn requirements_sorts_direct_and_at_lines() {
+        let new = "Alpha @ https://example.invalid/a.whl\n\
+                   git+https://example.invalid/b.git\n\
+                   http://example.invalid/c.tar.gz\n\
+                   ./local\n\
+                   /abs/pkg\n\
+                   dep==1\n";
+        let got = requirements("", new).unwrap();
+        assert_eq!(got.registry, ["dep"]);
+        assert_eq!(
+            got.elsewhere,
+            [
+                "./local",
+                "/abs/pkg",
+                "alpha",
+                "git+https://example.invalid/b.git",
+                "http://example.invalid/c.tar.gz"
+            ]
+        );
+    }
+
+    #[test]
+    fn pyproject_reads_dependencies_and_all_extras() {
+        let old = "[project]\ndependencies = ['Old.Pkg==1']\n\
+                   [project.optional-dependencies]\ndev = ['Dev_Tool']\n";
+        let new = "[project]\ndependencies = ['old-pkg==2', 'New_Dep>=1']\n\
+                   [project.optional-dependencies]\ndev = ['dev_tool', 'pytest>=8']\n\
+                   docs = ['Sphinx[extra]', 'Local @ file:///tmp/x']\n";
+        let got = pyproject(old, new).unwrap();
+        assert_eq!(got.registry, ["new-dep", "pytest", "sphinx"]);
+        assert_eq!(got.elsewhere, ["local"]);
+    }
+
+    #[test]
+    fn pyproject_invalid_toml_is_an_error() {
+        assert!(
+            pyproject("not toml", "[project]")
                 .unwrap_err()
                 .contains("cannot be read")
         );
