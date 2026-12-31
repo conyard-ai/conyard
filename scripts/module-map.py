@@ -16,7 +16,8 @@ ROOT = re.compile(r"(?<![A-Za-z0-9_:])(crate|super|self|conyard_[A-Za-z_][A-Za-z
 SHORT = re.compile(r"(?<![A-Za-z0-9_:.])([a-z_][A-Za-z0-9_]*)((?:\s*::\s*[A-Za-z_][A-Za-z0-9_]*)+)")
 CHAIN = re.compile(r"\s*::\s*([A-Za-z_][A-Za-z0-9_]*)")
 USE = re.compile(r"\buse\b")
-CFG_TEST = re.compile(r"#\[cfg\((?![^]]*\bnot\b)[^]]*\btest\b[^]]*\)\]")
+CFG = re.compile(r"#\[cfg(?=\()")
+CHAR = re.compile(r"'(?:\\(?:u\{[^}]*\}|x[0-9a-fA-F]{2}|.)|[^\\'\n])'")
 SENTENCE = re.compile(r'[.!?](?=["\')\]]*(?:\s|$))')
 RAW_STRING = re.compile(r'(?:[bc]?r|r[bc])(#*)"')
 PLAIN_STRING = re.compile(r'[bc]?"')
@@ -60,13 +61,8 @@ def plain(code):
             while j < n and code[j] != '"':
                 j += 2 if code[j] == "\\" else 1
             j = min(j + 1, n)
-        elif code[i] == "'" and i + 2 < n:
-            j = i + 2 + (2 if code[i + 1] == "\\" else 0)
-            if j < n and code[j] == "'":
-                j += 1
-            else:
-                i += 1
-                continue
+        elif m := CHAR.match(code, i):
+            j = m.end()
         else:
             i += 1
             continue
@@ -75,11 +71,32 @@ def plain(code):
     return "".join(out)
 
 
+def only_test(cfg):
+    """Whether this condition can hold only in a test: `test`, or `all` and `any` around it."""
+    cfg = cfg.strip()
+    m = re.fullmatch(r"(all|any)\s*\((.*)\)", cfg, re.S)
+    if not m:
+        return cfg == "test"
+    parts, depth, start = [], 0, 0
+    inner = m.group(2)
+    for k, c in enumerate(inner + ","):
+        depth += (c == "(") - (c == ")")
+        if c == "," and depth == 0:
+            parts.append(inner[start:k])
+            start = k + 1
+    parts = [only_test(p) for p in parts if p.strip()]
+    return any(parts) if m.group(1) == "all" else bool(parts) and all(parts)
+
+
 def without_tests(code):
-    """Blanks every item carrying a #[cfg(test)] attribute."""
+    """Blanks every item that exists only in a test."""
     out, n, i = list(code), len(code), 0
-    while m := CFG_TEST.search(code, i):
-        j = m.end()
+    while m := CFG.search(code, i):
+        end = match_delim(code, m.end(), "(", ")")
+        if not only_test(code[m.end() + 1 : end - 1]):
+            i = end
+            continue
+        j = match_delim(code, m.start() + 1, "[", "]")
         while True:
             while j < n and code[j].isspace():
                 j += 1
@@ -103,14 +120,19 @@ def without_tests(code):
 
 
 def purpose_of(text):
+    # A licence and attributes may stand before the first line that starts with `//!`.
+    code, at = plain(text), 0
+    while True:
+        while at < len(text) and code[at].isspace() and not text.startswith("//!", at):
+            at += 1
+        if not code.startswith("#![", at):
+            break
+        at = match_delim(code, at + 2, "[", "]")
     lines = []
-    for s in map(str.strip, text.splitlines()):
-        if s.startswith("//!"):
-            lines.append(s[3:].strip())
-        elif lines:
+    for s in map(str.strip, text[at:].splitlines()):
+        if not s.startswith("//!"):
             break
-        elif s and not s.startswith(("//", "#![")):
-            break
+        lines.append(s[3:].strip())
     text = re.sub(r"\s+", " ", " ".join(lines)).strip()
     m = SENTENCE.search(text)
     return text[: m.end()].strip() if m else text
