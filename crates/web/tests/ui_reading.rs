@@ -69,6 +69,8 @@ fn a_card_being_read_says_who_reads_and_how_long() {
     );
     let html = board::page(&data).unwrap();
     assert!(html.contains("data-look=\"read\""), "{html}");
+    let css = include_str!("../assets/board.css");
+    assert!(css.contains(".card[data-look=\"read\"] { border-left-color: var(--work); }"));
     assert!(
         html.contains("<i class=\"dot dot--live\" aria-hidden=\"true\"></i><span class=\"visually-hidden\">Reading</span>"),
         "{html}"
