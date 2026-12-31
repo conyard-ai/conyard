@@ -10,7 +10,7 @@ use crate::{
 };
 use serde_json::Value;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::OsStr,
     fs,
     path::{Path, PathBuf},
@@ -726,18 +726,31 @@ pub fn sync_changes(queue: &mut Queue) -> Result<SyncChanges, String> {
         found.errors.push(why);
         Vec::new()
     });
+    let mut fetched: HashSet<String> = HashSet::new();
     for (project, number) in awaited {
         match look_at_issue(&project, number) {
-            Ok(true) => match queue.record_done_issue(&project, number) {
-                Ok(()) => found.done_issues.push(number),
-                // An error of our own database ends it, as with the tasks above.
-                Err(why) => {
-                    found
-                        .errors
-                        .push(format!("Issue {number} could not be read: {why}"));
-                    break;
+            Ok(true) => {
+                // The next task must start from the code that closed the issue.
+                if !fetched.contains(&project) {
+                    if let Err(why) = tool("git", &["fetch", "-q", "origin"], Path::new(&project)) {
+                        found
+                            .errors
+                            .push(format!("Issue {number} could not be read: {why}"));
+                        continue;
+                    }
+                    fetched.insert(project.clone());
                 }
-            },
+                match queue.record_done_issue(&project, number) {
+                    Ok(()) => found.done_issues.push(number),
+                    // An error of our own database ends it, as with the tasks above.
+                    Err(why) => {
+                        found
+                            .errors
+                            .push(format!("Issue {number} could not be read: {why}"));
+                        break;
+                    }
+                }
+            }
             Ok(false) => {}
             Err(why) => found
                 .errors
