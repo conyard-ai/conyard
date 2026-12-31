@@ -146,7 +146,7 @@ fn rust_files(dir: &Path, out: &mut Vec<String>) {
     }
 }
 
-/// A source file without its comment lines and its tests: both can keep words that the
+/// A source file without its comments and its tests: both can keep words that the
 /// program no longer prints.
 fn program(text: &str) -> String {
     let end = ["tests", "needs_lock"]
@@ -157,6 +157,7 @@ fn program(text: &str) -> String {
     let lines = text[..end].lines();
     let code: Vec<&str> = lines
         .filter(|line| !line.trim_start().starts_with("//"))
+        .map(|line| line.split_once(" // ").map_or(line, |(code, _)| code))
         .collect();
     code.join("\n")
 }
