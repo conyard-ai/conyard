@@ -1536,6 +1536,30 @@ impl Queue {
         tx.commit().map_err(text)
     }
 
+    /// Records a review that this computer has just posted, so that nobody has to wait for
+    /// the next sync. When a newer commit is known by now, only the reading ends: the old
+    /// answer must not replace one about the newer commit.
+    pub fn code_review_posted(
+        &mut self,
+        id: i64,
+        commit: &str,
+        findings: Option<u32>,
+    ) -> Result<(), String> {
+        let newest: String = self
+            .db
+            .query_row(
+                "SELECT COALESCE(newest_commit, commit_sha) FROM publications WHERE task_id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .map_err(text)?;
+        if newest == commit {
+            self.record_code_review(id, commit, findings)
+        } else {
+            self.end_reading(id, commit)
+        }
+    }
+
     /// Records which commit the code review read and how many findings it gave.
     /// Writes one event when the recorded answer changed.
     pub fn record_code_review(

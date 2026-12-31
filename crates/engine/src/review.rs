@@ -180,12 +180,21 @@ impl Noted {
             pid,
             started: started(pid)?,
         };
+        // The reader has just asked GitHub, so this is the newest one.
+        queue.record_newest_commit(task, commit).ok()?;
         queue.start_reading(task, commit, &reading).ok()?;
         Some(Noted {
             queue,
             task,
             commit: commit.into(),
         })
+    }
+
+    /// The review is on the pull request now. When this cannot be written down, the next
+    /// sync does it.
+    fn posted(mut self, findings: Option<usize>) {
+        let findings = findings.map(|n| n as u32);
+        let _ = (self.queue).code_review_posted(self.task, &self.commit, findings);
     }
 }
 
@@ -372,7 +381,7 @@ fn review(
         return Err("it changes nothing that a model could judge".into());
     }
     // A dry run posts nothing, so nobody has to wait for it.
-    let _noted = (!dry_run)
+    let noted = (!dry_run)
         .then(|| {
             Noted::start(
                 &place.conyard_home,
@@ -397,7 +406,7 @@ fn review(
     }
     let changed: Vec<&str> = names.lines().collect();
     let (kept, dropped) = sound(&findings, &changed, &ws.files, rules.findings);
-    let body = describe(&Review {
+    let review = Review {
         summaries: &summaries,
         kept: &kept,
         dropped,
@@ -405,7 +414,8 @@ fn review(
         unread,
         model: publish::kind(worker.local),
         commit: &commit,
-    });
+    };
+    let body = describe(&review);
     let seconds = start.elapsed().as_secs();
     println!("{} findings, {dropped} dropped, {seconds} s.", kept.len());
     if dry_run {
@@ -419,6 +429,9 @@ fn review(
         root,
     )?;
     println!("Posted on pull request {number}.");
+    if let Some(noted) = noted {
+        noted.posted(review.count());
+    }
     Ok(())
 }
 
@@ -683,6 +696,13 @@ struct Review<'a> {
     commit: &'a str,
 }
 
+impl Review<'_> {
+    /// The number of findings, only when all of it was read.
+    fn count(&self) -> Option<usize> {
+        (self.unread == 0 && self.skipped.is_empty()).then_some(self.kept.len())
+    }
+}
+
 fn describe(r: &Review) -> String {
     let mut text = format!("{TITLE}\n");
     for summary in r.summaries {
@@ -722,12 +742,11 @@ fn describe(r: &Review) -> String {
         );
     }
     let short: String = r.commit.chars().take(7).collect();
-    let all_read = r.unread == 0 && r.skipped.is_empty();
     text += &format!(
         "\n---\nRead by {} through Conyard, at {short}. It can be wrong: it did not run the \
          code, and it does not approve. A person decides.\n\n{}\n",
         r.model,
-        marker(r.commit, all_read.then_some(r.kept.len()))
+        marker(r.commit, r.count())
     );
     text
 }
@@ -737,7 +756,7 @@ mod tests {
     use super::*;
     use crate::{
         intake::Contract,
-        queue::{Ending, New, Owner},
+        queue::{CodeReview, Ending, New, Owner},
     };
 
     fn finding(file: &str, line: usize, example: &str) -> Finding {
@@ -785,17 +804,36 @@ mod tests {
         let url = "https://github.com/o/r/pull/7";
         queue.record_pull_request(id, url).unwrap();
 
-        let start =
-            |url: &str| Noted::start(dir.path(), url, "commit", "mine", |_| Some("now".into()));
+        let start = |url: &str, commit: &str| {
+            Noted::start(dir.path(), url, commit, "mine", |_| Some("now".into()))
+        };
         let reading = || queue.summaries().unwrap()[0].reading.clone();
-        assert!(start("https://github.com/o/r/pull/70").is_none());
+        assert!(start("https://github.com/o/r/pull/70", "commit").is_none());
         assert_eq!(reading(), None);
-        let noted = start(url).unwrap();
+        let noted = start(url, "commit").unwrap();
         let shown = reading().unwrap();
         assert_eq!((shown.by.as_str(), shown.pid), ("mine", std::process::id()));
         assert_eq!(shown.started, "now");
+        // Nothing was posted, so the pull request waits again.
         drop(noted);
         assert_eq!(reading(), None);
+        let answer = || queue.summaries().unwrap()[0].code_review;
+        assert_eq!(answer(), Some(CodeReview::Waiting));
+
+        start(url, "commit").unwrap().posted(Some(2));
+        assert_eq!(reading(), None);
+        assert_eq!(answer(), Some(CodeReview::Read(Some(2))));
+
+        // The reader sees a new commit before any sync does.
+        let noted = start(url, "fix").unwrap();
+        assert_eq!(answer(), Some(CodeReview::Waiting));
+        // A newer one came in and was read meanwhile: its answer stays.
+        let mut other = Queue::open(dir.path()).unwrap();
+        other.record_newest_commit(id, "newer").unwrap();
+        other.record_code_review(id, "newer", Some(0)).unwrap();
+        noted.posted(Some(5));
+        assert_eq!(reading(), None);
+        assert_eq!(answer(), Some(CodeReview::Read(Some(0))));
     }
 
     #[test]
