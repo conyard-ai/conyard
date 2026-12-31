@@ -133,40 +133,49 @@ fn draw_column(
         .collect();
     let sel_pos = items.iter().position(|(s, _)| *s);
     let sel_h = sel_pos.map(|p| items[p].1.len() as u16 + 2);
-    let total = items.len();
-    let mut placed: Vec<(u16, u16, Vec<Line<'static>>, bool)> = Vec::new();
-    let mut y = body.y.saturating_add(2);
-    for (pos, (is_sel, lines)) in items.into_iter().enumerate() {
-        let h = lines.len() as u16 + 2 * u16::from(is_sel);
-        if pos > 0 && y < body.bottom() {
-            y += 1;
+    // The place of each card that fits above this line, as its number and its row.
+    let place = |bottom: u16| {
+        let mut placed = Vec::new();
+        let mut y = body.y.saturating_add(2);
+        for (pos, (is_sel, lines)) in items.iter().enumerate() {
+            let h = lines.len() as u16 + 2 * u16::from(*is_sel);
+            if pos > 0 && y < bottom {
+                y += 1;
+            }
+            if y + h > bottom
+                || (sel_pos.is_some_and(|p| pos < p) && y + h + 1 + sel_h.unwrap_or(0) > bottom)
+            {
+                continue;
+            }
+            placed.push((pos, y));
+            y += h;
         }
-        if y + h > body.bottom()
-            || (sel_pos.is_some_and(|p| pos < p) && y + h + 1 + sel_h.unwrap_or(0) > body.bottom())
-        {
-            continue;
-        }
-        placed.push((y, h, lines, is_sel));
-        y += h;
-    }
-    // Leave room for the count on the last line by dropping the card just above it.
+        placed
+    };
+    let shows_selected = |placed: &[(usize, u16)]| placed.iter().any(|(pos, _)| items[*pos].0);
+    let mut placed = place(body.bottom());
+    // The count of the hidden cards stands on the last line, but it never costs the selected
+    // card its place: the title says how many cards there are.
     let footer_y = body.bottom().saturating_sub(1);
-    if placed.len() < total
-        && placed
-            .last()
-            .is_some_and(|(py, ph, _, _)| py + ph > footer_y)
-    {
-        placed.pop();
+    let mut counted = false;
+    if placed.len() < items.len() && body.height > 2 {
+        let above = place(footer_y);
+        if shows_selected(&above) || !shows_selected(&placed) {
+            placed = above;
+            counted = true;
+        }
     }
-    let hidden = total - placed.len();
-    for (y, h, lines, is_sel) in placed {
-        let mut p = Paragraph::new(lines);
-        if is_sel {
+    let hidden = items.len() - placed.len();
+    for (pos, y) in placed {
+        let (is_sel, lines) = &items[pos];
+        let mut p = Paragraph::new(lines.clone());
+        if *is_sel {
             p = p.block(Block::default().borders(Borders::ALL).border_style(AMBER));
         }
+        let h = lines.len() as u16 + 2 * u16::from(*is_sel);
         frame.render_widget(p, Rect::new(x, y, w, h));
     }
-    if hidden > 0 && body.height > 2 {
+    if counted {
         frame.render_widget(
             Paragraph::new(Line::raw(format!("+{hidden} more"))),
             Rect::new(x, footer_y, w, 1),

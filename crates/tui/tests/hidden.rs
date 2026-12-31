@@ -62,6 +62,17 @@ fn ten_cards_in_a_low_window_count_the_hidden_ones() {
 }
 
 #[test]
+fn the_count_never_hides_the_selected_card() {
+    for h in 1..20 {
+        let alone = screen(160, h, &column(1), Some(1)).contains("#1 P0");
+        for count in 2..5 {
+            let text = screen(160, h, &column(count), Some(1));
+            assert_eq!(text.contains("#1 P0"), alone, "{h} lines:\n{text}");
+        }
+    }
+}
+
+#[test]
 fn a_window_with_one_line_does_not_fail() {
     let data = column(10);
     for (w, h) in [(160, 1), (1, 1)] {
