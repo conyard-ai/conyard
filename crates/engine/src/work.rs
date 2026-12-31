@@ -947,30 +947,75 @@ fn renew_or_reopen<Q>(
     }
 }
 
+/// Minutes the computer slept between two looks, from how many seconds passed on
+/// the wall clock and on a clock that stands still while the computer sleeps.
+/// Only a gap of more than 60 seconds counts, rounded to whole minutes.
+/// Pure: no files, no state.
+fn slept_minutes(wall_s: i64, steady_s: i64) -> Option<u64> {
+    let extra = wall_s - steady_s;
+    (extra > 60).then_some(((extra + 30) / 60) as u64)
+}
+
+/// The one history line for a sleep of `minutes` minutes.
+fn slept_line(minutes: u64) -> String {
+    if minutes == 1 {
+        "the computer slept for about 1 minute".into()
+    } else {
+        format!("the computer slept for about {minutes} minutes")
+    }
+}
+
 fn keep_alive(place: &Place, claim: &Claim, lost: &AtomicBool, done: &AtomicBool) {
-    keep_alive_with(
+    keep_alive_clocks(
         lost,
         done,
         renew_or_reopen(|| Queue::open(&place.conyard_home).ok(), |q| q.renew(claim)),
         unix_now,
+        Instant::now,
         thread::sleep,
+        |minutes| {
+            let mut q = Queue::open(&place.conyard_home)?;
+            q.note(claim, "slept", &slept_line(minutes))
+        },
     );
 }
 
 /// Keeps renewing while `done` is false. A claim the queue no longer owns stops the
 /// attempt at once; when the database cannot be reached, keep trying until the lease
-/// that was renewed last has run out. Pure when `renew`, `now` and `wait` are.
+/// that was renewed last has run out. Pure when `renew`, `now`, `steady`, `wait` and
+/// `note` are.
+#[cfg(test)]
 fn keep_alive_with(
+    lost: &AtomicBool,
+    done: &AtomicBool,
+    renew: impl FnMut() -> Result<i64, RenewError>,
+    now: impl Fn() -> i64,
+    wait: impl FnMut(Duration),
+) {
+    keep_alive_clocks(lost, done, renew, now, Instant::now, wait, |_| Ok(()));
+}
+
+/// The same loop with both clocks and the writer of sleep events injected.
+fn keep_alive_clocks(
     lost: &AtomicBool,
     done: &AtomicBool,
     mut renew: impl FnMut() -> Result<i64, RenewError>,
     now: impl Fn() -> i64,
+    steady: impl Fn() -> Instant,
     mut wait: impl FnMut(Duration),
+    mut note: impl FnMut(u64) -> Result<(), String>,
 ) {
     let mut lease_until = now() + LEASE_S;
     let mut since = Duration::ZERO;
+    let mut sleeps = Vec::new();
     while !done.load(Ordering::Relaxed) {
+        let wall = now();
+        let steady_at = steady();
         wait(LOOK);
+        let steady_s = steady().saturating_duration_since(steady_at).as_secs() as i64;
+        if let Some(minutes) = slept_minutes(now() - wall, steady_s) {
+            sleeps.push(minutes);
+        }
         since += LOOK;
         if since < RENEW / 5 {
             continue;
@@ -979,6 +1024,10 @@ fn keep_alive_with(
         let stop = match renew() {
             Ok(until) => {
                 lease_until = until;
+                for minutes in sleeps.drain(..) {
+                    // Writing history never stops the attempt.
+                    let _ = note(minutes);
+                }
                 false
             }
             Err(RenewError::Lost(_)) => true,
@@ -2976,5 +3025,174 @@ mod tests {
             ]
         );
         assert_eq!(drops.get(), 1, "only the broken connection was dropped");
+    }
+
+    /// Runs the keep_alive loop with an injected wall and steady clock. `advance`
+    /// gives the seconds each clock moves on one look; the other looks move two
+    /// seconds on both. Returns whether the attempt was lost, finished, and the
+    /// minutes of every sleep event.
+    fn keeping_alive_with_sleep(
+        mut renew: impl FnMut() -> Result<i64, RenewError>,
+        looks: usize,
+        advance: impl Fn(usize) -> (i64, i64),
+    ) -> (bool, bool, Vec<u64>) {
+        let (lost, done) = (AtomicBool::new(false), AtomicBool::new(false));
+        let wall = Cell::new(1000);
+        let steady = Cell::new(std::time::Instant::now());
+        let mut left = looks;
+        let mut look = 0;
+        let mut notes = Vec::new();
+        keep_alive_clocks(
+            &lost,
+            &done,
+            &mut renew,
+            || wall.get(),
+            || steady.get(),
+            |_| {
+                let (w, s) = advance(look);
+                look += 1;
+                wall.set(wall.get() + w);
+                steady.set(steady.get() + Duration::from_secs(s.max(0) as u64));
+                left -= 1;
+                if left == 0 {
+                    done.store(true, Ordering::Relaxed);
+                }
+            },
+            |minutes| {
+                notes.push(minutes);
+                Ok(())
+            },
+        );
+        (
+            lost.load(Ordering::Relaxed),
+            done.load(Ordering::Relaxed),
+            notes,
+        )
+    }
+
+    #[test]
+    fn no_sleep_gives_no_event() {
+        assert_eq!(slept_minutes(2, 2), None);
+        assert_eq!(slept_minutes(60, 0), None);
+        let (lost, done, notes) = keeping_alive_with_sleep(|| Ok(1300), 45, |_| (2, 2));
+        assert!(!lost && done);
+        assert!(notes.is_empty());
+    }
+
+    #[test]
+    fn twelve_minutes_of_sleep_is_one_event() {
+        assert_eq!(slept_minutes(722, 2), Some(12));
+        assert_eq!(slept_line(12), "the computer slept for about 12 minutes");
+        assert_eq!(slept_line(1), "the computer slept for about 1 minute");
+        let (lost, done, notes) = keeping_alive_with_sleep(
+            || Ok(1300),
+            45,
+            |look| if look == 5 { (722, 2) } else { (2, 2) },
+        );
+        assert!(!lost && done);
+        assert_eq!(notes, [12]);
+    }
+
+    #[test]
+    fn two_sleeps_give_two_events() {
+        let (lost, done, notes) = keeping_alive_with_sleep(
+            || Ok(1300),
+            85,
+            |look| match look {
+                5 => (722, 2),
+                45 => (182, 2),
+                _ => (2, 2),
+            },
+        );
+        assert!(!lost && done);
+        assert_eq!(notes, [12, 3]);
+    }
+
+    #[test]
+    fn a_small_jump_of_the_clock_is_not_a_sleep() {
+        assert_eq!(slept_minutes(20, 0), None);
+        assert_eq!(slept_minutes(62, 2), None);
+        assert_eq!(slept_minutes(61, 0), Some(1));
+        let (lost, done, notes) = keeping_alive_with_sleep(
+            || Ok(1300),
+            45,
+            |look| if look == 5 { (30, 0) } else { (2, 2) },
+        );
+        assert!(!lost && done);
+        assert!(notes.is_empty());
+    }
+
+    #[test]
+    fn an_error_while_writing_a_sleep_never_stops_the_attempt() {
+        let (lost, done) = (AtomicBool::new(false), AtomicBool::new(false));
+        let wall = Cell::new(1000);
+        let steady = Cell::new(std::time::Instant::now());
+        let mut left = 25;
+        let mut renews = 0;
+        keep_alive_clocks(
+            &lost,
+            &done,
+            || {
+                renews += 1;
+                Ok(1300)
+            },
+            || wall.get(),
+            || steady.get(),
+            |_| {
+                if left == 20 {
+                    wall.set(wall.get() + 720);
+                } else {
+                    wall.set(wall.get() + 2);
+                    steady.set(steady.get() + Duration::from_secs(2));
+                }
+                left -= 1;
+                if left == 0 {
+                    done.store(true, Ordering::Relaxed);
+                }
+            },
+            |_| Err("cannot write history".into()),
+        );
+        assert!(!lost.load(Ordering::Relaxed) && done.load(Ordering::Relaxed));
+        assert_eq!(renews, 1);
+    }
+
+    #[test]
+    fn a_sleep_is_a_slept_event_in_the_history() {
+        let mut f = Fixture::new();
+        let id = f.add("slept");
+        let c = f.claim(id);
+        let (lost, done) = (AtomicBool::new(false), AtomicBool::new(false));
+        let wall = Cell::new(1000);
+        let steady = Cell::new(std::time::Instant::now());
+        let queue = RefCell::new(&mut f.queue);
+        let mut left = 25;
+        keep_alive_clocks(
+            &lost,
+            &done,
+            || queue.borrow_mut().renew(&c),
+            || wall.get(),
+            || steady.get(),
+            |_| {
+                if left == 20 {
+                    wall.set(wall.get() + 720);
+                } else {
+                    wall.set(wall.get() + 2);
+                    steady.set(steady.get() + Duration::from_secs(2));
+                }
+                left -= 1;
+                if left == 0 {
+                    done.store(true, Ordering::Relaxed);
+                }
+            },
+            |m| queue.borrow_mut().note(&c, "slept", &slept_line(m)),
+        );
+        assert!(!lost.load(Ordering::Relaxed) && done.load(Ordering::Relaxed));
+        let events = f.queue.events(id).unwrap();
+        let slept: Vec<&str> = events
+            .iter()
+            .filter(|(_, kind, _)| kind == "slept")
+            .map(|(_, _, data)| data.as_str())
+            .collect();
+        assert_eq!(slept, ["the computer slept for about 12 minutes"]);
     }
 }
