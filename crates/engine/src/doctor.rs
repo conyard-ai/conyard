@@ -155,12 +155,17 @@ fn needed(tool: &str, workers: &[&Worker]) -> bool {
 }
 
 fn version(tool: &str, dir: &Path, needed: bool) -> Outcome {
+    match asked_version(tool, dir) {
+        // Missing or broken: that hinders nobody here.
+        Fail(_) if !needed => Skip("no worker that is looked at uses it".into()),
+        outcome => outcome,
+    }
+}
+
+fn asked_version(tool: &str, dir: &Path) -> Outcome {
     match process::run(tool, &["--version"], dir, Duration::from_secs(20)) {
         Ok(out) if out.code == Some(0) => Pass(first_line(&out.stdout)),
         Ok(out) => Fail(format!("--version failed: {}", first_line(&out.stderr))),
-        Err(e) if !needed && e.kind() == std::io::ErrorKind::NotFound => {
-            Skip("no approved worker uses it".into())
-        }
         Err(e) => Fail(format!("cannot start: {e}")),
     }
 }
