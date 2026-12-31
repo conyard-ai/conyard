@@ -3,12 +3,70 @@
 //! new tests would catch a mistake. Pure: the same patch and the same
 //! maximum always give the same breaks.
 
+use crate::check;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Break {
     pub file: String,
     pub line: usize,
     pub old_line: String,
     pub broken_line: String,
+}
+
+/// What the result of a break says about the tests.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    Noticed,
+    Unnoticed,
+    NotCounted(String),
+}
+
+/// Applies one break to the text of its file, keeping every other byte as it is.
+/// Fails when the line is not there or has changed since the break was derived.
+pub fn apply(text: &str, b: &Break) -> Result<String, String> {
+    let mut out = String::with_capacity(text.len() + b.broken_line.len());
+    let mut at = 0;
+    for (i, part) in text.split_inclusive('\n').enumerate() {
+        if i + 1 == b.line {
+            let (line, ending) = match part.strip_suffix("\r\n") {
+                Some(line) => (line, "\r\n"),
+                None => match part.strip_suffix('\n') {
+                    Some(line) => (line, "\n"),
+                    None => (part, ""),
+                },
+            };
+            if line != b.old_line {
+                return Err(format!("{}:{}: the line no longer matches", b.file, b.line));
+            }
+            out.push_str(&b.broken_line);
+            out.push_str(ending);
+            out.push_str(&text[at + part.len()..]);
+            return Ok(out);
+        }
+        out.push_str(part);
+        at += part.len();
+    }
+    Err(format!("{}:{}: no such line", b.file, b.line))
+}
+
+/// Judges the check report of broken code: did any test notice the break?
+/// A check that stopped before finishing leaves no verdict, and neither does
+/// a build that produced no test results.
+pub fn judge(report: &check::Report) -> Outcome {
+    if let Some(step) = report
+        .steps
+        .iter()
+        .find(|s| !s.passed && (s.ended.starts_with("stopped") || s.ended.starts_with("ended by")))
+    {
+        return Outcome::NotCounted(step.ended.clone());
+    }
+    if report.tests.values().any(|s| *s == check::Status::Fail) {
+        return Outcome::Noticed;
+    }
+    if report.tests.values().any(|s| *s == check::Status::Pass) {
+        return Outcome::Unnoticed;
+    }
+    Outcome::NotCounted("it does not build".into())
 }
 
 /// Derives at most `max` breaks from the added lines of a git patch.
@@ -339,6 +397,141 @@ mod tests {
             ("f(x)? >= 2", "f(x)? > 2"),
         ] {
             assert_eq!(first_break(line).as_deref(), Some(broken), "{line}");
+        }
+    }
+
+    fn brk(line: usize, old_line: &str, broken_line: &str) -> Break {
+        Break {
+            file: "src/a.rs".into(),
+            line,
+            old_line: old_line.into(),
+            broken_line: broken_line.into(),
+        }
+    }
+
+    #[test]
+    fn apply_replaces_one_line_and_keeps_the_rest() {
+        let b = brk(2, "let a = b == c;", "let a = b != c;");
+        assert_eq!(
+            apply("// top\nlet a = b == c;\nlet z = 1;\n", &b),
+            Ok("// top\nlet a = b != c;\nlet z = 1;\n".into())
+        );
+    }
+
+    #[test]
+    fn apply_keeps_crlf_and_a_missing_last_line_end() {
+        let b = brk(2, "let a = b == c;", "let a = b != c;");
+        assert_eq!(
+            apply("// top\r\nlet a = b == c;\r\nlet z = 1;\r\n", &b),
+            Ok("// top\r\nlet a = b != c;\r\nlet z = 1;\r\n".into())
+        );
+        assert_eq!(
+            apply("// top\r\nlet a = b == c;\r\nlet z = 1;", &b),
+            Ok("// top\r\nlet a = b != c;\r\nlet z = 1;".into())
+        );
+        assert_eq!(
+            apply(
+                "// top\nlet z = 1;\nlet a = b == c;",
+                &brk(3, "let a = b == c;", "let a = b != c;")
+            ),
+            Ok("// top\nlet z = 1;\nlet a = b != c;".into())
+        );
+    }
+
+    #[test]
+    fn apply_refuses_a_break_that_no_longer_fits() {
+        for (text, line) in [
+            ("// top\nlet a = b != c;\nlet z = 1;\n", 2),
+            ("// top\n", 2),
+            ("// top\nlet a = b == c;\n", 3),
+        ] {
+            let err = apply(text, &brk(line, "let a = b == c;", "let a = b != c;")).unwrap_err();
+            assert!(err.contains("src/a.rs"), "{err}");
+            assert!(err.contains(&line.to_string()), "{err}");
+        }
+        let err = apply("a\n", &brk(0, "a", "b")).unwrap_err();
+        assert!(err.contains("src/a.rs") && err.contains('0'), "{err}");
+    }
+
+    fn report(tests: &[(&str, check::Status)], steps: &[(&str, bool, &str)]) -> check::Report {
+        check::Report {
+            passed: steps.iter().all(|(_, ok, _)| *ok),
+            tests: tests
+                .iter()
+                .map(|(name, status)| ((*name).into(), *status))
+                .collect(),
+            output: String::new(),
+            ms: 0,
+            doubt: None,
+            steps: steps
+                .iter()
+                .map(|(command, passed, ended)| check::Step {
+                    command: (*command).into(),
+                    passed: *passed,
+                    ended: (*ended).into(),
+                    output: String::new(),
+                })
+                .collect(),
+            touched: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn judge_notices_a_failed_test() {
+        let r = report(
+            &[
+                ("a::passes", check::Status::Pass),
+                ("a::breaks", check::Status::Fail),
+            ],
+            &[("cargo test", false, "exit code 101")],
+        );
+        assert_eq!(judge(&r), Outcome::Noticed);
+    }
+
+    #[test]
+    fn judge_does_not_count_a_step_that_stopped_or_was_killed() {
+        for ended in [
+            "stopped after 300 s",
+            "stopped, because it wrote more than 16 MB",
+            "ended by a signal",
+        ] {
+            let r = report(
+                &[("a::breaks", check::Status::Fail)],
+                &[
+                    ("cargo test", false, ended),
+                    ("cargo clippy", false, "exit code 1"),
+                ],
+            );
+            assert_eq!(judge(&r), Outcome::NotCounted(ended.into()), "{ended}");
+        }
+    }
+
+    #[test]
+    fn judge_unnoticed_when_tests_pass_even_if_a_linter_fails() {
+        let r = report(
+            &[
+                ("a::passes", check::Status::Pass),
+                ("a::skipped", check::Status::Skip),
+            ],
+            &[
+                ("cargo test", true, "exit code 0"),
+                ("cargo clippy", false, "exit code 1"),
+            ],
+        );
+        assert_eq!(judge(&r), Outcome::Unnoticed);
+    }
+
+    #[test]
+    fn judge_without_test_results_does_not_count() {
+        for tests in [
+            vec![],
+            vec![
+                ("a::skipped", check::Status::Skip),
+                ("a::unknown", check::Status::Unknown),
+            ],
+        ] {
+            let r = report(&tests, &[("cargo test", false, "exit code 101")]);
+            assert_eq!(judge(&r), Outcome::NotCounted("it does not build".into()));
         }
     }
 }
