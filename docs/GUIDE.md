@@ -40,6 +40,23 @@ flowchart TD
 The `queue` module in `crates/engine/src/queue.rs` is the only place that writes state.
 Every step below works today unless it says **planned**.
 
+## The states of a task
+
+`State` in `crates/engine/src/queue.rs` has nine states, with the names it stores.
+Every change of state is written by `queue` alone, with an event.
+
+| State | Meaning | What comes next |
+|---|---|---|
+| `proposed` | Work Conyard suggests itself, **planned**: no command creates such tasks yet. | Only you can move it to `queued` with `conyard retry`. |
+| `queued` | Waiting its turn for `conyard work` to claim an attempt. | `conyard work` claims it by priority when nothing holds it back, or you can `conyard cancel`. |
+| `running` | An approved worker is making one attempt with a lease renewed while it runs. | Checks run next; a pause puts it back in `queued`, or you can `conyard cancel`. |
+| `checking` | Conyard is proving that attempt's diff with its own checks, not the agent's words. | Proof moves it to `review`; a rejected check sends it back to `running` or to `needs_you`. |
+| `review` | The patch is proven and waits for your review, with a pull request when publish ran. | `conyard publish` opens a pull request; `conyard apply` or a merge on GitHub reaches `merged`, and `conyard reject` or a closed pull request reaches `rejected`. |
+| `merged` | You accepted the result on GitHub or applied the patch locally. | The task is finished and cannot change state. |
+| `rejected` | You turned the result down, or GitHub closed the pull request. | The task is finished; a GitHub issue can be added again with a new contract. |
+| `needs_you` | Conyard stopped with one question or reason and waits for you. | `conyard retry` puts it back in `queued`, or `conyard cancel` ends it. |
+| `cancelled` | You cancelled the task, also while an attempt was running. | The task is finished; adding the same task again starts a new one. |
+
 ## 1. Idea
 
 - **Starts:** You run `conyard idea "text"` to save an idea in order.
@@ -154,17 +171,7 @@ Every step below works today unless it says **planned**.
 
 ## All states of a task
 
-These are the nine states of `State` in `crates/engine/src/queue.rs`, with the names it stores.
-
-- `proposed`: Work Conyard suggests itself, which only you can move to `queued`; creating these tasks is **planned**.
-- `queued`: Waiting its turn in priority order for `conyard work` to claim it.
-- `running`: An approved worker is working on one attempt with a lease that is renewed while it runs.
-- `checking`: Conyard is proving that attempt's diff with its own checks, not the agent's words.
-- `review`: The patch is proven and waits for your review, with a pull request when publish ran.
-- `merged`: You accepted the result on GitHub or with `conyard apply`, and the task is finished.
-- `rejected`: You turned the result down, and the task is finished.
-- `needs_you`: Conyard stopped with one question or reason and waits for `conyard retry` or `conyard cancel`.
-- `cancelled`: You cancelled the task, also while it ran, and the task is finished.
+See [The states of a task](#the-states-of-a-task) for every state, what it means and what comes next.
 
 ## What does not work yet
 
