@@ -2,9 +2,12 @@
 //!
 //! A name is an identifier of at least four characters in `goal` or `done_when`,
 //! and in none of the allowed paths: a word with `_`, capitals only, or CamelCase.
+//! A capitals-only word also has to be defined in one of the read files, directly
+//! after `const `, `static `, `enum `, `struct `, `type ` or `trait `, and may
+//! occur in at most eight files outside the allowed paths.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::OsStr,
     io::{Read, Write},
     path::Path,
@@ -164,15 +167,17 @@ where
         Ok(set) => set,
         Err(_) => return Vec::new(),
     };
+    let mut defined: HashSet<String> = HashSet::new();
     let mut found: HashMap<String, usize> = HashMap::new();
     let mut rows: Vec<(String, Vec<usize>)> = Vec::new();
     for (path, text) in files {
+        let text = text.as_ref();
+        defined.extend(defined_capitals(text).into_iter().map(str::to_owned));
         let path = path.as_ref();
         // Only files outside the contract count, also for how common a name is.
         if allowed.is_match(path) {
             continue;
         }
-        let text = text.as_ref();
         let hits: Vec<usize> = names
             .iter()
             .enumerate()
@@ -187,7 +192,12 @@ where
         }
     }
     rows.retain_mut(|(_, hits)| {
-        hits.retain(|i| found[&names[*i]] <= 10);
+        hits.retain(|i| {
+            let name = &names[*i];
+            let defined_name = !is_capitals(name) || defined.contains(name);
+            let limit = if is_capitals(name) { 8 } else { 10 };
+            defined_name && found[name] <= limit
+        });
         !hits.is_empty()
     });
     rows.sort_by(|(pa, ha), (pb, hb)| {
@@ -218,7 +228,7 @@ fn is_name(w: &str) -> bool {
     let up = b.iter().filter(|c| c.is_ascii_uppercase()).count();
     let low = b.iter().filter(|c| c.is_ascii_lowercase()).count();
     if low == 0 {
-        return up == w.len() && up >= 4;
+        return is_capitals(w);
     }
     up > 0
         && (b
@@ -227,6 +237,31 @@ fn is_name(w: &str) -> bool {
             || b.windows(3).any(|p| {
                 p[0].is_ascii_uppercase() && p[1].is_ascii_uppercase() && p[2].is_ascii_lowercase()
             }))
+}
+
+fn is_capitals(w: &str) -> bool {
+    w.len() >= 4 && w.bytes().all(|b| b.is_ascii_uppercase())
+}
+
+/// Capitals-only words defined after a value or type keyword in file text.
+fn defined_capitals(text: &str) -> Vec<&str> {
+    const KEYWORDS: [&str; 6] = ["const ", "static ", "enum ", "struct ", "type ", "trait "];
+    let mut found = Vec::new();
+    for keyword in KEYWORDS {
+        for (i, _) in text.match_indices(keyword) {
+            if text[..i].chars().next_back().is_some_and(is_word) {
+                continue;
+            }
+            let word = text[i + keyword.len()..]
+                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .next()
+                .unwrap_or("");
+            if is_capitals(word) {
+                found.push(word);
+            }
+        }
+    }
+    found
 }
 
 fn is_word(c: char) -> bool {
@@ -275,7 +310,7 @@ mod tests {
                 ("a.rs", "let foo_bar = 1;"),
                 ("b.rs", "TaskKind"),
                 ("c.rs", "taskKind"),
-                ("d.rs", "ABCD"),
+                ("d.rs", "const ABCD"),
                 ("e.rs", "a_b XY plain"),
             ],
         );
@@ -354,7 +389,7 @@ mod tests {
             &["allowed"],
             &[
                 ("tests/t.rs", "TaskKind"),
-                ("src/many.rs", "foo_bar TaskKind ABCD"),
+                ("src/many.rs", "foo_bar TaskKind const ABCD"),
                 ("src/two.rs", "foo_bar TaskKind"),
                 ("src/z.rs", "foo_bar"),
                 ("src/a.rs", "foo_bar"),
@@ -403,5 +438,77 @@ mod tests {
         let iter = files.iter().map(|(p, t)| (p.as_str(), t.as_str()));
         let got = find("Use foo_bar.", "", &["src/**"], iter);
         assert_eq!(got, want(&[("tests/forgotten.rs", "foo_bar")]));
+    }
+
+    #[test]
+    fn capitals_without_a_definition_give_no_hint() {
+        let got = checked(
+            "Check HTML and BEGIN.",
+            "",
+            &["allowed"],
+            &[("src/a.rs", "HTML BEGIN"), ("tests/a.rs", "HTML BEGIN")],
+        );
+        assert!(got.is_empty());
+    }
+
+    #[test]
+    fn a_defined_capital_word_gives_a_hint() {
+        let got = checked(
+            "Check LOOK and HTML.",
+            "",
+            &["allowed"],
+            &[
+                ("src/def.rs", "const LOOK: usize = 1;"),
+                ("tests/use.rs", "LOOK and HTML"),
+            ],
+        );
+        assert_eq!(
+            got,
+            want(&[("tests/use.rs", "LOOK"), ("src/def.rs", "LOOK")])
+        );
+    }
+
+    #[test]
+    fn all_definition_keywords_count() {
+        let parts = [
+            ["const FIRST", "static SECOND", "enum THIRD"],
+            ["struct FOURTH", "type FIFTH", "trait SIXTH"],
+        ];
+        let goal = "Use FIRST SECOND THIRD FOURTH FIFTH SIXTH.";
+        for group in parts {
+            let files: Vec<(String, String)> = group
+                .iter()
+                .enumerate()
+                .map(|(i, def)| (format!("src/f{i}.rs"), (*def).to_string()))
+                .collect();
+            let iter = files.iter().map(|(p, t)| (p.as_str(), t.as_str()));
+            let got = find(goal, "", &["allowed"], iter);
+            assert_eq!(got.len(), group.len());
+            for def in group {
+                let name = def.split_once(' ').unwrap().1;
+                assert!(got.iter().any(|(_, n)| n == name));
+            }
+        }
+    }
+
+    #[test]
+    fn a_capital_name_in_more_than_eight_files_gives_no_hint() {
+        let files = |n: usize| -> Vec<(String, String)> {
+            (0..n)
+                .map(|i| {
+                    (
+                        format!("src/f{i}.rs"),
+                        if i == 0 { "const LOOK" } else { "LOOK" }.to_string(),
+                    )
+                })
+                .collect()
+        };
+        let nine = files(9);
+        let iter = nine.iter().map(|(p, t)| (p.as_str(), t.as_str()));
+        assert!(find("Use LOOK.", "", &["allowed"], iter).is_empty());
+
+        let eight = files(8);
+        let iter = eight.iter().map(|(p, t)| (p.as_str(), t.as_str()));
+        assert_eq!(find("Use LOOK.", "", &["allowed"], iter).len(), 5);
     }
 }
