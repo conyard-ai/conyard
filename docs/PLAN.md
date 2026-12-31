@@ -259,7 +259,7 @@ Two versions come first. Each makes one promise, and an issue belongs to it only
 
 Linux and Claude as a worker are on trial in 0.1: both work, but the promise does not include them yet.
 
-The milestones below group the work by its part of Conyard. What is in none of the two versions stays there. Each ends with something usable and a check that proves it.
+The milestones below group the work by its part of Conyard. What is in none of the two versions stays there. Each ends with something usable and a check that proves it; for M7 to M11 that check is not decided yet.
 
 | | Builds | Done when |
 |---|---|---|
@@ -270,6 +270,13 @@ The milestones below group the work by its part of Conyard. What is in none of t
 | M4 | MCP for Claude, pull requests, GitHub issues, review limit, saved knowledge, proposed tasks | Claude hands over a task, and it becomes a pull request with evidence |
 | M5 | Dashboard, task board, live view | The three questions are answered at a glance |
 | M6 | Stable and dev, promote, rollback | Conyard fixes one of its own issues, and a rollback works |
+| M7 | Own agent: Conyard works with models directly, without needing another agent program | Not decided yet |
+| M8 | Teams of agents: the user sets up a team with roles, and work goes through them | Not decided yet |
+| M9 | One service, many machines: one place holds logins, context and the queue; machines and people connect to it | Not decided yet |
+| M10 | Home on an always-on machine: all of Conyard runs on one machine that is always on | Not decided yet |
+| M11 | Online account: an account holds the settings and connects the machines | Not decided yet |
+
+M7 to M11 come after the first versions. M10 comes before M9, and M9 before M11. When M7 and M8 follow is not decided yet.
 
 **After M6:** Conyard works from the board like a team member, taking tasks in priority order and starting small safe ones alone. Each step up in autonomy is a setting the user can switch per project, from "ask before every start" to "run alone and only ask to merge".
 
