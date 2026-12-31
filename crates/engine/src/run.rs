@@ -482,7 +482,9 @@ fn attempt(
     let ask = |why: String| Ok((Err(Halt::Ask(why)), Vec::new()));
     let (baseline, shaky) = match baseline(job)? {
         Ok(chosen) => chosen,
-        Err(why) => return Ok((Err(Halt::BrokenMain(why)), Vec::new())),
+        Err(why) => {
+            return Ok((Err(failed_baseline(why, (job.told_to_stop)())), Vec::new()));
+        }
     };
     if baseline.tests.is_empty() && job.config.test_format != TestFormat::None {
         return ask("no test names could be read. unittest and pytest need -v in the check".into());
@@ -776,6 +778,15 @@ fn baseline_run(job: &Job, log: &str) -> Result<Report, String> {
     let report = check::run(job.config, &job.place.home, &files, &tmp, job.slots)?;
     let _ = fs::write(job.run_dir.join(log), &report.output);
     Ok(report)
+}
+
+/// A check that was stopped says nothing about the main branch. Pure: no files, no state.
+fn failed_baseline(why: String, stopped: bool) -> Halt {
+    if stopped {
+        Halt::Told
+    } else {
+        Halt::BrokenMain(why)
+    }
 }
 
 /// The baseline to work with, and every test that gave two different results. A test that is
@@ -1312,6 +1323,18 @@ mod tests {
             progress.refusal = Some(Refusal::WrongKey);
             assert_eq!(off_reason(&stop, &progress), None, "{stop:?}");
         }
+    }
+
+    #[test]
+    fn a_stopped_check_says_nothing_about_the_main_branch() {
+        assert!(matches!(
+            failed_baseline("it was stopped".into(), true),
+            Halt::Told
+        ));
+        assert!(matches!(
+            failed_baseline("the checks already fail".into(), false),
+            Halt::BrokenMain(_)
+        ));
     }
 
     #[test]
