@@ -96,16 +96,16 @@ pub(crate) fn step_lines(text: &str) -> Vec<String> {
         let Ok(event) = serde_json::from_str::<Value>(raw) else {
             continue;
         };
-        let at = event["timestamp"].as_u64().map(|t| {
-            // OpenCode reports epoch milliseconds; epoch seconds or plain milliseconds work too.
-            let ms = if (1_000_000_000..100_000_000_000).contains(&t) {
-                t * 1000
-            } else {
-                t
-            };
-            let base = *first.get_or_insert(ms);
-            ms.saturating_sub(base) / 1000
-        });
+        let Some(t) = event["timestamp"].as_u64() else {
+            continue;
+        };
+        // OpenCode reports epoch milliseconds; epoch seconds or plain milliseconds work too.
+        let ms = if (1_000_000_000..100_000_000_000).contains(&t) {
+            t * 1000
+        } else {
+            t
+        };
+        let seconds = ms.saturating_sub(*first.get_or_insert(ms)) / 1000;
         let part = &event["part"];
         let (tool, detail) = match event["type"].as_str() {
             Some("text") => (
@@ -127,7 +127,7 @@ pub(crate) fn step_lines(text: &str) -> Vec<String> {
             }
             _ => continue,
         };
-        lines.push(step_line(at.unwrap_or(0), tool, detail));
+        lines.push(step_line(seconds, tool, detail));
     }
     let oldest = lines.len().saturating_sub(8);
     lines[oldest..].to_vec()
@@ -135,7 +135,11 @@ pub(crate) fn step_lines(text: &str) -> Vec<String> {
 
 fn step_line(seconds: u64, tool: &str, detail: &str) -> String {
     let text = format!("{:>7} s  {:<10} {}", seconds, tool, detail.trim());
-    text.chars().filter(|c| !c.is_control()).take(80).collect()
+    clean(&text)
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(80)
+        .collect()
 }
 
 /// Turns the text of one `result.json` into the review lines of `conyard show`:
@@ -154,7 +158,7 @@ fn result_lines(text: &str) -> Vec<String> {
     {
         lines.push(format!("Look closer: {}", clean(flag).replace('\n', " ")));
     }
-    let worker = result["worker"].as_str().unwrap_or("an unknown worker");
+    let worker = clean(result["worker"].as_str().unwrap_or("an unknown worker")).replace('\n', " ");
     let count = |name: &str| result[name].as_u64().unwrap_or(0);
     lines.push(format!(
         "Worker {worker}: {} tokens in, {} tokens out.",
@@ -348,6 +352,39 @@ mod tests {
     }
 
     #[test]
+    fn step_lines_skip_an_event_without_a_time_between_two_with_one() {
+        use serde_json::json;
+        let text = format!(
+            "{}\n{}\n{}",
+            json!({"type": "tool_use", "timestamp": 1_798_458_375_103_u64,
+                   "part": {"tool": "read", "state": {"input": {"path": "calc.py"}}}}),
+            json!({"type": "text", "part": {"text": "no time here"}}),
+            json!({"type": "tool_use", "timestamp": 1_798_458_376_103_u64,
+                   "part": {"tool": "shell", "state": {"input": {"command": "ls ."}}}})
+        );
+        assert_eq!(
+            step_lines(&text),
+            vec![
+                "      0 s  read       calc.py",
+                "      1 s  shell      ls ."
+            ]
+        );
+    }
+
+    #[test]
+    fn step_line_shows_a_tab_as_one_space_and_cuts_after_that() {
+        assert_eq!(
+            step_line(3, "shell", "git\tstatus"),
+            "      3 s  shell      git status"
+        );
+        assert_eq!(
+            step_line(1, "shell", "a\u{0007}b"),
+            "      1 s  shell      ab"
+        );
+        assert_eq!(step_line(1, "shell", &"x".repeat(100)).chars().count(), 80);
+    }
+
+    #[test]
     fn clean_removes_control_characters_and_keeps_line_breaks_and_letters() {
         let dirty = "Fix\t\u{001b}[31mcaf\u{0007}é\r\nПривет 日本語\nline two";
         let text = clean(dirty);
@@ -384,6 +421,16 @@ mod tests {
             result_lines(&text),
             vec!["Worker small: 10 tokens in, 20 tokens out.".to_string()]
         );
+    }
+
+    #[test]
+    fn result_lines_put_a_worker_name_with_a_line_end_on_one_line() {
+        use serde_json::json;
+        let text = json!({"worker": "local\nmachine", "tokens_in": 5_u64, "tokens_out": 6_u64})
+            .to_string();
+        let lines = result_lines(&text);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0], "Worker local machine: 5 tokens in, 6 tokens out.");
     }
 
     #[test]
