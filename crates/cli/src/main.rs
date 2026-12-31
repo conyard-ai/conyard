@@ -312,7 +312,7 @@ fn main() -> ExitCode {
             watch,
             publish,
             only,
-        } => service_run(services::WORK, only.as_deref(), || {
+        } => service_run(services::WORK, only.as_deref(), watch, || {
             work::work(watch, publish, only.as_deref())
         }),
         Command::Publish { id } => work::publish(id).map(|()| true),
@@ -325,7 +325,7 @@ fn main() -> ExitCode {
         } => {
             let run = || review::run(number, watch, dry_run, &project, worker.as_deref());
             if watch {
-                service_run(services::REVIEW, worker.as_deref(), run)
+                service_run(services::REVIEW, worker.as_deref(), true, run)
             } else {
                 run()
             }
@@ -365,7 +365,7 @@ fn main() -> ExitCode {
         Command::Cancel { id } => work::decide(id, State::Cancelled, None).map(|()| true),
         Command::Board => board(),
         Command::Web { port, show_token } => {
-            service_run(services::WEB, None, || web(port, show_token))
+            service_run(services::WEB, None, false, || web(port, show_token))
         }
         Command::Usage { watch } => usage_cmd(watch),
     };
@@ -379,11 +379,13 @@ fn main() -> ExitCode {
     }
 }
 
-/// Remembers this background program while it runs, and forgets it afterwards,
-/// also after an error. A write error is printed and stops nothing.
+/// Remembers this background program while it runs. An end somebody asked for is
+/// forgotten; a program that ends by itself, also after an error, stays noted as
+/// ended. A write error is printed and stops nothing.
 fn service_run(
     kind: &str,
     worker: Option<&str>,
+    watches: bool,
     run: impl FnOnce() -> Result<bool, String>,
 ) -> Result<bool, String> {
     let service = std::env::var_os("HOME").and_then(|home| {
@@ -405,10 +407,21 @@ fn service_run(
         eprintln!("conyard: {e}");
     }
     let result = run();
-    if let Err(e) = services::forget(&home, &service) {
+    let done = if end_wanted(watches, work::stopping(), result.is_ok()) {
+        services::forget(&home, &service)
+    } else {
+        services::note_ended(&home, &service)
+    };
+    if let Err(e) = done {
         eprintln!("conyard: {e}");
     }
     result
+}
+
+/// Whether the end of a background program is one somebody asked for: it was
+/// stopped, or it does not watch and ended well.
+fn end_wanted(watches: bool, stopped: bool, ok: bool) -> bool {
+    stopped || (ok && !watches)
 }
 
 /// When the reader of stdout goes away, `println!` panics with a broken pipe
@@ -592,4 +605,31 @@ fn enable(dir: &Path, yes: bool) -> Result<bool, String> {
         project::FILE
     );
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::end_wanted;
+
+    #[test]
+    fn an_end_somebody_asked_for() {
+        // watches, stopped, ok -> wanted
+        let cases = [
+            (true, true, true, true),
+            (true, true, false, true),
+            (true, false, true, false),
+            (true, false, false, false),
+            (false, true, true, true),
+            (false, true, false, true),
+            (false, false, true, true),
+            (false, false, false, false),
+        ];
+        for (watches, stopped, ok, wanted) in cases {
+            assert_eq!(
+                end_wanted(watches, stopped, ok),
+                wanted,
+                "watches {watches}, stopped {stopped}, ok {ok}"
+            );
+        }
+    }
 }

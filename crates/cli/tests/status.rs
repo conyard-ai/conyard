@@ -68,4 +68,20 @@ mod needs_lock {
         assert!(out.contains("work: not running"), "{out}");
         assert_eq!(std::fs::read_dir(home.join("services")).unwrap().count(), 0);
     }
+
+    /// A program that ends by itself, here with an error, is remembered as ended.
+    #[test]
+    fn a_failed_program_is_remembered_as_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let out = own_home::conyard(&home)
+            .args(["work", "--watch", "--only", "nobody"])
+            .env("CONYARD_HOME", &home)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{out:?}");
+        let ended = conyard_engine::services::ended(&home);
+        assert_eq!(ended.len(), 1, "{out:?} {ended:?}");
+        assert_eq!(ended[0].kind, conyard_engine::services::WORK);
+    }
 }
