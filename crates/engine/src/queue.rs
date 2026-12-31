@@ -12,7 +12,7 @@ use rusqlite::{
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -460,7 +460,12 @@ fn now() -> i64 {
 impl Queue {
     pub fn open(conyard_home: &Path) -> Result<Self, String> {
         let io = |e: std::io::Error| format!("cannot open the task database: {e}");
-        fs::create_dir_all(conyard_home).map_err(io)?;
+        // A new folder is only for the user; the rights of one that exists stay as they are.
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(conyard_home)
+            .map_err(io)?;
         let path = conyard_home.join("conyard.db");
         let mut db = Connection::open(&path).map_err(text)?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).map_err(io)?;
@@ -1517,6 +1522,41 @@ impl Queue {
 /// the system gives out an old process id again.
 static BACKUP_N: AtomicU64 = AtomicU64::new(0);
 
+/// SQLite makes the file itself, with the rights of any new file. So it is made in a folder
+/// that only the user can enter, and gets the rights of the database before it moves out.
+fn private_copy(db: &Connection, copy: &Path) -> Result<(), String> {
+    let io = |e: std::io::Error| format!("cannot make a copy of the task database: {e}");
+    let room = copy.with_extension("new");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&room)
+        .map_err(io)?;
+    let inside = room.join("copy.db");
+    let made = db
+        .execute("VACUUM INTO ?1", [inside.display().to_string()])
+        .map_err(text)
+        .and_then(|_| {
+            fs::set_permissions(&inside, fs::Permissions::from_mode(0o600))
+                .and_then(|()| fs::rename(&inside, copy))
+                .map_err(io)
+        });
+    let _ = fs::remove_dir_all(&room);
+    made
+}
+
+/// Copies from earlier versions got the rights of any new file. This gives them those of the
+/// database. A copy that cannot be changed stops no upgrade.
+fn close_backups(home: &Path) {
+    for file in fs::read_dir(home).into_iter().flatten().flatten() {
+        let name = file.file_name();
+        let name = name.to_string_lossy();
+        let is_file = file.file_type().is_ok_and(|t| t.is_file());
+        if is_file && name.starts_with("conyard-backup-") && name.ends_with(".db") {
+            let _ = fs::set_permissions(file.path(), fs::Permissions::from_mode(0o600));
+        }
+    }
+}
+
 fn backup_path(home: &Path, version: usize) -> PathBuf {
     let n = BACKUP_N.fetch_add(1, Ordering::Relaxed);
     home.join(format!(
@@ -1541,9 +1581,9 @@ fn migrate(db: &mut Connection, steps: &[&str], home: &Path) -> Result<(), Strin
         return Ok(());
     }
     let copy = if at > 0 {
+        close_backups(home);
         let copy = backup_path(home, at);
-        db.execute("VACUUM INTO ?1", [copy.display().to_string()])
-            .map_err(text)?;
+        private_copy(db, &copy)?;
         Some(copy)
     } else {
         None
@@ -3055,6 +3095,48 @@ mod tests {
             start.elapsed() < Duration::from_secs(2),
             "claiming waited after the writer finished"
         );
+    }
+
+    #[test]
+    fn copies_of_the_database_are_only_for_the_user() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("new");
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        drop(Queue::open(&home).unwrap());
+        assert_eq!(mode(&home), 0o700);
+
+        let old = home.join("conyard-backup-v1-1.db");
+        let other = home.join("notes.db");
+        for file in [&old, &other] {
+            fs::write(file, "x").unwrap();
+            fs::set_permissions(file, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let mut db = Connection::open(home.join("conyard.db")).unwrap();
+        let mut steps = MIGRATIONS.to_vec();
+        steps.push("CREATE TABLE one_more (id INTEGER);");
+        migrate(&mut db, &steps, &home).unwrap();
+        let copies: Vec<_> = fs::read_dir(&home)
+            .unwrap()
+            .map(|f| f.unwrap().path())
+            .filter(|p| p.to_string_lossy().contains("conyard-backup-"))
+            .collect();
+        assert_eq!(copies.len(), 2);
+        assert!(copies.iter().all(|c| mode(c) == 0o600));
+        assert_eq!(mode(&other), 0o644);
+        assert!(
+            !fs::read_dir(&home).unwrap().any(|f| f
+                .unwrap()
+                .path()
+                .extension()
+                .is_some_and(|e| e == "new"))
+        );
+        // The new copy is a whole database and no empty file.
+        let copy = copies.iter().find(|c| **c != old).unwrap();
+        let tasks: i64 = Connection::open(copy)
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM tasks", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(tasks, 0);
     }
 
     #[test]
