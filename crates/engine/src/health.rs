@@ -729,13 +729,12 @@ mod tests {
     }
 
     #[test]
-    fn an_active_worker_without_a_program_is_a_problem_that_names_it() {
+    fn a_worker_is_running_only_with_a_program() {
         let mut f = facts();
         f.workers.push(worker("fast"));
-        // Nobody misses it, so it is fine.
-        check(&lines(&f), "Worker fast", Mark::Fine, None);
+        check(&lines(&f), "Worker fast is not running", Mark::Fine, None);
         f.programs.push(program(Kind::Work, Some("fast")));
-        check(&lines(&f), "Worker fast", Mark::Fine, None);
+        check(&lines(&f), "Worker fast is running", Mark::Fine, None);
     }
 
     #[test]
@@ -746,7 +745,9 @@ mod tests {
         let mut resting = worker("rest");
         resting.resting = true;
         f.workers.extend([off, resting]);
-        assert!(lines(&f).iter().all(|l| l.mark == Mark::Fine));
+        let got = lines(&f);
+        assert!(got.iter().all(|l| l.mark == Mark::Fine));
+        assert!(find(&got, "is not running").is_none());
     }
 
     #[test]
@@ -755,11 +756,12 @@ mod tests {
         let mut direct = worker("reviewer");
         direct.reviews_only = true;
         f.workers.push(direct);
-        check(&lines(&f), "Worker reviewer", Mark::Fine, None);
+        let missing = "Worker reviewer is not running";
+        check(&lines(&f), missing, Mark::Fine, None);
         f.programs.push(program(Kind::Work, Some("reviewer")));
-        check(&lines(&f), "Worker reviewer", Mark::Fine, None);
+        check(&lines(&f), missing, Mark::Fine, None);
         f.programs.push(program(Kind::Review, Some("reviewer")));
-        check(&lines(&f), "Worker reviewer", Mark::Fine, None);
+        check(&lines(&f), "Worker reviewer is running", Mark::Fine, None);
     }
 
     #[test]
@@ -770,11 +772,11 @@ mod tests {
         f.workers.extend([worker("a"), worker("b"), reviewer]);
         f.programs.push(program(Kind::Work, None));
         let got = lines(&f);
-        check(&got, "Worker a", Mark::Fine, None);
-        check(&got, "Worker b", Mark::Fine, None);
-        assert_eq!(find(&got, "Worker reviewer").unwrap().mark, Mark::Fine);
+        check(&got, "Worker a is running", Mark::Fine, None);
+        check(&got, "Worker b is running", Mark::Fine, None);
+        check(&got, "Worker reviewer is not running", Mark::Fine, None);
         f.programs.push(program(Kind::Review, None));
-        check(&lines(&f), "Worker reviewer", Mark::Fine, None);
+        check(&lines(&f), "Worker reviewer is running", Mark::Fine, None);
     }
 
     #[test]
