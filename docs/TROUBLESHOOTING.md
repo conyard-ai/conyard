@@ -139,6 +139,9 @@ A queued card shows one quiet line for its wait:
   when #N ends.
 - `waits for issue #N`: the task names issue #N and it is not merged yet. It
   takes its turn once that issue merges.
+- `waits for a merge, 5 results of this project wait for review`: no new task of the
+  project starts before one of them is merged or closed. `conyard run` starts a
+  task anyway. The limit is `results_waiting` under `[work]` in `~/.conyard/settings.toml`.
 - `waits for a free worker`: no file is held; the task waits for a worker.
   Run `conyard work`, or approve another worker with `conyard setup`.
 

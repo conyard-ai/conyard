@@ -129,12 +129,21 @@ impl Default for Reviews {
     }
 }
 
-/// `[work]`: how much runs at once. The defaults stand only here.
+/// `[work]`: how much runs at once, and how much may wait for a person. The defaults stand only here.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Work {
     /// Checks of all tasks that run at the same moment on this computer.
     pub checks_at_once: usize,
+    /// Results of one project that may wait for review. Then its other tasks hold.
+    results_waiting: usize,
+}
+
+impl Work {
+    /// At least one, or nothing could ever start.
+    pub fn results_waiting(&self) -> usize {
+        self.results_waiting.max(1)
+    }
 }
 
 impl Default for Work {
@@ -143,6 +152,8 @@ impl Default for Work {
         let processors = std::thread::available_parallelism().map_or(1, |n| n.get());
         Self {
             checks_at_once: (processors / 4).max(1),
+            // Reviewing is the slow part, so more results would only grow old.
+            results_waiting: 5,
         }
     }
 }
@@ -186,6 +197,15 @@ impl Settings {
         toml::from_str(&text).map_err(|e| format!("{} is not valid: {e}", path.display()))
     }
 
+    /// The settings without writing anything, for those that only look. Missing or broken
+    /// settings count as the defaults, which approve no worker.
+    pub fn look(conyard_home: &Path) -> Self {
+        fs::read_to_string(conyard_home.join("settings.toml"))
+            .ok()
+            .and_then(|text| toml::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
     pub fn approved(&self, name_or_model: &str) -> Result<&Worker, String> {
         self.workers
             .iter()
@@ -221,6 +241,17 @@ mod tests {
         assert!(usual.work.checks_at_once >= 1);
         let set: Settings = toml::from_str("[work]\nchecks_at_once = 3\n").unwrap();
         assert_eq!(set.work.checks_at_once, 3);
+    }
+
+    #[test]
+    fn five_results_may_wait_unless_the_file_says_otherwise() {
+        let read = |text: &str| -> usize {
+            let settings: Settings = toml::from_str(text).unwrap();
+            settings.work.results_waiting()
+        };
+        assert_eq!(read(""), 5);
+        assert_eq!(read("[work]\nresults_waiting = 12\n"), 12);
+        assert_eq!(read("[work]\nresults_waiting = 0\n"), 1);
     }
 
     #[test]

@@ -219,7 +219,8 @@ pub fn show(id: i64) -> Result<(), String> {
     }
     if t.state == State::Queued {
         let merged = overview::merged_issues(Some(&queue));
-        let reasons = overview::wait_reasons(&queue.tasks()?, &merged, unix_now());
+        let reasons =
+            overview::wait_reasons(&queue.tasks()?, &merged, queue.most_waiting(), unix_now());
         if let Some(line) = wait_line(reasons.get(&id)) {
             println!("{}", clean(&line));
         }

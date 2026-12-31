@@ -4,13 +4,13 @@
 use crate::{
     limits::Limits,
     overview, process,
-    queue::{CodeReview, MAX_WAITING, Queue, State},
+    queue::{CodeReview, Queue, State},
     services,
     settings::Settings,
-    story, work,
+    story, waits, work,
 };
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs,
     io::Read,
     path::Path,
@@ -87,6 +87,8 @@ pub struct Worker {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Task {
     pub id: i64,
+    /// The folder of its project.
+    pub project: String,
     pub state: State,
     /// Why the task stopped and waits for an answer.
     pub reason: Option<String>,
@@ -99,11 +101,15 @@ pub struct Task {
     pub worker: Option<String>,
     /// Its pull request has code that waits for a code review.
     pub waits_for_review: bool,
+    /// It is queued, but too many results of its project wait for review.
+    pub waits_for_room: bool,
 }
 
 /// Everything the rules need. A `None` fact could not be checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Facts {
+    /// How many results of one project may wait for review, from the settings.
+    pub most_waiting: usize,
     pub programs: Vec<Program>,
     /// Programs that ended by themselves, as `services::ended` remembers them. For these only
     /// kind and worker count, not `since`.
@@ -189,6 +195,55 @@ fn short_reason(reason: Option<&str>) -> Option<String> {
     }
     let cut: String = line.chars().take(REASON_MAX - 1).collect();
     Some(format!("{}…", cut.trim_end()))
+}
+
+/// The results of one project that wait for a person, and what they hold back.
+#[derive(Default)]
+struct Room<'a> {
+    /// Every task in review, and the pull requests among them.
+    results: Vec<i64>,
+    open: Vec<&'a str>,
+    /// Proven for long, but without a pull request, because there is no place.
+    blocked: usize,
+    /// Queued tasks that do not start before a result is merged or closed.
+    held: usize,
+}
+
+impl Room<'_> {
+    /// One line for the whole project, when its results hold something back.
+    fn line(&self, project: &str) -> Option<Line> {
+        let mut what = if self.blocked > 0 {
+            let results = many(self.blocked, "result waits", "results wait");
+            let open = self.open.len();
+            format!("{results}, because {open} pull requests are open already")
+        } else if self.held > 0 {
+            let name = Path::new(project).file_name().unwrap_or_default();
+            let results = many(self.results.len(), "result waits", "results wait");
+            format!(
+                "No new task of {} starts: {results} for review",
+                name.display()
+            )
+        } else {
+            return None;
+        };
+        if self.blocked > 0 && self.held > 0 {
+            what += ", and no new task starts";
+        }
+        let mut oldest = self.open.clone();
+        oldest.sort_by_key(|a| pr_number(a));
+        oldest.truncate(MAX_NAMED_WAITING);
+        let next = match (oldest.is_empty(), self.results.iter().min()) {
+            (true, Some(id)) => format!("Run: conyard publish {id}"),
+            _ => format!(
+                "Merge or close one of them, the oldest first: {}",
+                oldest.join(", ")
+            ),
+        };
+        Some(Line {
+            count: self.blocked.max(1),
+            ..problem(what, next)
+        })
+    }
 }
 
 /// One line per checked fact, in the order of the rules.
@@ -278,14 +333,16 @@ pub fn lines(facts: &Facts) -> Vec<Line> {
         out.push(problem(line, "Run: conyard review --watch"));
     }
 
-    let open: Vec<_> = facts
-        .tasks
-        .iter()
-        .filter(|t| t.state == State::Review)
-        .filter_map(|t| t.pull_request.as_deref())
-        .collect();
-    let open_count = open.len();
-    let mut blocked = 0;
+    // The limit holds for each project, so the results are counted for each one too.
+    let mut rooms: BTreeMap<&str, Room> = BTreeMap::new();
+    for t in &facts.tasks {
+        let room = rooms.entry(&t.project).or_default();
+        room.held += usize::from(t.waits_for_room);
+        if t.state == State::Review {
+            room.results.push(t.id);
+            room.open.extend(t.pull_request.as_deref());
+        }
+    }
 
     for t in &facts.tasks {
         if matches!(t.state, State::Running | State::Checking) {
@@ -299,11 +356,12 @@ pub fn lines(facts: &Facts) -> Vec<Line> {
             }
         }
         if t.state == State::Review {
-            if open_count >= MAX_WAITING as usize
+            if let Some(room) = rooms.get_mut(t.project.as_str())
+                && room.open.len() >= facts.most_waiting
                 && t.pull_request.is_none()
                 && t.proven.is_some_and(|s| s > MAX_PROVEN_WITHOUT_PR_S)
             {
-                blocked += 1;
+                room.blocked += 1;
                 continue;
             }
             match t.proven {
@@ -324,24 +382,11 @@ pub fn lines(facts: &Facts) -> Vec<Line> {
             }
         }
     }
-    if blocked > 0 {
-        let mut oldest = open;
-        oldest.sort_by_key(|a| pr_number(a));
-        let unit = if blocked == 1 {
-            "result waits"
-        } else {
-            "results wait"
-        };
-        let what = format!("{blocked} {unit}, because {open_count} pull requests are open already");
-        let next = format!(
-            "Merge or close one of them, the oldest first: {}",
-            oldest[..oldest.len().min(MAX_NAMED_WAITING)].join(", ")
-        );
-        out.push(Line {
-            count: blocked,
-            ..problem(what, next)
-        });
-    }
+    out.extend(
+        rooms
+            .iter()
+            .filter_map(|(project, room)| room.line(project)),
+    );
 
     let mut waiting: Vec<_> = facts
         .tasks
@@ -450,10 +495,11 @@ fn gather_with(conyard_home: &Path, started: impl Fn(u32) -> Option<String>) -> 
     }
     // The running programs are read first: that notes the ones that just ended.
     Facts {
+        most_waiting: Settings::look(conyard_home).work.results_waiting(),
         programs: programs(conyard_home, now, &started),
         ended: ended_programs(conyard_home, now),
         workers,
-        tasks: tasks(conyard_home, now),
+        tasks: tasks(conyard_home, queue.as_ref().ok(), now),
         free_bytes: disk(conyard_home),
         github: github(),
         unread,
@@ -537,10 +583,17 @@ fn read_settings(conyard_home: &Path) -> Option<Settings> {
     }
 }
 
-fn tasks(conyard_home: &Path, now: i64) -> Vec<Task> {
+fn tasks(conyard_home: &Path, queue: Option<&Queue>, now: i64) -> Vec<Task> {
     let Ok(view) = overview::read(conyard_home) else {
         return Vec::new();
     };
+    // A card holds only the name of the folder, which two projects can share.
+    let mut projects: HashMap<i64, String> = queue
+        .and_then(|q| q.tasks().ok())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|t| (t.id, t.project))
+        .collect();
     view.cards
         .into_iter()
         .map(|card| {
@@ -549,6 +602,8 @@ fn tasks(conyard_home: &Path, now: i64) -> Vec<Task> {
                 card.pull_request.is_some() && card.code_review == Some(CodeReview::Waiting);
             Task {
                 id: card.id,
+                project: projects.remove(&card.id).unwrap_or(card.project),
+                waits_for_room: matches!(card.waits, Some(waits::Reason::Full(_))),
                 state: card.state,
                 reason: card.reason,
                 sign_of_life: work::newest_run(conyard_home, card.id)
@@ -642,6 +697,7 @@ mod tests {
 
     fn facts() -> Facts {
         Facts {
+            most_waiting: 5,
             programs: vec![program(Kind::Web, None)],
             ended: vec![],
             // Switched off, so it needs no program and gets no line.
@@ -674,6 +730,8 @@ mod tests {
     fn task(id: i64, state: State) -> Task {
         Task {
             id,
+            project: "/p".into(),
+            waits_for_room: false,
             state,
             reason: None,
             sign_of_life: None,
@@ -1075,7 +1133,7 @@ mod tests {
     #[test]
     fn one_less_than_the_limit_keeps_the_line_of_today() {
         let mut f = facts();
-        for id in 1..MAX_WAITING {
+        for id in 1..5 {
             let mut t = task(id, State::Review);
             t.proven = Some(10);
             t.pull_request = Some(format!("https://github.com/o/r/pull/{id}"));
@@ -1097,13 +1155,45 @@ mod tests {
     #[test]
     fn a_full_queue_without_waiting_results_says_nothing() {
         let mut f = facts();
-        for id in 1..=MAX_WAITING {
+        for id in 1..=5 {
             let mut t = task(id, State::Review);
             t.proven = Some(10);
             t.pull_request = Some(format!("https://github.com/o/r/pull/{id}"));
             f.tasks.push(t);
         }
         assert!(find(&lines(&f), "results wait, because").is_none());
+    }
+
+    #[test]
+    fn a_full_project_that_holds_tasks_is_named_once() {
+        let mut f = facts();
+        f.most_waiting = 2;
+        for (id, project) in [(1, "/x/shop"), (2, "/x/shop"), (3, "/x/blog")] {
+            let mut t = task(id, State::Review);
+            t.project = project.into();
+            t.proven = Some(10);
+            f.tasks.push(t);
+        }
+        for id in [4, 5] {
+            let mut t = task(id, State::Queued);
+            t.project = "/x/shop".into();
+            t.waits_for_room = true;
+            f.tasks.push(t);
+        }
+        let what = "No new task of shop starts: 2 results wait for review";
+        // Without a pull request there is nothing to merge yet.
+        check(
+            &lines(&f),
+            what,
+            Mark::Problem,
+            Some("Run: conyard publish 1"),
+        );
+        f.tasks[1].pull_request = Some("https://github.com/o/r/pull/8".into());
+        let next = "Merge or close one of them, the oldest first: https://github.com/o/r/pull/8";
+        let got = lines(&f);
+        check(&got, what, Mark::Problem, Some(next));
+        assert_eq!(got.iter().filter(|l| l.what.contains("starts")).count(), 1);
+        assert!(find(&got, "blog").is_none());
     }
 
     #[test]

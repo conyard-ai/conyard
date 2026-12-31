@@ -47,7 +47,7 @@ Tasks sit in columns by state, ordered by priority (0 runs first), then id.
 | In progress | running, checking | An attempt holds a lease. |
 | Needs you | needs_you | One plain question. Always visible, also when empty. |
 | Code review | review (code review waiting) | Checks passed, no approval yet, and the newest commit has not been read by a reviewer. Locked. Only used while a worker that only reviews is approved and not switched off. |
-| Ready for you | review | Checks passed, no approval yet, and the code review read the newest commit, or there is no reviewer. At most five pull requests wait. |
+| Ready for you | review | Checks passed, no approval yet, and the code review read the newest commit, or there is no reviewer. At most five results of a project wait, or the number in the settings; then its queued tasks hold and say so. |
 | Approved | review (approved) | GitHub shows an approval; ready to merge. Only the user merges. |
 | Done | merged | Rejected and cancelled are folded away. |
 Each column shows its count. Eight columns fit at 1440 px and scroll sideways below 1280 px.

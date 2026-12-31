@@ -4,6 +4,7 @@
 use crate::{
     intake::Contract,
     keys::{self, Known},
+    settings::Settings,
     usage,
 };
 use rusqlite::{
@@ -23,8 +24,6 @@ pub const RENEW: Duration = Duration::from_secs(10);
 pub const LEASE_S: i64 = 40;
 /// So many interruptions of one task mean that something is wrong with it.
 const MAX_INTERRUPTED: i64 = 3;
-/// Reviewing is the slow part, so only this many pull requests wait at once.
-pub(crate) const MAX_WAITING: i64 = 5;
 /// How often a claim looks again when the queue changed while its worker was asked.
 const CLAIM_TRIES: usize = 3;
 
@@ -460,6 +459,12 @@ pub struct Broken {
 
 pub struct Queue {
     pub(crate) db: Connection,
+    /// Results of one project that may wait for review, from the settings.
+    most_waiting: usize,
+}
+
+fn most_waiting(conyard_home: &Path) -> usize {
+    Settings::look(conyard_home).work.results_waiting()
 }
 
 fn text(e: rusqlite::Error) -> String {
@@ -493,7 +498,10 @@ impl Queue {
             .map_err(text)?;
         db.pragma_update(None, "foreign_keys", true).map_err(text)?;
         migrate(&mut db, &MIGRATIONS, conyard_home)?;
-        Ok(Queue { db })
+        Ok(Queue {
+            db,
+            most_waiting: most_waiting(conyard_home),
+        })
     }
 
     /// Opens an existing database without creating, writing or migrating it.
@@ -504,7 +512,15 @@ impl Queue {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
         .map_err(|e| format!("cannot read the task database: {e}"))?;
-        Ok(Queue { db })
+        Ok(Queue {
+            db,
+            most_waiting: most_waiting(conyard_home),
+        })
+    }
+
+    /// How many results of one project may wait for review before its other tasks hold.
+    pub fn most_waiting(&self) -> usize {
+        self.most_waiting
     }
 
     /// Whether the database was made by a newer Conyard than this one.
@@ -1080,14 +1096,15 @@ impl Queue {
     ) -> Result<Option<Option<Claim>>, String> {
         let seen = {
             let look = self.db.transaction().map_err(text)?;
-            next_task(&look, only, worker, now())?
+            next_task(&look, only, worker, self.most_waiting, now())?
         };
         let Some(seen) = seen else {
             return Ok(Some(None));
         };
         let found = base_of(&seen);
+        let most = self.most_waiting;
         let tx = self.write()?;
-        let chosen = next_task(&tx, only, worker, now())?;
+        let chosen = next_task(&tx, only, worker, most, now())?;
         let Some(task) = chosen.filter(|t| same_task(t, &seen)) else {
             return Ok(None);
         };
@@ -1385,15 +1402,17 @@ impl Queue {
         tx.commit().map_err(text)
     }
 
-    /// Whether one more pull request may wait for review. `publish` asks before it
-    /// commits, and `reserve` asks again in its transaction before taking the place.
-    pub fn has_room(&self) -> Result<(), String> {
-        has_room(&self.db)
+    /// Whether one more pull request of the project of this task may wait for review.
+    /// `publish` asks before it commits, and `reserve` asks again in its transaction before
+    /// taking the place.
+    pub fn has_room(&self, id: i64) -> Result<(), String> {
+        has_room(&self.db, id, self.most_waiting)
     }
 
     /// Reserves a place for one more pull request. The same task gets its own place back,
     /// so a step that was cut off can be repeated.
     pub fn reserve(&mut self, id: i64, branch: &str, commit: &str) -> Result<Publication, String> {
+        let most = self.most_waiting;
         let tx = self.write()?;
         if state(&tx, id)? != Review {
             return Err(format!(
@@ -1403,7 +1422,7 @@ impl Queue {
         if let Some(known) = publication(&tx, id)? {
             return Ok(known);
         }
-        has_room(&tx)?;
+        has_room(&tx, id, most)?;
         tx.execute(
             "INSERT INTO publications (task_id, branch, commit_sha) VALUES (?1, ?2, ?3)",
             params![id, branch, commit],
@@ -1782,6 +1801,7 @@ fn next_task(
     db: &Connection,
     only: Option<i64>,
     worker: Option<(&str, &str)>,
+    most_waiting: usize,
     at: i64,
 ) -> Result<Option<Task>, String> {
     // A result that waits for review counts too: a second change of the same files
@@ -1814,11 +1834,22 @@ fn next_task(
             // A postponed task waits for its time, unless the user named it.
             // It must not hold back the tasks behind it.
             let too_early = only.is_none() && t.not_before.is_some_and(|until| until > at);
+            // Too many results of its project wait for a person already.
+            let full = only.is_none() && results(&busy, &t.project) >= most_waiting;
             only.is_none_or(|id| id == t.id)
                 && busy.iter().find(blocks).is_none()
                 && !waits
                 && !too_early
+                && !full
         }))
+}
+
+/// Results of a project that wait for review, with a pull request or still without one,
+/// because each of them will need a place. This decides whether a new task may start.
+/// Running tasks do not count, so a few more results than allowed can come together.
+pub(crate) fn results(tasks: &[Task], project: &str) -> usize {
+    let waits = |t: &&Task| t.state == Review && t.project == project;
+    tasks.iter().filter(waits).count()
 }
 
 /// The same task with the same contract and worker: the only kind of task a claim may use.
@@ -1840,19 +1871,22 @@ fn clear_reading(db: &Connection, id: i64, commit: &str) -> Result<(), String> {
     .map_err(text)
 }
 
-/// The one place where the limit on waiting pull requests is checked.
-fn has_room(db: &Connection) -> Result<(), String> {
+/// The one place where the limit on waiting pull requests is checked. It counts only places
+/// that are taken, not every proven result as `results` does: else five results without a
+/// pull request would keep each other from getting one.
+fn has_room(db: &Connection, id: i64, most: usize) -> Result<(), String> {
     let waiting: i64 = db
         .query_row(
             "SELECT COUNT(*) FROM publications p JOIN tasks t ON t.id = p.task_id
-             WHERE t.state = 'review'",
-            [],
+             WHERE t.state = 'review'
+               AND t.project_id = (SELECT project_id FROM tasks WHERE id = ?1)",
+            [id],
             |r| r.get(0),
         )
         .map_err(text)?;
-    if waiting >= MAX_WAITING {
+    if waiting >= most as i64 {
         return Err(format!(
-            "{waiting} pull requests already wait for review. Merge or close one first"
+            "{waiting} pull requests already wait for review in this project. Merge or close one first"
         ));
     }
     Ok(())
@@ -2066,6 +2100,17 @@ mod tests {
             started: "x".into(),
         };
         q.claim(None, &owner, |_| Ok(("w".into(), "sha".into())))
+            .unwrap()
+    }
+
+    /// Starts this task, also when its project is full.
+    fn claim_number(q: &mut Queue, id: i64) -> Claim {
+        let owner = Owner {
+            pid: 1,
+            started: "x".into(),
+        };
+        q.claim(Some(id), &owner, |_| Ok(("w".into(), "sha".into())))
+            .unwrap()
             .unwrap()
     }
 
@@ -3045,7 +3090,7 @@ mod tests {
             let key = format!("t{n}");
             ids.push(add(&mut q, &key, &format!("'{key}'"), 2));
             assert!(q.reserve(ids[n], "b", "c").is_err(), "it is not proven yet");
-            let c = claim(&mut q).unwrap();
+            let c = claim_number(&mut q, ids[n]);
             q.step(&c, Checking).unwrap();
             q.finish(&c, &ending(Review)).unwrap();
         }
@@ -3066,7 +3111,7 @@ mod tests {
         for n in 0..6 {
             let key = format!("t{n}");
             ids.push(add(&mut q, &key, &format!("'{key}'"), 2));
-            let c = claim(&mut q).unwrap();
+            let c = claim_number(&mut q, ids[n]);
             q.step(&c, Checking).unwrap();
             q.finish(&c, &ending(Review)).unwrap();
         }
@@ -3074,13 +3119,103 @@ mod tests {
             q.reserve(*id, "b", "c").unwrap();
         }
         assert_eq!(
-            q.has_room().unwrap_err(),
+            q.has_room(ids[5]).unwrap_err(),
             q.reserve(ids[5], "b", "c").unwrap_err()
         );
         q.decide(ids[0], Merged, None).unwrap();
-        assert!(q.has_room().is_ok());
+        assert!(q.has_room(ids[5]).is_ok());
         q.reserve(ids[5], "b", "c").unwrap();
-        assert!(q.has_room().is_err());
+        assert!(q.has_room(ids[5]).is_err());
+    }
+
+    /// A queue whose settings let only two results of a project wait.
+    fn open_for_two() -> (tempfile::TempDir, Queue) {
+        let home = tempfile::tempdir().unwrap();
+        let settings = home.path().join("settings.toml");
+        fs::write(settings, "[work]\nresults_waiting = 2\n").unwrap();
+        let queue = Queue::open(home.path()).unwrap();
+        (home, queue)
+    }
+
+    /// Adds a task to a project and gives its number.
+    fn add_to(q: &mut Queue, project: &str, key: &str) -> i64 {
+        let new = New {
+            project: Path::new(project),
+            source: "test",
+            source_key: key,
+            contract: &contract(&format!("'{key}'")),
+            worker: None,
+            priority: 2,
+        };
+        q.add(&new).unwrap().0
+    }
+
+    fn prove(q: &mut Queue, c: &Claim) {
+        q.step(c, Checking).unwrap();
+        q.finish(c, &ending(Review)).unwrap();
+    }
+
+    #[test]
+    fn a_full_project_starts_nothing_new_until_a_result_is_decided() {
+        let (_home, mut q) = open_for_two();
+        let ids: Vec<i64> = (0..4)
+            .map(|n| add_to(&mut q, "/p", &format!("{n}")))
+            .collect();
+        let first = claim(&mut q).unwrap();
+        prove(&mut q, &first);
+        // One place is free. The result has no pull request yet and counts already.
+        let second = claim(&mut q).unwrap();
+        prove(&mut q, &second);
+        assert!(claim(&mut q).is_none());
+        // Another project has its own places.
+        let other = add_to(&mut q, "/q", "0");
+        assert_eq!(claim(&mut q).unwrap().task.id, other);
+        // A pull request changes nothing, a merge gives the place back.
+        q.reserve(ids[0], "b", "c").unwrap();
+        assert!(claim(&mut q).is_none());
+        q.decide(ids[0], Merged, None).unwrap();
+        assert_eq!(claim(&mut q).unwrap().task.id, ids[2]);
+        // A running task takes no place, so one more may start beside it.
+        assert_eq!(claim(&mut q).unwrap().task.id, ids[3]);
+    }
+
+    #[test]
+    fn a_task_named_by_number_starts_in_a_full_project() {
+        let (_home, mut q) = open_for_two();
+        let ids: Vec<i64> = (0..3)
+            .map(|n| add_to(&mut q, "/p", &format!("{n}")))
+            .collect();
+        for _ in 0..2 {
+            let c = claim(&mut q).unwrap();
+            prove(&mut q, &c);
+        }
+        assert!(claim(&mut q).is_none());
+        assert_eq!(claim_number(&mut q, ids[2]).task.id, ids[2]);
+    }
+
+    #[test]
+    fn results_without_a_pull_request_do_not_keep_each_other_from_one() {
+        let (_home, mut q) = open_for_two();
+        let ids: Vec<i64> = (0..3)
+            .map(|n| add_to(&mut q, "/p", &format!("{n}")))
+            .collect();
+        // Three tasks ran at once, so one more is proven than may wait.
+        let claims: Vec<Claim> = (0..3).map(|_| claim(&mut q).unwrap()).collect();
+        for c in &claims {
+            prove(&mut q, c);
+        }
+        // Another project does not take their places.
+        let other = add_to(&mut q, "/q", "0");
+        let c = claim(&mut q).unwrap();
+        prove(&mut q, &c);
+        q.reserve(other, "b", "c").unwrap();
+        for id in &ids[..2] {
+            q.has_room(*id).unwrap();
+            q.reserve(*id, "b", "c").unwrap();
+        }
+        assert!(q.has_room(ids[2]).is_err());
+        q.decide(ids[0], Merged, None).unwrap();
+        q.reserve(ids[2], "b", "c").unwrap();
     }
 
     #[test]

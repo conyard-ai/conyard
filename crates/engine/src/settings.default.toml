@@ -63,7 +63,8 @@
 # answer_tokens = 4000                 # longest answer of a direct model
 # wait_s = 90                          # longest pause when a provider asks to slow down
 #
-# How much runs at once on this computer. The usual value is a quarter of the processors.
+# How much runs at once on this computer, and how much may wait for you.
 #
 # [work]
-# checks_at_once = 2
+# checks_at_once = 2                   # usually a quarter of the processors
+# results_waiting = 5                  # for each project; then its other tasks hold
