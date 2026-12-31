@@ -252,6 +252,7 @@ fn strip_of<'a>(data: &'a overview::Overview, current: &'a [String]) -> Strip<'a
     let state = |w: &overview::WorkerInfo| match w.state {
         "working" => worker::State::Working,
         "off" => worker::State::Off,
+        "cooling down" => worker::State::CoolingDown,
         _ => worker::State::Idle,
     };
     let tiles = data.workers.iter().zip(current);
@@ -440,5 +441,24 @@ mod tests {
         assert_eq!(task_line(&[9], &areas), "#9");
         assert_eq!(task_line(&[8, 9], &areas), "#8 router, #9");
         assert_eq!(task_line(&[8, 9, 10], &areas), "#8 router, #9, #10");
+    }
+
+    #[test]
+    fn the_strip_maps_a_resting_worker_to_cooling_down() {
+        let data = overview::Overview {
+            cards: Vec::new(),
+            workers: vec![overview::WorkerInfo {
+                name: "w".into(),
+                local: false,
+                own_agent: false,
+                reviews_only: false,
+                state: "cooling down",
+                tasks: Vec::new(),
+            }],
+        };
+        let current = current(&data);
+        let strip = strip_of(&data, &current);
+        assert_eq!(strip.summary, "1 cooling down");
+        assert_eq!(strip.groups[0].chips[0].key, "cooling_down");
     }
 }
