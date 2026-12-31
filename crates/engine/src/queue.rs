@@ -3595,12 +3595,14 @@ mod tests {
         let (_home, mut q) = open();
         let id = add(&mut q, "a", "'a'", 0);
         let c = claim(&mut q).unwrap();
+        q.postpone(&c, "lost", now() - 1, None, None, None, true)
+            .unwrap();
+        let c = claim(&mut q).unwrap();
         q.postpone(&c, "resting", now() + 60, None, None, None, false)
             .unwrap();
-        assert_eq!(q.postponements(id).unwrap(), 0);
-        let kinds: Vec<_> = q.events(id).unwrap().into_iter().map(|e| e.1).collect();
-        assert!(kinds.contains(&"limited".to_string()));
-        assert!(!kinds.contains(&"postponed".to_string()));
+        assert_eq!(q.postponements(id).unwrap(), 1, "neither one more nor none");
+        let last = q.events(id).unwrap().pop().unwrap();
+        assert_eq!((last.1.as_str(), last.2.as_str()), ("limited", "resting"));
     }
 
     #[test]
