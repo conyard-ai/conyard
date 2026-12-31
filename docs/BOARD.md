@@ -32,7 +32,7 @@ Eight columns follow, in this order:
 2. **Queued** — tasks waiting their turn, sorted by priority.
 3. **In progress** — running or checking right now.
 4. **Needs you** — a task asks you a question.
-5. **Code review** — checks passed, no approval yet, and the newest commit was not read yet by a reviewer that is on (one past its end date counts as off). Each card shows its look: a moving work-coloured dot and `NAME reads the code, N min` while it is read, or a still amber dot and `Waits for a reviewer, N min` (`Waits, the reviewer rests` when every reviewer on is cooling down). Locked; it says `No code waits for a review` when empty.
+5. **Code review** — checks passed, no approval yet, and the newest commit was not read yet by a reviewer that is on (one past its end date counts as off). Without a reviewer that is on, the card stands under Ready for you instead. Each card shows its look: a moving work-coloured dot and `NAME reads the code, N min` while it is read, or a still amber dot and `Waits for a reviewer, N min` (`Waits, the reviewer rests` when every reviewer on is cooling down). Locked; it says `No code waits for a review` when empty.
 6. **Ready for you** — proven work with a pull request to look at; where a reviewer is on, it has read the newest commit, with or without findings. A new commit sends the card back to Code review by itself.
 7. **Approved** — a person approved the pull request; ready to merge. An approved card stays here even while a new commit waits for review.
 8. **Done** — merged work, newest first. Older merged tasks fold away, and a note says how many more are in the archive. Rejected and cancelled tasks fold away too.
