@@ -10,7 +10,7 @@ use crate::{
 };
 use serde_json::Value;
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     ffi::OsStr,
     fs,
     path::{Path, PathBuf},
@@ -736,38 +736,35 @@ pub fn sync_changes(queue: &mut Queue) -> Result<SyncChanges, String> {
         found.errors.push(why);
         Vec::new()
     });
-    // Whether the newest code of each project is here. Asked once, also when it failed.
-    let mut fetched: HashMap<String, bool> = HashMap::new();
+    let mut done: BTreeMap<String, Vec<i64>> = BTreeMap::new();
     for (project, number) in awaited {
         match look_at_issue(&project, number) {
-            Ok(true) => {
-                // The next task must start from the code that closed the issue.
-                let here = *fetched.entry(project.clone()).or_insert_with(|| {
-                    fetch_origin(Path::new(&project))
-                        .map_err(|why| {
-                            let why = format!("Issue {number} could not be read: {why}");
-                            found.errors.push(why);
-                        })
-                        .is_ok()
-                });
-                if !here {
-                    continue;
-                }
-                match queue.record_done_issue(&project, number) {
-                    Ok(()) => found.done_issues.push(number),
-                    // An error of our own database ends it, as with the tasks above.
-                    Err(why) => {
-                        found
-                            .errors
-                            .push(format!("Issue {number} could not be read: {why}"));
-                        break;
-                    }
-                }
-            }
+            Ok(true) => done.entry(project).or_default().push(number),
             Ok(false) => {}
             Err(why) => found
                 .errors
                 .push(format!("Issue {number} could not be read: {why}")),
+        }
+    }
+    'projects: for (project, numbers) in done {
+        // The next task must start from the code that closed the issues. So it is fetched after
+        // all of them were asked about, once for each project.
+        if let Err(why) = fetch_origin(Path::new(&project)) {
+            for number in numbers {
+                let why = format!("Issue {number} is done, but its code is not here yet: {why}");
+                found.errors.push(why);
+            }
+            continue;
+        }
+        for number in numbers {
+            if let Err(why) = queue.record_done_issue(&project, number) {
+                // An error of our own database ends it, as with the tasks above.
+                found
+                    .errors
+                    .push(format!("Issue {number} could not be read: {why}"));
+                break 'projects;
+            }
+            found.done_issues.push(number);
         }
     }
     Ok(found)
