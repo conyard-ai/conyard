@@ -62,9 +62,9 @@ pub fn left(headers: &[(String, String)], now: i64) -> Left {
 /// When a provider that refused because its plan is used up works again, in Unix seconds.
 ///
 /// `retry-after` is its own answer to that. Without it the limit with nothing left counts,
-/// and with two of them the later one; its time may be unknown. When no header says which limit is used up, the
-/// earliest reset is taken: asking too early costs one refusal, waiting for the wrong
-/// limit could cost days.
+/// and with two of them the later one. If a used-up limit names no time, the answer is
+/// unknown. When no header says which limit is used up, the earliest reset is taken: asking
+/// too early costs one refusal, waiting for the wrong limit could cost days.
 pub fn works_again_at(headers: &[(String, String)], now: i64) -> Option<i64> {
     let only = |names: &[&str]| {
         let wanted = |key: &str| names.iter().any(|name| key.eq_ignore_ascii_case(name));
@@ -81,11 +81,8 @@ pub fn works_again_at(headers: &[(String, String)], now: i64) -> Option<i64> {
     ];
     let used_up = |(rest, _): &&(Option<u64>, Option<i64>)| *rest == Some(0);
     if limits.iter().any(|limit| used_up(&limit)) {
-        return limits
-            .iter()
-            .filter(used_up)
-            .filter_map(|(_, at)| *at)
-            .max();
+        let times: Option<Vec<i64>> = limits.iter().filter(used_up).map(|(_, at)| *at).collect();
+        return times?.into_iter().max();
     }
     limits.iter().filter_map(|(_, at)| *at).min()
 }
@@ -1080,6 +1077,8 @@ mod tests {
                 vec![requests, tokens, none(t), ("Retry-After", "60")],
                 Some(1_060),
             ),
+            // The limit without a time may be the later one.
+            (vec![requests, none(r), none(t)], None),
             // The time of another limit says nothing about this one.
             (vec![none(r), tokens], None),
         ] {
