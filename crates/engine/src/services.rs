@@ -145,6 +145,8 @@ mod tests {
         save(path, check.clone()).unwrap();
         save(path, board.clone()).unwrap();
         forget(path, &check).unwrap();
+        // Looked at before `read`, which would clean up as well.
+        assert!(!file(path, 11).exists() && file(path, 22).exists());
         assert_eq!(read(path, now(&[(22, "start two")])), vec![board.clone()]);
         forget(path, &check).unwrap();
         forget(path, &board).unwrap();
