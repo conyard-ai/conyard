@@ -339,32 +339,25 @@ pub fn builders(
     out
 }
 
-fn spaces_then_brace(rest: &str) -> bool {
-    let spaces = rest.len() - rest.trim_start_matches([' ', '\t']).len();
-    spaces > 0 && rest[spaces..].starts_with('{')
-}
-
-/// Whether one line builds `name` rather than defining, implementing or returning it.
+/// Whether one line builds `name`, or takes it apart, which a new field breaks as well. Each
+/// place where the name stands before a brace is looked at on its own.
 fn builds(line: &str, name: &str) -> bool {
     let trimmed = line.trim_start();
     if trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*') {
         return false;
     }
-    let arrow = format!("-> {name}");
-    if contains_word(line, &format!("struct {name}"))
-        || contains_word(line, "impl")
-        || contains_word(line, &format!("for {name}"))
-        || contains_word(line, "-> Self")
-        || line.match_indices(&arrow).any(|(i, _)| {
-            !line[..i].chars().next_back().is_some_and(is_word)
-                && spaces_then_brace(&line[i + arrow.len()..])
-        })
-    {
-        return false;
-    }
-    line.match_indices(name).any(|(i, _)| {
-        !line[..i].chars().next_back().is_some_and(is_word)
-            && spaces_then_brace(&line[i + name.len()..])
+    line.match_indices(name).any(|(at, _)| {
+        let before = &line[..at];
+        let after = line[at + name.len()..].trim_start_matches([' ', '\t']);
+        let ends = before.trim_end();
+        // Its definition, the block of an `impl`, and the type that a function returns.
+        let defines = ends.ends_with("->")
+            || ends
+                .rsplit(|c: char| !is_word(c))
+                .next()
+                .is_some_and(|word| matches!(word, "struct" | "for" | "impl"))
+            || (trimmed.starts_with("impl") && !before.contains('{'));
+        after.starts_with('{') && !before.chars().next_back().is_some_and(is_word) && !defines
     })
 }
 
@@ -633,9 +626,21 @@ mod tests {
                 ("src/d.rs", "// WidgetKind { x: 1 }"),
                 ("allowed/skip.rs", "WidgetKind { x: 2 }"),
                 ("src/e.rs", "GadgetKind { }"),
+                ("src/f.rs", "WidgetKind{x: 1}"),
+                ("src/g.rs", "fn new() -> Self { WidgetKind { x: 0 } }"),
+                ("src/h.rs", "fn f() -> WidgetKind { WidgetKind { x: 1 } }"),
+                ("src/i.rs", "fn f(a: impl Fn()) { WidgetKind { x: 1 }; }"),
+                ("src/j.rs", "impl<T> WidgetKind { }"),
             ],
         );
-        assert_eq!(got, vec![want_built("WidgetKind", &["src/a.rs"], 0)]);
+        assert_eq!(
+            got,
+            vec![want_built(
+                "WidgetKind",
+                &["src/a.rs", "src/f.rs", "src/g.rs", "src/h.rs", "src/i.rs"],
+                0
+            )]
+        );
     }
 
     #[test]
