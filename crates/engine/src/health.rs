@@ -7,7 +7,7 @@ use crate::{
     queue::{Queue, State},
     services,
     settings::Settings,
-    work,
+    story, work,
 };
 use std::{
     collections::HashMap,
@@ -35,6 +35,10 @@ pub const MIN_FREE_BYTES: u64 = 5 * 1024 * 1024 * 1024;
 const WORKERS: &str = "The state of the workers";
 /// One gigabyte, for the words shown to a person.
 const GB: u64 = 1024 * 1024 * 1024;
+/// Most tasks waiting for an answer that get a line of their own.
+const MAX_NAMED_WAITING: usize = 3;
+/// Longest reason shown for a task waiting for an answer, including `…`.
+const REASON_MAX: usize = 120;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mark {
@@ -43,12 +47,14 @@ pub enum Mark {
     Unknown,
 }
 
-/// One checked fact, and what to do about it.
+/// One checked fact, or several of the same kind, and what to do about it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Line {
     pub mark: Mark,
     pub what: String,
     pub next: Option<String>,
+    /// How many facts the line stands for.
+    pub count: usize,
 }
 
 /// A running Conyard program.
@@ -82,6 +88,8 @@ pub struct Worker {
 pub struct Task {
     pub id: i64,
     pub state: State,
+    /// Why the task stopped and waits for an answer.
+    pub reason: Option<String>,
     /// Seconds since the running attempt last gave a sign of life.
     pub sign_of_life: Option<u64>,
     pub has_pr: bool,
@@ -107,6 +115,7 @@ fn line(mark: Mark, what: impl Into<String>, next: Option<String>) -> Line {
         mark,
         what: what.into(),
         next,
+        count: 1,
     }
 }
 fn fine(what: impl Into<String>) -> Line {
@@ -142,6 +151,19 @@ fn start_command(w: &Worker) -> String {
     } else {
         format!("Run: conyard work --watch --only {}", w.name)
     }
+}
+/// The first line of a reason, cleaned and short enough for one health line.
+fn short_reason(reason: Option<&str>) -> Option<String> {
+    let plain = story::plain(reason?);
+    let line = plain.lines().next()?.trim();
+    if line.is_empty() {
+        return None;
+    }
+    if line.chars().count() <= REASON_MAX {
+        return Some(line.to_string());
+    }
+    let cut: String = line.chars().take(REASON_MAX - 1).collect();
+    Some(format!("{}…", cut.trim_end()))
 }
 
 /// One line per checked fact, in the order of the rules.
@@ -199,7 +221,10 @@ pub fn lines(facts: &Facts) -> Vec<Line> {
         if t.state == State::Review {
             match t.proven {
                 None => out.push(unknown(format!("Proof of task {}", t.id))),
-                Some(_) if t.has_pr => out.push(fine(format!("Task {} has a pull request", t.id))),
+                Some(_) if t.has_pr => out.push(fine(format!(
+                    "Task {} has a pull request that waits for a merge",
+                    t.id
+                ))),
                 Some(s) if s > MAX_PROVEN_WITHOUT_PR_S => out.push(problem(
                     format!(
                         "Task {} has been proven without a pull request for {}",
@@ -211,6 +236,35 @@ pub fn lines(facts: &Facts) -> Vec<Line> {
                 Some(_) => out.push(fine(format!("Task {} waits for its pull request", t.id))),
             }
         }
+    }
+
+    let mut waiting: Vec<_> = facts
+        .tasks
+        .iter()
+        .filter(|t| t.state == State::NeedsYou)
+        .collect();
+    waiting.sort_by_key(|t| t.id);
+    for t in waiting.iter().take(MAX_NAMED_WAITING) {
+        let what = match short_reason(t.reason.as_deref()) {
+            Some(reason) => format!("Task {} waits for your answer: {reason}", t.id),
+            None => format!("Task {} waits for your answer", t.id),
+        };
+        out.push(problem(
+            what,
+            format!("Read it with: conyard show {}", t.id),
+        ));
+    }
+    let more = waiting.len().saturating_sub(MAX_NAMED_WAITING);
+    if more > 0 {
+        let what = if more == 1 {
+            "1 more task waits for your answer".into()
+        } else {
+            format!("{more} more tasks wait for your answer")
+        };
+        out.push(Line {
+            count: more,
+            ..problem(what, "See them with: conyard list")
+        });
     }
 
     out.extend(facts.unread.iter().map(|part| unknown(*part)));
@@ -233,14 +287,18 @@ pub fn lines(facts: &Facts) -> Vec<Line> {
     out
 }
 
-/// The single line on top: all well, how many need a person, or not all checked.
+/// The single line on top: all well, how many problems, or not all checked.
 pub fn top(lines: &[Line]) -> Line {
-    let problems = lines.iter().filter(|l| l.mark == Mark::Problem).count();
+    let problems: usize = lines
+        .iter()
+        .filter(|l| l.mark == Mark::Problem)
+        .map(|l| l.count)
+        .sum();
     if problems > 0 {
         let what = if problems == 1 {
-            "1 needs a person".into()
+            "1 problem".into()
         } else {
-            format!("{problems} need a person")
+            format!("{problems} problems")
         };
         return line(Mark::Problem, what, None);
     }
@@ -364,6 +422,7 @@ fn tasks(conyard_home: &Path, now: i64) -> Vec<Task> {
         .map(|card| Task {
             id: card.id,
             state: card.state,
+            reason: card.reason,
             sign_of_life: work::newest_run(conyard_home, card.id)
                 .and_then(|dir| fs::metadata(dir.join("events.jsonl")).ok())
                 .and_then(|m| m.modified().ok())
@@ -484,6 +543,7 @@ mod tests {
         Task {
             id,
             state,
+            reason: None,
             sign_of_life: None,
             has_pr: false,
             proven: None,
@@ -657,6 +717,90 @@ mod tests {
     }
 
     #[test]
+    fn a_task_waiting_for_an_answer_is_a_problem_with_its_reason() {
+        let mut f = facts();
+        let mut t = task(7, State::NeedsYou);
+        t.reason = Some("\u{1b}[31mWhich model?\u{1b}[0m\t\x07\nsecond line".into());
+        f.tasks = vec![t.clone(), task(9, State::NeedsYou)];
+        let got = lines(&f);
+        check(
+            &got,
+            "Task 7 waits for your answer: Which model?",
+            Mark::Problem,
+            Some("Read it with: conyard show 7"),
+        );
+        check(
+            &got,
+            "Task 9 waits for your answer",
+            Mark::Problem,
+            Some("Read it with: conyard show 9"),
+        );
+        // Nothing stands behind the reason: no second line and no rest of a colour code.
+        let what = |got: &[Line]| find(got, "Task 7").unwrap().what.clone();
+        assert_eq!(what(&got), "Task 7 waits for your answer: Which model?");
+        assert_eq!(top(&got), line(Mark::Problem, "2 problems", None));
+
+        t.reason = Some("x".repeat(REASON_MAX + 10));
+        f.tasks = vec![t];
+        let cut = "x".repeat(REASON_MAX - 1);
+        let got = lines(&f);
+        assert_eq!(what(&got), format!("Task 7 waits for your answer: {cut}…"));
+    }
+
+    #[test]
+    fn at_most_three_waiting_tasks_get_a_line_of_their_own() {
+        let mut f = facts();
+        f.tasks = [9, 2, 5, 7, 3]
+            .into_iter()
+            .map(|id| task(id, State::NeedsYou))
+            .collect();
+        let got = lines(&f);
+        let named: Vec<_> = got
+            .iter()
+            .filter(|l| l.what.starts_with("Task ") && l.what.contains("waits for your answer"))
+            .collect();
+        assert_eq!(named.len(), 3);
+        for (l, id) in named.iter().zip([2, 3, 5]) {
+            assert_eq!(l.what, format!("Task {id} waits for your answer"));
+            assert_eq!(
+                l.next.as_deref(),
+                Some(format!("Read it with: conyard show {id}").as_str())
+            );
+        }
+        check(
+            &got,
+            "2 more tasks wait for your answer",
+            Mark::Problem,
+            Some("See them with: conyard list"),
+        );
+        assert_eq!(top(&got), line(Mark::Problem, "5 problems", None));
+        f.tasks.pop();
+        check(
+            &lines(&f),
+            "1 more task waits for your answer",
+            Mark::Problem,
+            Some("See them with: conyard list"),
+        );
+    }
+
+    #[test]
+    fn a_task_in_review_with_a_pull_request_waits_for_a_merge() {
+        let mut f = facts();
+        let mut t = task(4, State::Review);
+        t.proven = Some(10);
+        t.has_pr = true;
+        f.tasks = vec![t, task(5, State::NeedsYou)];
+        let got = lines(&f);
+        check(
+            &got,
+            "Task 4 has a pull request that waits for a merge",
+            Mark::Fine,
+            None,
+        );
+        assert_eq!(top(&got), line(Mark::Problem, "1 problem", None));
+    }
+
+    #[test]
     fn disk_space_is_a_problem_below_five_gigabytes() {
         let mut f = facts();
         check(&lines(&f), "disk space", Mark::Fine, None);
@@ -695,11 +839,11 @@ mod tests {
         assert_eq!(top(std::slice::from_ref(&ok)), fine("All is well"));
         assert_eq!(
             top(&[ok.clone(), bad.clone()]),
-            line(Mark::Problem, "1 needs a person", None)
+            line(Mark::Problem, "1 problem", None)
         );
         assert_eq!(
             top(&[bad.clone(), bad, missing.clone()]),
-            line(Mark::Problem, "2 need a person", None)
+            line(Mark::Problem, "2 problems", None)
         );
         assert_eq!(
             top(&[ok, missing]),
