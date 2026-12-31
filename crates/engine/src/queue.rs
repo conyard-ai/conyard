@@ -301,6 +301,7 @@ pub struct Unfinished {
     pub n: i64,
     pub base_sha: String,
     pub owner: Owner,
+    pub lease_until: i64,
     pub lease_over: bool,
     /// Already marked as interrupted, but its task was not put back yet.
     pub marked: bool,
@@ -1174,6 +1175,7 @@ impl Queue {
                         pid: r.get(4)?,
                         started: r.get(5)?,
                     },
+                    lease_until: r.get(6)?,
                     lease_over: r.get::<_, i64>(6)? < now(),
                     marked: r.get(7)?,
                 })
@@ -1183,14 +1185,15 @@ impl Queue {
     }
 
     /// First marks a dead attempt, so its late result can no longer count.
-    /// False when someone else was faster.
-    pub fn mark_interrupted(&mut self, attempt: i64) -> Result<bool, String> {
+    /// False when someone else was faster, or when its owner renewed the lease after it
+    /// was looked at: then the owner lives, and the attempt stays its own.
+    pub fn mark_interrupted(&mut self, attempt: i64, lease_until: i64) -> Result<bool, String> {
         let tx = self.write()?;
         let changed = tx
             .execute(
                 "UPDATE attempts SET state = 'interrupted', ended_at = ?1
-                 WHERE id = ?2 AND state = 'running'",
-                params![now(), attempt],
+                 WHERE id = ?2 AND state = 'running' AND lease_until = ?3",
+                params![now(), attempt, lease_until],
             )
             .map_err(text)?;
         tx.commit().map_err(text)?;
@@ -2576,8 +2579,8 @@ mod tests {
         let (_home, mut q) = open();
         let id = add(&mut q, "a", "'a'", 2);
         let first = claim(&mut q).unwrap();
-        assert!(q.mark_interrupted(first.attempt).unwrap());
-        assert!(!q.mark_interrupted(first.attempt).unwrap());
+        assert!(mark(&mut q, first.attempt));
+        assert!(!mark(&mut q, first.attempt));
         q.after_interruption(id, first.attempt, None).unwrap();
         let second = claim(&mut q).unwrap();
         assert_eq!(second.n, 2);
@@ -2599,7 +2602,7 @@ mod tests {
         let (_home, mut q) = open();
         add(&mut q, "a", "'a'", 2);
         let c = claim(&mut q).unwrap();
-        q.mark_interrupted(c.attempt).unwrap();
+        mark(&mut q, c.attempt);
         assert!(q.unfinished().unwrap()[0].marked);
     }
 
@@ -3065,7 +3068,7 @@ mod tests {
         let (_home, mut q) = open();
         let id = add(&mut q, "a", "'a'", 0);
         let first = claim(&mut q).unwrap();
-        q.mark_interrupted(first.attempt).unwrap();
+        mark(&mut q, first.attempt);
         q.after_interruption(id, first.attempt, None).unwrap();
         let second = claim(&mut q).unwrap();
         assert_eq!(second.n, 2);
@@ -3368,5 +3371,30 @@ mod tests {
                 .count();
             assert!(old_copies >= 1, "no copy of the old version is left");
         }
+    }
+
+    /// Marks an attempt with the lease it has right now.
+    fn mark(q: &mut Queue, attempt: i64) -> bool {
+        let found = q.unfinished().unwrap();
+        let lease = found
+            .iter()
+            .find(|u| u.attempt == attempt)
+            .map_or(0, |u| u.lease_until);
+        q.mark_interrupted(attempt, lease).unwrap()
+    }
+
+    #[test]
+    fn an_attempt_renewed_after_the_look_is_not_marked() {
+        let (_home, mut q) = open();
+        add(&mut q, "a", "'a'", 0);
+        let c = claim(&mut q).unwrap();
+        q.db.execute("UPDATE attempts SET lease_until = 5", [])
+            .unwrap();
+        let seen = q.unfinished().unwrap().remove(0);
+        assert!(seen.lease_over && seen.lease_until == 5);
+        q.renew(&c).unwrap();
+        assert!(!q.mark_interrupted(c.attempt, seen.lease_until).unwrap());
+        q.step(&c, Checking).unwrap();
+        assert!(mark(&mut q, c.attempt));
     }
 }

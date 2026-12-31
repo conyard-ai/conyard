@@ -183,15 +183,37 @@ impl Drop for Executing {
     }
 }
 
+/// How long a live owner's expired lease must stay expired in this process's
+/// steady time before recovery takes it over. `Instant` stands still during sleep,
+/// so a lease that ran out while the Mac slept does not count as old right away.
+const LEASE_GRACE: Duration = Duration::from_secs(LEASE_S as u64);
+
+/// A lease that was seen over: until when it lasted, and since when it is seen. The first
+/// part tells it from a later lease of the same attempt that ran out as well, for example
+/// in a second sleep while this process was busy and did not look.
+type Seen = (i64, Instant);
+
 /// Whether recovery may take over an unfinished attempt. `alive` is whether the
-/// recorded owner still runs, `pid` is this process, and `active` are the attempts
-/// this process is executing right now. Pure: no files, no state.
-fn should_recover(u: &Unfinished, alive: bool, pid: u32, active: &HashSet<i64>) -> bool {
+/// recorded owner still runs, `pid` is this process, `active` are the attempts
+/// this process is executing right now, `over` is when this process first saw the
+/// lease over, and `now` is this process's steady clock. Pure: no files, no state.
+fn should_recover(
+    u: &Unfinished,
+    alive: bool,
+    pid: u32,
+    active: &HashSet<i64>,
+    over: Option<Instant>,
+    now: Instant,
+) -> bool {
     let mine = u.owner.pid == pid;
     if mine && active.contains(&u.attempt) {
         return false;
     }
-    u.marked || mine || !alive || u.lease_over
+    u.marked
+        || mine
+        || !alive
+        || (u.lease_over
+            && over.is_some_and(|since| now.saturating_duration_since(since) >= LEASE_GRACE))
 }
 
 fn unix_now() -> i64 {
@@ -428,6 +450,7 @@ fn work_loop(
     let mut asked = Instant::now();
     let mut errors = Backoff::new();
     let mut said = HashMap::new();
+    let mut over = HashMap::new();
     let mut sync_error: Option<String> = None;
     if publish {
         publish_proven(place, queue, &mut said, |line| println!("{line}"))?;
@@ -467,7 +490,7 @@ fn work_loop(
                 pause(wait);
             }
         }
-        recover(place, queue)?;
+        recover(place, queue, &mut over)?;
         if publish {
             publish_proven(place, queue, &mut said, |line| println!("{line}"))?;
         }
@@ -552,7 +575,8 @@ pub fn ready(place: &Place) -> Result<Queue, String> {
     .map_err(|e| format!("cannot listen for Ctrl-C: {e}"))?;
     place.locks_hold()?;
     let mut queue = Queue::open(&place.conyard_home)?;
-    recover(place, &mut queue)?;
+    let mut over = HashMap::new();
+    recover(place, &mut queue, &mut over)?;
     retire_runs(place, &queue)?;
     retire_work(place, |pid| process::started(pid).is_some())?;
     Ok(queue)
@@ -1042,24 +1066,46 @@ fn keep_alive_clocks(
 
 /// Finds attempts whose Conyard is gone, or whose result this process could not
 /// save, and makes their tasks ready to run again.
-fn recover(place: &Place, queue: &mut Queue) -> Result<(), String> {
-    recover_with(place, queue, process::started)
+fn recover(place: &Place, queue: &mut Queue, over: &mut HashMap<i64, Seen>) -> Result<(), String> {
+    recover_with(place, queue, process::started, over)
 }
 
 /// The same recovery with an injected way to read a process start time.
+/// `over` remembers since when this process saw each attempt's lease over.
 fn recover_with(
     place: &Place,
     queue: &mut Queue,
     started: impl Fn(u32) -> Option<String>,
+    over: &mut HashMap<i64, Seen>,
 ) -> Result<(), String> {
+    let now = Instant::now();
     let active = executing().lock().unwrap_or_else(|e| e.into_inner());
-    for u in queue.unfinished()? {
+    let unfinished = queue.unfinished()?;
+    let seen: HashSet<i64> = unfinished.iter().map(|u| u.attempt).collect();
+    over.retain(|attempt, _| seen.contains(attempt));
+    for u in unfinished {
         let alive = started(u.owner.pid).as_ref() == Some(&u.owner.started);
-        if !should_recover(&u, alive, std::process::id(), &active) {
+        if u.lease_over && alive {
+            let seen = over.entry(u.attempt).or_insert((u.lease_until, now));
+            if seen.0 != u.lease_until {
+                *seen = (u.lease_until, now);
+            }
+        } else {
+            over.remove(&u.attempt);
+        }
+        if !should_recover(
+            &u,
+            alive,
+            std::process::id(),
+            &active,
+            over.get(&u.attempt).map(|seen| seen.1),
+            now,
+        ) {
             continue;
         }
+        over.remove(&u.attempt);
         // First the database, so that a late result cannot count any more.
-        if !u.marked && !queue.mark_interrupted(u.attempt)? {
+        if !u.marked && !queue.mark_interrupted(u.attempt, u.lease_until)? {
             continue;
         }
         let run_dir = place.run_dir(u.task, u.n);
@@ -2792,14 +2838,14 @@ mod tests {
 
         // While this process executes the attempt, recovery leaves it alone.
         let active = Executing::start(c.attempt);
-        recover_with(&f.place, &mut f.queue, live_own).unwrap();
+        recover_with(&f.place, &mut f.queue, live_own, &mut HashMap::new()).unwrap();
         assert_eq!(f.queue.task(id).unwrap().state, State::Running);
         assert_eq!(attempt_state(&f, id, 1), "running");
         drop(active);
 
         // Once it is not executing, recovery interrupts it and the task runs again.
         query_only(&mut f.queue, false);
-        recover_with(&f.place, &mut f.queue, live_own).unwrap();
+        recover_with(&f.place, &mut f.queue, live_own, &mut HashMap::new()).unwrap();
         assert_eq!(f.queue.task(id).unwrap().state, State::Queued);
         assert_eq!(attempt_state(&f, id, 1), "interrupted");
         let again = f
@@ -2834,7 +2880,7 @@ mod tests {
         );
         assert!(pauses.is_empty(), "cancelled is not a failed save");
         assert_eq!(f.queue.task(id).unwrap().state, State::Cancelled);
-        recover_with(&f.place, &mut f.queue, live_own).unwrap();
+        recover_with(&f.place, &mut f.queue, live_own, &mut HashMap::new()).unwrap();
         assert_eq!(f.queue.task(id).unwrap().state, State::Cancelled);
         assert!(
             f.queue
@@ -2868,13 +2914,171 @@ mod tests {
                 n: 1,
                 base_sha: "sha".into(),
                 owner: owner.clone(),
+                lease_until: 0,
                 lease_over,
                 marked,
             };
-            assert_eq!(should_recover(&u, alive, pid, busy), want);
+            assert_eq!(
+                should_recover(
+                    &u,
+                    alive,
+                    pid,
+                    busy,
+                    Some(Instant::now()),
+                    Instant::now() + LEASE_GRACE
+                ),
+                want
+            );
         }
         assert!(!cannot_save("attempt 1 of task 2 no longer counts"));
         assert!(cannot_save("the task database failed: database is locked"));
+    }
+
+    /// Makes an attempt's lease expired without waiting for real time.
+    fn expire_lease(f: &Fixture) {
+        f.queue
+            .db
+            .execute("UPDATE attempts SET lease_until = 0", [])
+            .unwrap();
+    }
+
+    #[test]
+    fn a_live_owner_needs_its_over_lease_seen_for_lease_s() {
+        let pid = std::process::id();
+        let other = Owner {
+            pid: 1,
+            started: "x".into(),
+        };
+        let none = HashSet::new();
+        let now = Instant::now();
+        let grace = Duration::from_secs(LEASE_S as u64);
+        for (alive, lease_over, marked, seen, want) in [
+            (false, true, false, None, true),
+            (true, true, false, None, false),
+            (true, true, false, Some(now), false),
+            (
+                true,
+                true,
+                false,
+                Some(now - grace + Duration::from_secs(1)),
+                false,
+            ),
+            (true, true, false, Some(now - grace), true),
+            (true, true, true, None, true),
+            (true, false, false, Some(now - grace), false),
+        ] {
+            let u = Unfinished {
+                task: 1,
+                attempt: 7,
+                n: 1,
+                base_sha: "sha".into(),
+                owner: other.clone(),
+                lease_until: 0,
+                lease_over,
+                marked,
+            };
+            assert_eq!(should_recover(&u, alive, pid, &none, seen, now), want);
+        }
+    }
+
+    #[test]
+    fn recovery_takes_a_live_owners_lease_only_after_the_grace() {
+        let mut f = Fixture::new();
+        let id = f.add("over lease");
+        let c = f.claim(id);
+        expire_lease(&f);
+        let mut over = HashMap::new();
+        recover_with(&f.place, &mut f.queue, live_own, &mut over).unwrap();
+        assert_eq!(
+            over.len(),
+            1,
+            "recovery remembers when it saw the lease over"
+        );
+        assert_eq!(f.queue.task(id).unwrap().state, State::Running);
+
+        let (lease, seen) = over.get(&c.attempt).copied().unwrap();
+        over.insert(
+            c.attempt,
+            (lease, seen - Duration::from_secs(LEASE_S as u64)),
+        );
+        recover_with(&f.place, &mut f.queue, live_own, &mut over).unwrap();
+        assert_eq!(f.queue.task(id).unwrap().state, State::Queued);
+        assert_eq!(attempt_state(&f, id, 1), "interrupted");
+        assert!(over.is_empty(), "a recovered attempt is forgotten");
+    }
+
+    #[test]
+    fn a_renewed_or_gone_attempt_is_forgotten() {
+        let mut f = Fixture::new();
+        let id = f.add("renewed");
+        let c = f.claim(id);
+        expire_lease(&f);
+        let mut over = HashMap::new();
+        recover_with(&f.place, &mut f.queue, live_own, &mut over).unwrap();
+        assert_eq!(over.len(), 1);
+
+        f.queue.renew(&c).unwrap();
+        recover_with(&f.place, &mut f.queue, live_own, &mut over).unwrap();
+        assert!(over.is_empty(), "a renewed lease is forgotten");
+
+        // Running out again starts a fresh grace.
+        expire_lease(&f);
+        recover_with(&f.place, &mut f.queue, live_own, &mut over).unwrap();
+        assert_eq!(over.len(), 1);
+        assert_eq!(f.queue.task(id).unwrap().state, State::Running);
+
+        f.queue.renew(&c).unwrap();
+        f.queue
+            .finish(
+                &c,
+                &Ending {
+                    state: State::NeedsYou,
+                    reason: None,
+                    session: None,
+                    patch: None,
+                    tokens_in: 0,
+                    tokens_out: 0,
+                },
+            )
+            .unwrap();
+        recover_with(&f.place, &mut f.queue, live_own, &mut over).unwrap();
+        assert!(over.is_empty(), "an attempt that ended is forgotten");
+    }
+
+    #[test]
+    fn a_second_sleep_that_nobody_watched_starts_the_grace_again() {
+        let mut f = Fixture::new();
+        let id = f.add("two sleeps");
+        let c = f.claim(id);
+        let expire = |f: &Fixture, at: i64| {
+            let sql = "UPDATE attempts SET lease_until = ?1";
+            f.queue.db.execute(sql, [at]).unwrap();
+        };
+        let mut over = HashMap::new();
+        expire(&f, 100);
+        recover_with(&f.place, &mut f.queue, live_own, &mut over).unwrap();
+        // Then this process was busy for long. Meanwhile the owner renewed its lease, and
+        // the computer slept again.
+        let long_ago = Instant::now() - LEASE_GRACE;
+        over.insert(c.attempt, (100, long_ago));
+        expire(&f, 200);
+        recover_with(&f.place, &mut f.queue, live_own, &mut over).unwrap();
+        assert_eq!(f.queue.task(id).unwrap().state, State::Running);
+        assert_eq!(over.get(&c.attempt).unwrap().0, 200);
+        assert!(over.get(&c.attempt).unwrap().1 > long_ago);
+    }
+
+    #[test]
+    fn a_dead_owner_is_taken_at_once() {
+        let mut f = Fixture::new();
+        let id = f.add("dead owner");
+        f.claim(id);
+        expire_lease(&f);
+        let mut over = HashMap::new();
+        recover_with(&f.place, &mut f.queue, |_| None, &mut over).unwrap();
+        assert_eq!(f.queue.task(id).unwrap().state, State::Queued);
+        assert_eq!(attempt_state(&f, id, 1), "interrupted");
+        assert!(over.is_empty());
     }
 
     /// Runs keep_alive with a clock that moves `tick_s` seconds per look, and ends
