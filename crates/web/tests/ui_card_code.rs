@@ -50,6 +50,7 @@ fn card(goal: &str) -> overview::Card {
         labels: Vec::new(),
         waits: None,
         code_review: None,
+        reading: None,
     }
 }
 

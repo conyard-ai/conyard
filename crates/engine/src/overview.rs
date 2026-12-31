@@ -7,6 +7,7 @@ pub mod tail;
 use crate::{
     check,
     limits::Limits,
+    process,
     queue::{self, Queue},
     settings::{self, Settings},
     waits, work,
@@ -62,6 +63,8 @@ pub struct Card {
     pub waits: Option<waits::Reason>,
     /// Whether the code review has read the newest commit of the pull request.
     pub code_review: Option<queue::CodeReview>,
+    /// Who reads that commit now, and the Unix second of the start. Only while it still runs.
+    pub reading: Option<(String, i64)>,
 }
 
 #[derive(Debug, Clone)]
@@ -87,6 +90,20 @@ pub struct Overview {
     pub workers: Vec<WorkerInfo>,
     /// One line for each project whose main branch fails its checks (docs/BOARD.md).
     pub broken: Vec<String>,
+}
+
+impl Overview {
+    /// True when a card still waits for a code review: in review, not approved,
+    /// the newest commit unread, and a worker that only reviews is on.
+    pub fn waits_for_code_review(&self, card: &Card) -> bool {
+        card.state == queue::State::Review
+            && card.review != Some(queue::Review::Approved)
+            && card.code_review == Some(queue::CodeReview::Waiting)
+            && self
+                .workers
+                .iter()
+                .any(|w| w.reviews_only && w.state != "off")
+    }
 }
 
 /// Reads what the board shows, without changing any file or task state.
@@ -214,6 +231,16 @@ fn read_settings(conyard_home: &Path) -> Settings {
         .unwrap_or_default()
 }
 
+/// Reads a recorded code review only while its process still runs. Pure: time and
+/// process state come from the caller, so tests need no real process.
+fn reading(
+    r: Option<&queue::Reading>,
+    started: impl Fn(u32) -> Option<String>,
+) -> Option<(String, i64)> {
+    let r = r?;
+    (started(r.pid) == Some(r.started.clone())).then(|| (r.by.clone(), r.since))
+}
+
 fn card(
     conyard_home: &Path,
     queue: Option<&Queue>,
@@ -305,6 +332,7 @@ fn card(
         labels: s.labels,
         waits: wait,
         code_review: s.code_review,
+        reading: reading(s.reading.as_ref(), process::started),
     }
 }
 
@@ -727,6 +755,7 @@ mod tests {
             labels: Vec::new(),
             waits: None,
             code_review: None,
+            reading: None,
         };
         let cards = vec![
             card(10, queue::State::Running, Some("w")),
@@ -981,6 +1010,99 @@ mod tests {
             card(view.cards.iter().find(|c| c.id == id).unwrap()),
             (true, Some(queue::CodeReview::Waiting))
         );
+    }
+
+    #[test]
+    fn reading_lasts_only_while_its_process_runs() {
+        let r = queue::Reading {
+            by: "alice".into(),
+            since: 1000,
+            pid: 42,
+            started: "42@1000".into(),
+        };
+        assert_eq!(
+            reading(Some(&r), |_| Some("42@1000".into())),
+            Some(("alice".into(), 1000))
+        );
+        assert_eq!(reading(Some(&r), |_| Some("42@999".into())), None);
+        assert_eq!(reading(Some(&r), |_| None), None);
+        assert_eq!(reading(None, |_| Some("42@1000".into())), None);
+    }
+
+    #[test]
+    fn waits_for_code_review_follows_the_rule() {
+        let rows = [
+            (
+                queue::State::Review,
+                None,
+                Some(queue::CodeReview::Waiting),
+                Some((true, "idle")),
+                true,
+            ),
+            (
+                queue::State::Review,
+                Some(queue::Review::Approved),
+                Some(queue::CodeReview::Waiting),
+                Some((true, "idle")),
+                false,
+            ),
+            (
+                queue::State::Review,
+                None,
+                Some(queue::CodeReview::Read(None)),
+                Some((true, "idle")),
+                false,
+            ),
+            (
+                queue::State::Review,
+                None,
+                Some(queue::CodeReview::Waiting),
+                Some((true, "off")),
+                false,
+            ),
+            (
+                queue::State::Review,
+                None,
+                Some(queue::CodeReview::Waiting),
+                Some((false, "idle")),
+                false,
+            ),
+            (
+                queue::State::Queued,
+                None,
+                Some(queue::CodeReview::Waiting),
+                Some((true, "idle")),
+                false,
+            ),
+        ];
+        for (state, review, code_review, worker, want) in rows {
+            let view = Overview {
+                cards: vec![Card {
+                    state,
+                    review,
+                    code_review,
+                    ..Card::default()
+                }],
+                workers: worker
+                    .map(|(reviews_only, state)| WorkerInfo {
+                        name: "r".into(),
+                        local: true,
+                        effort: String::new(),
+                        own_agent: false,
+                        reviews_only,
+                        state,
+                        tasks: Vec::new(),
+                    })
+                    .into_iter()
+                    .collect(),
+                broken: Vec::new(),
+            };
+            assert_eq!(
+                view.waits_for_code_review(&view.cards[0]),
+                want,
+                "{state:?} {review:?} {code_review:?} {worker:?}"
+            );
+        }
     }
 
     #[test]
