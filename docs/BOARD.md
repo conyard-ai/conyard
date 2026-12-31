@@ -41,7 +41,7 @@ Colour never stands alone; each badge also carries a word:
 
 - Grey — queued or cancelled, nothing happening.
 - Blue, gently breathing — active work, running or checking.
-- Amber — a person is needed: proposed work or a question.
+- Amber — something waits: proposed work, a question, or code that waits for a reviewer.
 - Green — in review, or merged.
 - Red — rejected.
 

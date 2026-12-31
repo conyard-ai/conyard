@@ -18,7 +18,7 @@ pub const DONE_VISIBLE: usize = 5;
 pub struct Column {
     pub key: &'static str,
     pub title: &'static str,
-    pub subtitle: &'static str,
+    pub subtitle: String,
     pub locked: bool,
     pub empty: &'static str,
     pub cards: Vec<CardView>,
@@ -94,12 +94,35 @@ pub fn board(data: &overview::Overview) -> Board {
         &mut queued,
         &mut active,
         &mut needs_you,
-        &mut code_review,
         &mut review,
         &mut approved,
     ] {
         by_order(list);
     }
+    // Cards being read come first; the rest follow their pull request number, lowest first.
+    code_review.sort_by_key(|c| {
+        (
+            !c.review_look.as_ref().is_some_and(|l| l.key == "read"),
+            c.pull_request
+                .as_deref()
+                .and_then(|n| n.parse::<u64>().ok())
+                .unwrap_or(u64::MAX),
+            c.priority,
+            c.id,
+        )
+    });
+    let reading = code_review
+        .iter()
+        .filter(|c| c.review_look.as_ref().is_some_and(|l| l.key == "read"))
+        .count();
+    let waiting = code_review.len() - reading;
+    // Number and word stay on one line, so a narrow head breaks only between the two counts.
+    let count = |n: usize, word: &str| (n > 0).then(|| format!("{n}\u{a0}{word}"));
+    let code_subtitle = [count(reading, "reading"), count(waiting, "waiting")]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(", ");
     // Done is newest first: the newest DONE_VISIBLE stay in cards, the rest fold.
     merged.sort_by(|a, b| {
         b.changed_at
@@ -137,7 +160,7 @@ pub fn board(data: &overview::Overview) -> Board {
         Column {
             key: "proposed",
             title: "Proposed",
-            subtitle: "suggested",
+            subtitle: "suggested".into(),
             locked: false,
             empty: "No proposed work",
             cards: proposed,
@@ -148,7 +171,7 @@ pub fn board(data: &overview::Overview) -> Board {
         Column {
             key: "queued",
             title: "Queued",
-            subtitle: "priority",
+            subtitle: "priority".into(),
             locked: false,
             empty: "No tasks in this column",
             cards: queued,
@@ -159,7 +182,7 @@ pub fn board(data: &overview::Overview) -> Board {
         Column {
             key: "progress",
             title: "In progress",
-            subtitle: "live",
+            subtitle: "live".into(),
             locked: true,
             empty: "Nothing running",
             cards: active.clone(),
@@ -170,7 +193,7 @@ pub fn board(data: &overview::Overview) -> Board {
         Column {
             key: "needs",
             title: "Needs you",
-            subtitle: "question",
+            subtitle: "question".into(),
             locked: false,
             empty: "Nothing needs you — all clear",
             cards: needs_you.clone(),
@@ -181,7 +204,7 @@ pub fn board(data: &overview::Overview) -> Board {
         Column {
             key: "code-review",
             title: "Code review",
-            subtitle: "reading",
+            subtitle: code_subtitle,
             locked: true,
             empty: "No code waits for a review",
             total: code_review.len(),
@@ -192,7 +215,7 @@ pub fn board(data: &overview::Overview) -> Board {
         Column {
             key: "review",
             title: "Ready for you",
-            subtitle: "proof",
+            subtitle: "proof".into(),
             locked: true,
             empty: "No pull requests to review",
             cards: review.clone(),
@@ -203,7 +226,7 @@ pub fn board(data: &overview::Overview) -> Board {
         Column {
             key: "approved",
             title: "Approved",
-            subtitle: "ready to merge",
+            subtitle: "ready to merge".into(),
             locked: true,
             empty: "No approved pull requests yet",
             cards: approved,
@@ -214,7 +237,7 @@ pub fn board(data: &overview::Overview) -> Board {
         Column {
             key: "done",
             title: "Done",
-            subtitle: "merged",
+            subtitle: "merged".into(),
             locked: true,
             empty: "No merged tasks yet",
             cards: merged,
