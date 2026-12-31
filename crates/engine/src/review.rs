@@ -154,8 +154,11 @@ fn waiting(root: &Path) -> Result<Vec<(u64, String)>, String> {
     Ok(open)
 }
 
-fn marker(commit: &str) -> String {
-    format!("<!-- conyard-review {commit} -->")
+/// Names the commit that was read and, when all of it was read, the number of findings.
+/// `conyard sync` reads both.
+fn marker(commit: &str, findings: Option<usize>) -> String {
+    let findings = findings.map_or(String::new(), |n| format!(" findings={n}"));
+    format!("<!-- conyard-review {commit}{findings} -->")
 }
 
 /// Only our own reviews count, so nobody can stop one by copying the marker.
@@ -170,7 +173,8 @@ fn reviewed(root: &Path, number: u64, commit: &str) -> Result<bool, String> {
 fn has_ours(json: &str, me: &str, commit: &str) -> Result<bool, String> {
     let answer: serde_json::Value =
         serde_json::from_str(json).map_err(|_| "GitHub's answer is not readable")?;
-    let marker = marker(commit);
+    // The space ends the commit, and a number of findings may follow.
+    let marker = format!("<!-- conyard-review {commit} ");
     let reviews = answer["reviews"]
         .as_array()
         .ok_or("GitHub sent no reviews")?;
@@ -606,11 +610,12 @@ fn describe(r: &Review) -> String {
         );
     }
     let short: String = r.commit.chars().take(7).collect();
+    let all_read = r.unread == 0 && r.skipped.is_empty();
     text += &format!(
         "\n---\nRead by {} through Conyard, at {short}. It can be wrong: it did not run the \
          code, and it does not approve. A person decides.\n\n{}\n",
         r.model,
-        marker(r.commit)
+        marker(r.commit, all_read.then_some(r.kept.len()))
     );
     text
 }
@@ -739,12 +744,16 @@ mod tests {
 
     #[test]
     fn nobody_can_pretend_that_we_reviewed() {
-        let ours = marker("abc");
+        let ours = marker("abc", None);
         let json = |login: &str, body: &str| {
             serde_json::json!({"reviews": [{"author": {"login": login}, "body": body}]}).to_string()
         };
         assert!(has_ours(&json("me", &ours), "me", "abc").unwrap());
         assert!(!has_ours(&json("me", &ours), "me", "def").unwrap());
+        let counted = marker("abc", Some(2));
+        assert_eq!(counted, "<!-- conyard-review abc findings=2 -->");
+        assert!(has_ours(&json("me", &counted), "me", "abc").unwrap());
+        assert!(!has_ours(&json("me", &counted), "me", "ab").unwrap());
         let forged = format!("x\nme {TITLE}\n{ours}\n");
         assert!(!has_ours(&json("mallory", &forged), "me", "abc").unwrap());
         assert!(has_ours("{}", "me", "abc").is_err());
@@ -774,8 +783,18 @@ mod tests {
         let body = describe(&review);
         assert!(!body.contains("Not all of it"));
         review.unread = 2;
-        assert!(describe(&review).contains("2 more parts were left out"));
+        assert!(body.contains(" findings=0 -->"));
+        let body = describe(&review);
+        assert!(body.contains("2 more parts were left out"));
+        assert!(
+            !body.contains("findings="),
+            "a part that nobody read may hold one"
+        );
         assert_eq!(body.matches("<!--").count(), 1);
+        review.unread = 0;
+        let skipped = ["Cargo.lock".to_string()];
+        review.skipped = &skipped;
+        assert!(!describe(&review).contains("findings="));
         assert!(body.contains("No defects") && body.contains("at abcdefg."));
     }
 
