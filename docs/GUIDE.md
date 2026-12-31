@@ -19,7 +19,7 @@ flowchart TD
     checks -->|"checks fail"| repair["Repair round"]
     repair --> checks
     checks -->|"proof holds"| proof["Proof: patch and check results"]
-    proof --> pr["Pull request"]
+    proof -->|"conyard publish, or work --publish"| pr["Pull request"]
     pr --> review["Review: you read it; a model may comment"]
     review -->|"you merge"| merged["Merged"]
     pr -->|"you close it"| rejected["Rejected"]
@@ -165,9 +165,10 @@ These are the nine states of `State` in `crates/engine/src/queue.rs`, with the n
 
 ## What does not work yet
 
-All four are **planned**, not part of the path above.
+The path above works today with the steps you start yourself.
+What is **planned** is that these four happen without you.
 
-- A review has to be started by hand: you must run `conyard review` or `conyard review --watch` yourself (#769).
+- A review does not start by itself: `conyard review` works, but you run it, or keep `conyard review --watch` running and set the label (#769).
 - Findings do not go back to a worker: they are comments on the pull request and no task or attempt is started from them (#497).
 - Nothing merges by itself: only you merge on GitHub or run `conyard apply`; `sync` only records what GitHub did (#498).
 - No Linux computer runs it all the time yet: the workflows here only check and label pull requests, and nothing watches issues or pull requests continuously (#191).
