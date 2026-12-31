@@ -578,6 +578,7 @@ mod tests {
         c.code_review = None;
         assert_eq!(from_card(&c).code_review_line, None);
 
+        c.code_review = Some(queue::CodeReview::Waiting);
         for state in [queue::State::Merged, queue::State::Rejected] {
             c.pull_request = Some("https://github.com/o/r/pull/404".into());
             c.state = state;
