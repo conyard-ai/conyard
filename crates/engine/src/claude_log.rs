@@ -177,8 +177,29 @@ fn result(event: &Value, sid: &str, out: &mut Vec<Value>) {
         let message = event["result"]
             .as_str()
             .unwrap_or("claude reported an error");
-        emit(out, sid, "error", json!({"error": {"message": message}}));
+        let mut error = json!({"message": message});
+        if let Some(status) = api_status(message) {
+            error["status"] = json!(status);
+        }
+        emit(out, sid, "error", json!({}));
+        out.last_mut().unwrap()["error"] = error;
     }
+}
+
+/// Claude writes `API Error: 401 ...` in the result text when a request was refused.
+fn api_status(message: &str) -> Option<u16> {
+    let prefix = "API Error: ";
+    for rest in message.split(prefix).skip(1) {
+        let bytes = rest.as_bytes();
+        if bytes
+            .get(..3)
+            .is_some_and(|code| code.iter().all(u8::is_ascii_digit))
+            && !bytes.get(3).is_some_and(u8::is_ascii_digit)
+        {
+            return std::str::from_utf8(&bytes[..3]).ok()?.parse().ok();
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -316,7 +337,40 @@ mod tests {
         assert_eq!(events.len(), 2);
         assert_eq!(events[0]["part"]["tokens"]["output"], 3);
         assert_eq!(events[1]["type"], "error");
-        assert_eq!(events[1]["part"]["error"]["message"], "failed");
+        assert_eq!(events[1]["timestamp"], 0);
+        assert_eq!(events[1]["sessionID"], "made-up");
+        assert_eq!(events[1]["error"]["message"], "failed");
+        assert!(events[1]["error"].get("status").is_none());
+    }
+
+    #[test]
+    fn api_error_numbers_reach_progress_and_refusal() {
+        use crate::refusal::Refusal;
+        let cases = [
+            ("API Error: 401 unauthorized", 401, Refusal::WrongKey),
+            ("API Error: 529 overloaded", 529, Refusal::ProviderDown),
+        ];
+        for (text, status, expected) in cases {
+            let mut t = Translator::default();
+            let raw = line(
+                "result",
+                json!({"usage": {"output_tokens": 0},
+                    "is_error": true, "result": text}),
+            );
+            let events = t.read(&raw);
+            assert_eq!(events.len(), 2);
+            assert_eq!(
+                events[1]["error"],
+                json!({"message": text, "status": status})
+            );
+            let event = events[1].to_string();
+            assert_eq!(crate::refusal::read(&event), Some(expected));
+            let mut p = Progress::default();
+            p.read(&event);
+            assert_eq!(p.refusal, Some(expected));
+        }
+        assert_eq!(api_status("API Error: 40 short"), None);
+        assert_eq!(api_status("API Error: 4010 long"), None);
     }
 
     #[test]
