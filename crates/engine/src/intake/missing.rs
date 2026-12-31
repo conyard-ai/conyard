@@ -348,7 +348,13 @@ fn builds(line: &str, name: &str) -> bool {
     }
     line.match_indices(name).any(|(at, _)| {
         let before = &line[..at];
-        let after = line[at + name.len()..].trim_start_matches([' ', '\t']);
+        let mut after = &line[at + name.len()..];
+        // `Name::<u8> { .. }` builds it too.
+        if let Some((_, rest)) = after.strip_prefix("::<").and_then(|t| t.split_once('>')) {
+            after = rest;
+        }
+        let after = after.trim_start_matches([' ', '\t']);
+        let in_comment = before.contains("// ");
         let ends = before.trim_end();
         // Its definition, the block of an `impl`, and the type that a function returns.
         let defines = ends.ends_with("->")
@@ -357,7 +363,10 @@ fn builds(line: &str, name: &str) -> bool {
                 .next()
                 .is_some_and(|word| matches!(word, "struct" | "for" | "impl"))
             || (trimmed.starts_with("impl") && !before.contains('{'));
-        after.starts_with('{') && !before.chars().next_back().is_some_and(is_word) && !defines
+        after.starts_with('{')
+            && !in_comment
+            && !before.chars().next_back().is_some_and(is_word)
+            && !defines
     })
 }
 
@@ -631,13 +640,17 @@ mod tests {
                 ("src/h.rs", "fn f() -> WidgetKind { WidgetKind { x: 1 } }"),
                 ("src/i.rs", "fn f(a: impl Fn()) { WidgetKind { x: 1 }; }"),
                 ("src/j.rs", "impl<T> WidgetKind { }"),
+                ("src/k.rs", "let x = 1; // WidgetKind { x: 1 }"),
+                ("src/l.rs", "let w = WidgetKind::<u8> { x: 1 };"),
             ],
         );
         assert_eq!(
             got,
             vec![want_built(
                 "WidgetKind",
-                &["src/a.rs", "src/f.rs", "src/g.rs", "src/h.rs", "src/i.rs"],
+                &[
+                    "src/a.rs", "src/f.rs", "src/g.rs", "src/h.rs", "src/i.rs", "src/l.rs"
+                ],
                 0
             )]
         );
