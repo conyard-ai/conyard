@@ -3,6 +3,7 @@
 
 use crate::{
     direct::{Endpoint, Failure, Message, Role},
+    meter,
     publish::{self, tool},
     refusal::{self, Next, Refusal},
     run::{self, Place},
@@ -280,7 +281,10 @@ fn review(
         .conyard_home
         .join("runs")
         .join(format!("review-{n}-{id}"));
-    fs::create_dir_all(&run_dir).map_err(|e| format!("cannot create the run folder: {e}"))?;
+    // The name comes first, so that no request is made that the budget cannot see.
+    fs::create_dir_all(&run_dir)
+        .and_then(|()| fs::write(run_dir.join(meter::READER), &worker.name))
+        .map_err(|e| format!("cannot create the run folder: {e}"))?;
     let work_dir = place.conyard_home.join("work").join(id).join("1");
     let ws = Workspace::new(&work_dir, root, &here, &commit)?;
     let told = || work::stopping();
@@ -700,6 +704,20 @@ mod tests {
         queue.set_rest("mine", unix_now() + 600).unwrap();
         assert!(read().unwrap_err().contains("rests until"));
         queue.clear_rest("mine").unwrap();
+        // Its own reviews count, those of another reader do not.
+        queue.set_budget_requests("mine", 1).unwrap();
+        let reviewed = |name: &str, by: &str| {
+            let run = dir.path().join("runs").join(name);
+            fs::create_dir_all(&run).unwrap();
+            fs::write(run.join(meter::READER), by).unwrap();
+            let event = json!({"type": "retry", "timestamp": (unix_now() - 5) * 1000});
+            fs::write(run.join("events.jsonl"), event.to_string()).unwrap();
+        };
+        reviewed("review-1-a", "other");
+        assert_eq!(read().unwrap(), "mine");
+        reviewed("review-2-b", "mine");
+        assert!(read().unwrap_err().contains("request budget"));
+        queue.clear_budget_requests("mine").unwrap();
         assert_eq!(read().unwrap(), "mine");
     }
 

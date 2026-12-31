@@ -4,15 +4,22 @@
 pub mod window;
 use crate::{queue::Queue, usage};
 use serde_json::Value;
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::UNIX_EPOCH,
+};
+
+/// In the folder of a review: the name of the worker that read.
+pub(crate) const READER: &str = "worker";
 
 /// One worker's recorded spending inside one span of time.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Used {
     pub worker: String,
-    /// How many of its attempts touch the span.
+    /// How many of its attempts touch the span. A review is no attempt.
     pub attempts: usize,
-    /// The requests and tokens of those attempts inside the span.
+    /// The requests and tokens of its attempts and reviews inside the span.
     pub usage: usage::Total,
     /// Sum of `part.cost` of the counted `step_finish` lines. `None` when no
     /// counted line reported a cost, so unknown never looks like zero.
@@ -35,10 +42,38 @@ pub fn by_worker(conyard_home: &Path, from: i64, to: i64) -> Result<Vec<Used>, S
             .join(attempt.task.to_string())
             .join(attempt.n.to_string());
         let (total, cost, unknown_runs) = read(&dir, from, to);
-        merge(&mut used, &attempt.worker, total, cost, unknown_runs);
+        merge(&mut used, &attempt.worker, 1, total, cost, unknown_runs);
+    }
+    for (worker, dir) in reviews(conyard_home, from) {
+        let (total, cost, unknown_runs) = read(&dir, from, to);
+        if total.requests > 0 {
+            merge(&mut used, &worker, 0, total, cost, unknown_runs);
+        }
     }
     used.sort_by(|a, b| a.worker.cmp(&b.worker));
     Ok(used)
+}
+
+/// The folders of reviews that were written to since `from`, with the worker that read.
+/// Older versions did not note the worker, so their reviews are not counted.
+fn reviews(conyard_home: &Path, from: i64) -> Vec<(String, PathBuf)> {
+    let Ok(entries) = fs::read_dir(conyard_home.join("runs")) else {
+        return Vec::new();
+    };
+    let recent = |dir: &Path| {
+        let changed = fs::metadata(dir.join("events.jsonl")).and_then(|m| m.modified());
+        changed
+            .ok()
+            .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
+            .is_some_and(|at| at.as_secs() as i64 >= from)
+    };
+    entries
+        .flatten()
+        .filter(|e| (e.file_name().to_str()).is_some_and(|name| name.starts_with("review-")))
+        .map(|e| e.path())
+        .filter(|dir| recent(dir))
+        .filter_map(|dir| Some((fs::read_to_string(dir.join(READER)).ok()?, dir)))
+        .collect()
 }
 
 /// Reads one attempt's `events.jsonl`. A missing file counts as one unknown
@@ -80,18 +115,19 @@ fn read(dir: &Path, from: i64, to: i64) -> (usage::Total, Option<f64>, usize) {
     (usage::total(&requests, from, to), cost, 0)
 }
 
-/// Adds one attempt's spending to the list of workers. A worker that is not
+/// Adds the spending of one attempt or review to the list of workers. A worker that is not
 /// there yet is pushed; the list is sorted by name afterwards.
 fn merge(
     used: &mut Vec<Used>,
     worker: &str,
+    attempts: usize,
     total: usage::Total,
     cost: Option<f64>,
     unknown_runs: usize,
 ) {
     match used.iter_mut().find(|entry| entry.worker == worker) {
         Some(entry) => {
-            entry.attempts += 1;
+            entry.attempts += attempts;
             entry.unknown_runs += unknown_runs;
             entry.usage.requests += total.requests;
             entry.usage.refused += total.refused;
@@ -101,7 +137,7 @@ fn merge(
         }
         None => used.push(Used {
             worker: worker.to_string(),
-            attempts: 1,
+            attempts,
             usage: total,
             cost,
             unknown_runs,
@@ -135,7 +171,7 @@ mod tests {
         intake::Contract,
         queue::{New, Owner},
     };
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::time::SystemTime;
 
     fn contract(paths: &str) -> Contract {
         Contract::parse(&format!(

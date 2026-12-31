@@ -22,7 +22,7 @@ pub fn no_use() -> Total {
 }
 
 /// What one worker used from the first day the meter knows until `now`.
-/// A worker with no recorded attempts has used nothing.
+/// Its reviews count too. A worker with neither attempts nor reviews has used nothing.
 pub fn used_in_meter(conyard_home: &Path, worker: &str, now: i64) -> Result<Total, String> {
     let entry = meter::by_worker(conyard_home, now.saturating_sub(METER_DAYS * DAY), now)?
         .into_iter()
