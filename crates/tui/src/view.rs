@@ -133,6 +133,8 @@ fn draw_column(
         .collect();
     let sel_pos = items.iter().position(|(s, _)| *s);
     let sel_h = sel_pos.map(|p| items[p].1.len() as u16 + 2);
+    let total = items.len();
+    let mut placed: Vec<(u16, u16, Vec<Line<'static>>, bool)> = Vec::new();
     let mut y = body.y.saturating_add(2);
     for (pos, (is_sel, lines)) in items.into_iter().enumerate() {
         let h = lines.len() as u16 + 2 * u16::from(is_sel);
@@ -144,12 +146,31 @@ fn draw_column(
         {
             continue;
         }
+        placed.push((y, h, lines, is_sel));
+        y += h;
+    }
+    // Leave room for the count on the last line by dropping the card just above it.
+    let footer_y = body.bottom().saturating_sub(1);
+    if placed.len() < total
+        && placed
+            .last()
+            .is_some_and(|(py, ph, _, _)| py + ph > footer_y)
+    {
+        placed.pop();
+    }
+    let hidden = total - placed.len();
+    for (y, h, lines, is_sel) in placed {
         let mut p = Paragraph::new(lines);
         if is_sel {
             p = p.block(Block::default().borders(Borders::ALL).border_style(AMBER));
         }
         frame.render_widget(p, Rect::new(x, y, w, h));
-        y += h;
+    }
+    if hidden > 0 && body.height > 2 {
+        frame.render_widget(
+            Paragraph::new(Line::raw(format!("+{hidden} more"))),
+            Rect::new(x, footer_y, w, 1),
+        );
     }
 }
 
