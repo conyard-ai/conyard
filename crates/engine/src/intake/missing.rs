@@ -343,7 +343,7 @@ pub fn builders(
 /// place where the name stands before a brace is looked at on its own.
 fn builds(line: &str, name: &str) -> bool {
     let trimmed = line.trim_start();
-    if trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*') {
+    if trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with("* ") {
         return false;
     }
     line.match_indices(name).any(|(at, _)| {
