@@ -781,6 +781,9 @@ pub fn sync(queue: &mut Queue) -> Result<(), String> {
         println!("Issue {number} is done, so tasks that waited for it can start.");
     }
     if found.errors.is_empty() {
+        if found.changes.is_empty() && found.done_issues.is_empty() {
+            println!("Nothing changed on GitHub.");
+        }
         Ok(())
     } else {
         Err(found.errors.join("\n"))
