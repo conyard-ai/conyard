@@ -18,7 +18,7 @@ fn read(text: &str) -> Result<Table, String> {
     text.parse().map_err(|e| format!("cannot be read: {e}"))
 }
 
-/// Every dependency entry in the usual Cargo.toml tables, and every entry of `[replace]`.
+/// Every dependency entry in the usual Cargo.toml tables.
 fn entries(root: &Table) -> Vec<(&str, &Value)> {
     let mut tables: Vec<&Table> = KINDS
         .iter()
@@ -39,23 +39,25 @@ fn entries(root: &Table) -> Vec<(&str, &Value)> {
     tables
         .into_iter()
         .flat_map(|t| t.iter().map(|(k, v)| (k.as_str(), v)))
-        .chain(
-            root.get("replace")
-                .and_then(Value::as_table)
-                .into_iter()
-                .flat_map(|t| t.iter().map(|(k, v)| (name_of_key(k), v))),
-        )
         .collect()
 }
 
-/// Every entry of `[patch]`, which holds one table for each source. That source belongs to
-/// what tells an entry apart: below another one, it no longer replaces the same package.
+/// Every entry of `[patch]`, which holds one table for each source, and of `[replace]`. That
+/// source and the whole key of `[replace]` belong to what tells an entry apart: with another
+/// one, it no longer replaces the same package. A package of the same name counts as moved
+/// also when only its namesake from another source is replaced: better one look too many.
 fn patched(root: &Table) -> Vec<(String, bool, String)> {
+    let replaced = root.get("replace").and_then(Value::as_table);
+    let replaced = (replaced.into_iter().flatten()).filter_map(|(key, v)| {
+        let (name, outside, from) = detail(name_of_key(key), v)?;
+        Some((name, outside, format!("replace {key} {from}")))
+    });
     let tables = root.get("patch").and_then(Value::as_table);
     (tables.into_iter().flatten())
         .filter_map(|(of, t)| Some((of, t.as_table()?)))
         .flat_map(|(of, t)| t.iter().filter_map(move |(k, v)| Some((of, detail(k, v)?))))
         .map(|(of, (name, outside, from))| (name, outside, format!("patch {of} {from}")))
+        .chain(replaced)
         .collect()
 }
 
@@ -458,6 +460,9 @@ mod tests {
             let got = cargo(old, &new).unwrap();
             assert_eq!(got.moved, ["p"], "{key}");
             assert!(got.registry.is_empty() && got.elsewhere.is_empty(), "{key}");
+            let other = new.replace("1.0.0", "2.0.0");
+            let moved = cargo(&new, &other).unwrap().moved;
+            assert_eq!(moved.is_empty(), new == other, "{key}");
         }
     }
 
