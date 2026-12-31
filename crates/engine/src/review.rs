@@ -48,6 +48,8 @@ struct PullRequest {
     state: String,
     head_ref_oid: String,
     base_ref_name: String,
+    /// Only for the note in the queue, so a review goes on without it.
+    #[serde(default)]
     url: String,
 }
 
