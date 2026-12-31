@@ -828,9 +828,13 @@ fn question_before_start(
     }
 }
 
-/// Whether `worker` may start a task now, by its switch, end date, rest and budget. The outer
+/// Whether `worker` may start a task or a review now, by its switch, end date, rest and budget. The outer
 /// error means that this could not be read.
-fn may_start_now(place: &Place, worker: &str, now: i64) -> Result<Result<(), String>, String> {
+pub(crate) fn may_start_now(
+    place: &Place,
+    worker: &str,
+    now: i64,
+) -> Result<Result<(), String>, String> {
     let limits = Queue::open_read_only(&place.conyard_home)?.limits(worker)?;
     let used = if limits.budget_requests.is_some() || limits.budget_tokens.is_some() {
         limits::used_in_meter(&place.conyard_home, worker, now)?

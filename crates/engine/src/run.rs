@@ -114,18 +114,24 @@ impl Place {
     }
 
     /// The worker for a review. Only here a direct one may be named, since it just reads.
-    pub fn reader(&self, name: Option<&str>) -> Result<&Worker, String> {
+    /// `may` holds its switch and its limits, as for a task.
+    pub fn reader(
+        &self,
+        name: Option<&str>,
+        may: &dyn Fn(&Worker) -> Result<(), String>,
+    ) -> Result<&Worker, String> {
         if let Some(name) = name {
             let worker = self.settings.approved(name)?;
             if worker.direct {
-                return Ok(worker);
+                return may(worker).map(|()| worker);
             }
             // It would start the other agent program with a model that this one does not know.
             if worker.cli == Cli::Claude {
                 return Err(format!("{name} cannot review yet"));
             }
         }
-        self.worker(name)
+        self.worker_or_wait(name, may)
+            .map_err(|why| silent_why(name, why.into_option()))
     }
 
     #[cfg(test)]
@@ -1341,7 +1347,8 @@ mod tests {
         let why = place.choose(Some("mine"), |_| Reply::Ready).unwrap_err();
         assert!(why.contains("cannot run tasks yet"), "{why}");
         assert!(place.choose(None, |_| Reply::Ready).is_err());
-        assert_eq!(place.reader(Some("mine")).unwrap().name, "mine");
+        let free = |_: &Worker| Ok(());
+        assert_eq!(place.reader(Some("mine"), &free).unwrap().name, "mine");
         // Our own agent is on trial: only for tasks that name it.
         let trial = Place {
             home: "/".into(),
@@ -1350,7 +1357,8 @@ mod tests {
         };
         assert!(trial.choose(Some("mine"), |_| Reply::Ready).is_ok());
         assert!(trial.choose(None, |_| Reply::Ready).is_err());
-        assert!(place.reader(None).is_err() && place.reader(Some("other")).is_err());
+        assert!(place.reader(None, &free).is_err());
+        assert!(place.reader(Some("other"), &free).is_err());
     }
 
     #[test]
