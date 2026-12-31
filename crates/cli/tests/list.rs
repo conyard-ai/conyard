@@ -350,7 +350,7 @@ fn add_queues_a_task_for_a_silent_worker() {
 }
 
 #[test]
-fn add_refuses_an_unknown_worker_and_run_ends_with_a_silent_one() {
+fn add_refuses_an_unknown_worker_and_run_waits_for_a_silent_one() {
     let home = Home::new();
     let (root, task) = silent_setup(&home);
     let (root, task) = (root.to_str().unwrap(), task.to_str().unwrap());
@@ -358,12 +358,21 @@ fn add_refuses_an_unknown_worker_and_run_ends_with_a_silent_one() {
     let unknown = home.call(&["add", task, "--worker", "nobody", "--project", root]);
     assert_eq!(unknown.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&unknown.stderr).contains("not an approved worker"));
+    let unknown = home.call(&["run", task, "--worker", "nobody", "--project", root]);
+    assert_eq!(unknown.status.code(), Some(2));
     assert!(home.queue().tasks().unwrap().is_empty());
 
     let run = home.call(&["run", task, "--worker", "silent", "--project", root]);
-    assert_eq!(run.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&run.stderr).contains("silent does not answer"));
-    assert!(home.queue().tasks().unwrap().is_empty());
+    assert_eq!(run.status.code(), Some(1));
+    let said = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        said.contains("Task 1 waits, because the worker silent does not answer.")
+            && said.contains("`conyard work`")
+            && said.contains("`conyard cancel 1`"),
+        "{said}"
+    );
+    let tasks = home.queue().tasks().unwrap();
+    assert_eq!((tasks.len(), tasks[0].state), (1, State::Queued));
 }
 
 /// A stand-in for `gh` that answers with one issue owned by the user.

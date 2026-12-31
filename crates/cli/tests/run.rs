@@ -1080,7 +1080,8 @@ esac
                 .unwrap()
         };
         let named = conyard(&["run", "../task.toml", "--worker", "off"]);
-        assert_eq!(named.status.code(), Some(2));
+        // Not proven yet: the task waits for its worker.
+        assert_eq!(named.status.code(), Some(1));
         assert!(text(&named).contains("off does not answer"));
         let out = text(&conyard(&["run", "../task.toml"]));
         assert!(out.contains("VERIFIED") && out.contains("fake ·"), "{out}");

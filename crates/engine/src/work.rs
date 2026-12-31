@@ -519,10 +519,24 @@ pub fn sync() -> Result<(), String> {
     publish::sync(&mut queue)
 }
 
+/// The two lines `conyard run` prints when its worker only does not answer.
+fn waiting_lines(id: i64, worker: Option<&str>) -> [String; 2] {
+    let why = match worker {
+        Some(name) => format!("the worker {name} does not answer"),
+        None => "no worker answers now".into(),
+    };
+    [
+        format!("Task {id} waits, because {why}."),
+        format!("Run `conyard work` to try it again, or `conyard cancel {id}` to stop it."),
+    ]
+}
+
 /// `conyard run`: adds a task and works on it right away. True when it is proven.
 pub fn run(file: &Path, dir: &Path, worker: Option<&str>) -> Result<bool, String> {
     let place = Place::find()?;
-    place.worker(worker)?;
+    // A worker that is not approved or not set up refuses the task. One that only does
+    // not answer lets the task wait in the queue and try again by itself.
+    let waiting = worker_waits(&place, worker)?;
     let (contract, project) = read(file, dir, &place.conyard_home)?;
     let mut queue = ready(&place)?;
     let owner = owner().map_err(blocked_why)?;
@@ -534,6 +548,12 @@ pub fn run(file: &Path, dir: &Path, worker: Option<&str>) -> Result<bool, String
         worker,
         priority: 0,
     })?;
+    if waiting {
+        for line in waiting_lines(id, worker) {
+            println!("{line}");
+        }
+        return Ok(false);
+    }
     if !next(&place, &mut queue, &owner, Some(id), None).map_err(blocked_why)? {
         println!(
             "Task {id} waits, because another task is changing the same files or the queue kept changing. Run the command again later."
