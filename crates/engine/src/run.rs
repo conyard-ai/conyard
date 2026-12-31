@@ -1488,7 +1488,7 @@ mod tests {
         for own in [true, false] {
             fs::create_dir_all(dir.path().join("files")).unwrap();
             let prompt = prompt_for_worker(dir.path(), &["src/a.rs"], own).unwrap();
-            assert!(prompt.contains(&limit_rule(400)), "{prompt}");
+            assert!(prompt.contains(&limit_rule(250)), "{prompt}");
         }
     }
 
@@ -1509,8 +1509,10 @@ mod tests {
             "name='w'\ncli='opencode'\nmodel='a/b'\nown_agent={own}\n"
         ))
         .unwrap();
-        let config: Config =
-            toml::from_str("checks = ['cargo test']\ntest_format = 'cargo'\n").unwrap();
+        let config: Config = toml::from_str(
+            "checks = ['cargo test']\ntest_format = 'cargo'\nmax_diff_lines = 250\n",
+        )
+        .unwrap();
         let contract = Contract::parse(&format!(
             "goal = \"g\"\ndone_when = \"d\"\npaths = {paths:?}\nkind = \"code\"\n"
         ))?;
