@@ -320,6 +320,25 @@ fn missing_lines(found: &[(String, String)]) -> Vec<String> {
         .collect()
 }
 
+/// The `Hint:` lines for files that build a structure named in the contract. Pure: no files, no state.
+fn builder_lines(built: &[missing::Built]) -> Vec<String> {
+    built
+        .iter()
+        .map(|b| {
+            let more = if b.more > 0 {
+                format!(" and {} more", b.more)
+            } else {
+                String::new()
+            };
+            format!(
+                "Hint: a new field on {} also changes: {}{more}.",
+                b.name,
+                b.files.join(", ")
+            )
+        })
+        .collect()
+}
+
 /// Hints about files of the main branch that the contract did not name.
 /// Any error leaves it empty, so a warning never changes the add.
 fn missing_hints(contract: &Contract, root: &Path) -> Vec<String> {
@@ -335,7 +354,18 @@ fn missing_hints(contract: &Contract, root: &Path) -> Vec<String> {
         &contract.paths,
         files.iter().map(|(p, t)| (p.as_str(), t.as_str())),
     );
-    missing_lines(&found)
+    let built = missing::builders(&contract.goal, &contract.done_when, &contract.paths, &files);
+    let named: HashSet<&str> = built
+        .iter()
+        .flat_map(|b| b.files.iter().map(String::as_str))
+        .collect();
+    let found: Vec<_> = found
+        .into_iter()
+        .filter(|(path, _)| !named.contains(path.as_str()))
+        .collect();
+    let mut lines = missing_lines(&found);
+    lines.extend(builder_lines(&built));
+    lines
 }
 
 /// One more line after adding a task whose worker only does not answer.
@@ -2788,6 +2818,63 @@ mod tests {
         assert_eq!(
             lines[4],
             "Hint: crates/x/tests/y4.rs uses Name4, but the task may not change it."
+        );
+    }
+
+    #[test]
+    fn builder_lines_name_the_files_and_count_the_rest() {
+        let built = vec![
+            missing::Built {
+                name: "WidgetKind".into(),
+                files: vec!["tests/a.rs".into(), "src/b.rs".into()],
+                more: 0,
+            },
+            missing::Built {
+                name: "GadgetKind".into(),
+                files: vec!["src/c.rs".into()],
+                more: 3,
+            },
+        ];
+        assert_eq!(
+            builder_lines(&built),
+            [
+                "Hint: a new field on WidgetKind also changes: tests/a.rs, src/b.rs.",
+                "Hint: a new field on GadgetKind also changes: src/c.rs and 3 more.",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_test_that_builds_the_struct_is_hinted_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let at = |args: &[&str]| {
+            let name = ["-c", "user.name=t", "-c", "user.email=t"];
+            git(root, &[&name[..], args].concat()).unwrap()
+        };
+        at(&["init", "-q", "-b", "main"]);
+        fs::create_dir_all(root.join("crates/x/src")).unwrap();
+        fs::create_dir_all(root.join("crates/x/tests")).unwrap();
+        fs::write(
+            root.join("crates/x/src/lib.rs"),
+            "pub struct WidgetKind { pub x: u8 }\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("crates/x/tests/y.rs"),
+            "use x::WidgetKind;\nlet w = WidgetKind { x: 1 };\n",
+        )
+        .unwrap();
+        at(&["add", "-A"]);
+        at(&["commit", "-q", "-m", "base"]);
+
+        let contract = Contract::parse(
+            "kind='code'\ngoal='Add a field to WidgetKind.'\ndone_when='It works.'\npaths=['crates/x/src/lib.rs']\n",
+        )
+        .unwrap();
+        assert_eq!(
+            missing_hints(&contract, root),
+            ["Hint: a new field on WidgetKind also changes: crates/x/tests/y.rs."]
         );
     }
 
