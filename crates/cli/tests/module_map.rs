@@ -235,6 +235,64 @@ fn the_check_names_a_used_allowed_module() {
     assert!(text.contains("engine::none"), "{text}");
 }
 
+fn output(args: &[&str]) -> (i32, String, String) {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/module-map.py");
+    let out = Command::new("python3")
+        .arg(script)
+        .args(args)
+        .output()
+        .unwrap();
+    (
+        out.status.code().unwrap(),
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8(out.stderr).unwrap(),
+    )
+}
+
+#[test]
+fn the_picture_of_engine_real() {
+    let dir = small_project();
+    let text = run(&[dir.path().to_str().unwrap(), "--picture", "engine::real"]);
+    assert_eq!(
+        text,
+        r#"flowchart LR
+  m0["engine"]
+  m1["engine::a"]
+  m2["engine::b"]
+  m3["engine::queue"]
+  m4["engine::real"]
+  m5["engine::work"]
+  m4 --> m0
+  m4 --> m1
+  m4 --> m2
+  m4 --> m3
+  m5 --> m4
+"#
+    );
+}
+
+#[test]
+fn the_picture_suggests_for_an_unknown_module() {
+    let dir = small_project();
+    let (code, out, err) = output(&[dir.path().to_str().unwrap(), "--picture", "queue"]);
+    assert_eq!(code, 1);
+    assert_eq!(out, "");
+    assert!(err.contains("queue is not a module"), "{err}");
+    assert!(err.contains("engine::queue"), "{err}");
+}
+
+#[test]
+fn the_picture_refuses_json_and_check() {
+    let dir = small_project();
+    let folder = dir.path().to_str().unwrap();
+    for option in ["--json", "--check"] {
+        let (code, out, err) = output(&[folder, option, "--picture", "engine::real"]);
+        assert_eq!(code, 2);
+        assert_eq!(out, "");
+        assert!(err.contains("usage:"), "{err}");
+    }
+}
+
 #[test]
 fn the_real_project_passes_the_module_check() {
     let (code, text) = check_run(&["--check"]);

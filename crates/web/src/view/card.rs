@@ -336,7 +336,7 @@ fn code_review_line(card: &overview::Card) -> Option<String> {
         return None;
     }
     match card.code_review? {
-        queue::CodeReview::Waiting => Some("code not reviewed yet".into()),
+        queue::CodeReview::Waiting => Some("code not reviewed".into()),
         queue::CodeReview::Read(None) => Some("code reviewed".into()),
         queue::CodeReview::Read(Some(1)) => Some("code reviewed, 1 finding".into()),
         queue::CodeReview::Read(Some(n)) => Some(format!("code reviewed, {n} findings")),
@@ -552,10 +552,7 @@ mod tests {
         c.pull_request = Some("https://github.com/o/r/pull/404".into());
         c.code_review = Some(queue::CodeReview::Waiting);
         let view = from_card(&c);
-        assert_eq!(
-            view.code_review_line.as_deref(),
-            Some("code not reviewed yet")
-        );
+        assert_eq!(view.code_review_line.as_deref(), Some("code not reviewed"));
         assert!(view.code_review_waiting);
 
         c.code_review = Some(queue::CodeReview::Read(None));

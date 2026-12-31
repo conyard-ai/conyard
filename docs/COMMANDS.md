@@ -7,6 +7,7 @@ Every command of `conyard`, grouped by what you use it for. Run `conyard <comman
 ### conyard setup
 
 Choose which models may do your tasks.
+`--model NAME` approves that model from `opencode models` without asking, and can be given more than once. A model that `opencode` does not know is refused.
 ```sh
 conyard setup
 ```
@@ -14,6 +15,8 @@ conyard setup
 ### conyard doctor
 
 Check the tools, the locks and one tiny live call per approved worker.
+`--offline` skips the live calls to the models.
+`--worker NAME` checks only that approved worker, named by its name or its model.
 ```sh
 conyard doctor
 ```
@@ -53,6 +56,8 @@ conyard worker fast --clear
 ### conyard init
 
 Create the project's `.conyard/` folder by detecting its tests and checks, without using a model.
+`--project DIR` detects the folder given instead of the current one (`.` by default).
+`--dry-run` prints what would be written without creating the folder.
 ```sh
 conyard init
 ```
@@ -60,6 +65,8 @@ conyard init
 ### conyard enable
 
 Show a project's checks and ask you to approve them. Read them first: they will run on your computer.
+`--project DIR` names the folder to approve (`.` by default).
+`--yes` approves the checks without asking.
 ```sh
 conyard enable
 ```
@@ -67,6 +74,7 @@ conyard enable
 ### conyard check
 
 Run a project's checks in the lock, without an agent. The checks run on a clean copy of the project's main branch, not on your working folder. The first line names the branch and the first 8 characters of its commit. If your folder is on another commit, a second line says that your checked-out commit is not part of this check. Uncommitted changes are not checked either.
+`--project DIR` names the project to check (`.` by default).
 ```sh
 conyard check
 ```
@@ -76,6 +84,8 @@ conyard check
 ### conyard run
 
 Run one task from a task file and prove the result.
+`--project DIR` names the project (`.` by default).
+`--worker NAME` makes only that approved worker do the task.
 ```sh
 conyard run task.toml
 ```
@@ -84,6 +94,10 @@ conyard run task.toml
 
 Put a task from a file or from your own GitHub issue into the queue.
 A cancelled task or a rejected GitHub issue can be added again; it becomes queued with the contract given now.
+`--issue NUMBER` takes the task from your own GitHub issue instead of a file.
+`--project DIR` names the project (`.` by default).
+`--worker NAME` names the approved worker for this task.
+`--priority N` (or `-p`) puts 0 first and 3 last, with 2 as the default. It is only for a task file: an issue has its own priority.
 ```sh
 conyard add task.toml -p 1
 ```
@@ -91,6 +105,7 @@ conyard add task.toml -p 1
 ### conyard work
 
 Work through the queue, most urgent first.
+`--only NAME` runs only tasks of that approved worker, and tasks with no named worker.
 ```sh
 conyard work --watch --publish
 ```
@@ -143,6 +158,9 @@ conyard publish 1
 ### conyard review
 
 Let an approved model read a pull request and post what it finds.
+`--dry-run` shows the review instead of posting it.
+`--project DIR` names the project (`.` by default).
+`--worker NAME` picks the approved worker for the review.
 ```sh
 conyard review --watch
 ```
@@ -166,6 +184,7 @@ conyard board
 ### conyard web
 
 Serve the local board on 127.0.0.1.
+`--show-token` prints the login token to the terminal.
 ```sh
 conyard web --port 7700
 ```
@@ -227,6 +246,8 @@ conyard ideas --all
 ### conyard key
 
 Store your own keys of model providers, typed hidden or piped in with `key add`.
+With `key add`, `--provider` names the first part of its models' names.
+`--name` gives your own name for the key, or the provider if you leave it out.
 ```sh
 conyard key add
 ```

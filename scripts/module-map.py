@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Prints a map of the Rust modules: purpose, what they use and what uses them.
+--picture NAME draws one module with what uses it and what it uses.
 
 It reads the text and does not compile it. Known limits: a name that came in by `use a::*` or
 by `as`, a path that starts with `::`, and test files of their own are not told apart.
@@ -326,17 +327,42 @@ def check(data, allowed):
     return 0
 
 
+def picture(data, name):
+    """A Mermaid diagram of NAME, what uses it and what it uses."""
+    modules = data["modules"]
+    if name not in modules:
+        tail = name.rsplit("::", 1)[-1]
+        near = sorted(n for n in modules if n.rsplit("::", 1)[-1] == tail)[:5]
+        print(f"{name} is not a module", file=sys.stderr)
+        if near:
+            print("Did you mean: " + ", ".join(near) + "?", file=sys.stderr)
+        return 1
+    shown = sorted({name} | set(modules[name]["used_by"]) | set(modules[name]["uses"]))
+    ids = {n: f"m{i}" for i, n in enumerate(shown)}
+    edges = sorted([(u, name) for u in modules[name]["used_by"]]
+                   + [(name, v) for v in modules[name]["uses"]])
+    lines = ["flowchart LR"] + [f'  {ids[n]}["{n}"]' for n in shown]
+    lines += [f"  {ids[a]} --> {ids[b]}" for a, b in edges]
+    print("\n".join(lines))
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("folder", nargs="?", help="folder to map (default: this project)")
     ap.add_argument("--json", action="store_true", help="print one JSON object")
     ap.add_argument("--check", action="store_true", help="name each module that nothing uses")
+    ap.add_argument("--picture", metavar="NAME", help="draw NAME with what uses it and what it uses")
     ap.add_argument("--allow", action="append", metavar="NAME",
                     help="allow NAME in --check (repeatable; replaces ALLOWED)")
     args = ap.parse_args()
+    if args.picture is not None and (args.json or args.check):
+        ap.error("--picture cannot be used with --json or --check")
     own = Path(__file__).resolve().parent.parent
     folder = Path(args.folder) if args.folder else own
     data = build(folder)
+    if args.picture is not None:
+        sys.exit(picture(data, args.picture))
     if args.check:
         allowed = ({n: "allowed by --allow" for n in args.allow} if args.allow is not None
                    else ALLOWED if folder.resolve() == own else {})

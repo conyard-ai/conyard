@@ -126,7 +126,7 @@ Every change of state is written by `queue` alone, with an event.
 - **Checks:** The patch, check output, flags, token counts and seconds are saved in the run folder, and `result.json` records the accepted result.
   The queue moves the task to `review` and records the patch on the attempt.
 - **If it fails:** A run that does not pass never reaches `review` and its patch is not offered as a proof.
-- **See:** [Ready for review on the board](BOARD.md#the-board-page), [conyard apply](COMMANDS.md#conyard-apply).
+- **See:** [Ready for you on the board](BOARD.md#the-board-page), [conyard apply](COMMANDS.md#conyard-apply).
 
 ## 9. Pull request
 

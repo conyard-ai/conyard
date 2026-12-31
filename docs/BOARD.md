@@ -24,31 +24,32 @@ Every page shares one frame. The top bar holds the Conyard mark, the page name, 
 
 ## The board page
 
-The board page itself shows three counts in its header: how many tasks are running, how many need you, how many are ready for review. The word **Live** means the page updates itself as tasks change. Below it, a strip shows each worker and what it is doing now. The folded line counts the remaining workers by state; opening it shows them in two groups, and live updates keep it open or closed as you left it.
+The board page itself shows three counts in its header: how many tasks are running, how many need you, how many are ready for you. The word **Live** means the page updates itself as tasks change. Below it, a strip shows each worker and what it is doing now. The folded line counts the remaining workers by state; opening it shows them in two groups, and live updates keep it open or closed as you left it.
 
-Seven columns follow, in this order:
+Eight columns follow, in this order:
 
 1. **Proposed** — work suggested but not queued yet.
 2. **Queued** — tasks waiting their turn, sorted by priority.
 3. **In progress** — running or checking right now.
 4. **Needs you** — a task asks you a question.
-5. **Ready for review** — proven work with a pull request to look at.
-6. **Approved** — a person approved the pull request; ready to merge.
-7. **Done** — merged work, newest first. Older merged tasks fold away, and a note says how many more are in the archive. Rejected and cancelled tasks fold away too.
+5. **Code review** — checks passed, no approval yet, and the newest commit was not read yet by a worker that only reviews. Without such a worker, or when it is switched off, the card stands under Ready for you and says `code not reviewed`. Locked; it says `No code waits for a review` when empty.
+6. **Ready for you** — proven work with a pull request to look at; where a reviewer is on, it has read the newest commit, with or without findings. A new commit sends the card back to Code review by itself.
+7. **Approved** — a person approved the pull request; ready to merge. An approved card stays here even while a new commit waits for review.
+8. **Done** — merged work, newest first. Older merged tasks fold away, and a note says how many more are in the archive. Rejected and cancelled tasks fold away too.
 
 Colour never stands alone; each badge also carries a word:
 
 - Grey — queued or cancelled, nothing happening.
 - Blue, gently breathing — active work, running or checking.
 - Amber — a person is needed: proposed work or a question.
-- Green — ready for review, or merged.
+- Green — in review, or merged.
 - Red — rejected.
 
 ## Cards
 
 Each card shows the task number, its priority (P0 is most urgent, P3 can wait), the goal, the project, an issue number if it came from GitHub, a worker chip saying `local` or `hosted`, and a word for its state, such as `working` or `planned`. A card in the queue also says what it waits for, or when it is tried again. Clicking the goal opens the task page.
 
-A card in review also shows next to its pull request whether the code review has read the newest commit: `code not reviewed yet` in amber, `code reviewed`, or `code reviewed, 2 findings` (one finding in the singular). Merged and rejected cards show no code review line.
+A card in review also shows next to its pull request whether the code review has read the newest commit: `code not reviewed` in amber, `code reviewed`, or `code reviewed, 2 findings` (one finding in the singular). Merged and rejected cards show no code review line.
 
 The area tag on a card is a filter. Click it and the board shows only tasks of that area, with a line like "Only web, 4 hidden" and a **Show all** link. The filter lives in the address, so you can share or keep it.
 

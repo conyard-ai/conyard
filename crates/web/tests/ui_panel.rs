@@ -81,7 +81,7 @@ fn the_panel_has_header_contract_attempts_checks_diff_and_log() {
     let html = panel::page(&story()).unwrap();
     assert!(html.contains("<title>Conyard — task #311</title>"));
     assert!(html.contains("<h1 id=\"task-title\">Task #311</h1>"));
-    assert!(html.contains("badge--ok") && html.contains("Ready for review"));
+    assert!(html.contains("badge--ok") && html.contains("Ready for you"));
     assert!(html.contains("local-w") && html.contains("local"));
     assert!(
         html.contains("started <time data-unix=\"36000\">10:00:00 UTC</time> · +0m 00s"),
