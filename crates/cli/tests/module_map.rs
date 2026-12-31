@@ -1,0 +1,194 @@
+//! Checks the module map script.
+
+use std::{fs, path::Path, process::Command};
+
+fn run(args: &[&str]) -> String {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/module-map.py");
+    let out = Command::new("python3")
+        .arg(script)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+fn write(dir: &Path, name: &str, text: &str) {
+    let path = dir.join(name);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+fn small_project() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        "crates/engine/src/lib.rs",
+        "//! The engine: runs tasks. It owns the queue.\npub mod a;\npub mod b;\npub mod queue;\npub mod unused;\npub mod work;\n",
+    );
+    write(dir.path(), "crates/engine/src/a.rs", "//! Module a.\n");
+    write(
+        dir.path(),
+        "crates/engine/src/b.rs",
+        "//! Module b.\npub mod c;\n",
+    );
+    write(dir.path(), "crates/engine/src/b/c.rs", "//! Module c.\n");
+    write(
+        dir.path(),
+        "crates/engine/src/queue.rs",
+        "//! The only module that writes task state. Every change is one transaction.\npub fn push() {}\n",
+    );
+    write(
+        dir.path(),
+        "crates/engine/src/unused.rs",
+        "/* A\n//! /* small */ licence. */\n// More.\n#![cfg_attr(\n    unix,\n    allow(dead_code)\n)]\n//! Never used.\n",
+    );
+    write(
+        dir.path(),
+        "crates/engine/src/work.rs",
+        r##"//! Works through the queue.
+use crate::{
+    a,
+    b::{self, c},
+};
+crate::queue::push();
+// crate::unused::never();
+/* crate::unused::never(); */
+let s = "crate::unused::never()";
+let r = r#"crate::unused::never()"#;
+#[cfg(not(test))]
+fn open() -> crate::real::Open { crate::real::Open { a: 1 } }
+const QUOTES: [char; 3] = ['\'', '"', '\u{7b}'];
+#[cfg(test)]
+fn pick<T: Copy, U>(t: T, u: U) { crate::unused::never() }
+enum Kind {
+    #[cfg(test)]
+    Fake,
+    Real(crate::variant::Of),
+}
+#[cfg(any(test, unix))]
+use crate::both;
+#[cfg(all(test, not(unix)))]
+mod more { use crate::unused; }
+#[cfg(test)]
+mod tests {
+    use crate::unused;
+}
+"##,
+    );
+    write(dir.path(), "crates/engine/src/both.rs", "//! Both.\n");
+    write(dir.path(), "crates/engine/src/variant.rs", "//! Variant.\n");
+    write(
+        dir.path(),
+        "crates/engine/src/real.rs",
+        "//! Real.\nuse super::*;\nuse crate::{b as unused, queue};\nmacro_rules! m { () => { use crate::a } }",
+    );
+    write(
+        dir.path(),
+        "crates/cli/src/main.rs",
+        "//! The command.\nmod up;\nuse conyard_engine::{b, queue};\nfn main() { up::status(); b::c::go() }\n",
+    );
+    write(dir.path(), "crates/cli/src/up/mod.rs", "//! Starts it.\n");
+    dir
+}
+
+/// Reads the strings of one JSON array, marked by its indented start.
+fn list(json: &str, marker: &str) -> Vec<String> {
+    let rest = &json[json.find(marker).unwrap() + marker.len()..];
+    rest[..rest.find(']').unwrap()]
+        .lines()
+        .filter(|l| l.contains('"'))
+        .map(|l| l.trim().trim_end_matches(',').trim_matches('"').to_owned())
+        .collect()
+}
+
+fn field(json: &str, module: &str, key: &str) -> Vec<String> {
+    let block = json.find(&format!("    \"{module}\": {{")).unwrap();
+    list(&json[block..], &format!("      \"{key}\": ["))
+}
+
+fn purpose(json: &str, module: &str) -> String {
+    let block = json.find(&format!("    \"{module}\": {{")).unwrap();
+    let at = json[block..].find("      \"purpose\": \"").unwrap();
+    let rest = &json[block + at + "      \"purpose\": \"".len()..];
+    rest[..rest.find('"').unwrap()].to_owned()
+}
+
+#[test]
+fn a_small_project_maps_modules_and_ignores_comments_strings_and_tests() {
+    let dir = small_project();
+    let folder = dir.path().to_str().unwrap();
+    let data = run(&[folder, "--json"]);
+
+    assert_eq!(
+        purpose(&data, "engine::queue"),
+        "The only module that writes task state."
+    );
+    assert_eq!(
+        field(&data, "engine::work", "uses"),
+        [
+            "engine::a",
+            "engine::b",
+            "engine::b::c",
+            "engine::both",
+            "engine::queue",
+            "engine::real",
+            "engine::variant"
+        ]
+    );
+    assert_eq!(
+        field(&data, "engine::queue", "used_by"),
+        ["cli", "engine::real", "engine::work"]
+    );
+    // A parent names its own child without any root, and `mod.rs` is the folder itself.
+    assert_eq!(field(&data, "cli::up", "used_by"), ["cli"]);
+    // A name that `use` brought in starts a path too.
+    assert_eq!(
+        field(&data, "engine::b::c", "used_by"),
+        ["cli", "engine::work"]
+    );
+    assert!(field(&data, "engine::unused", "used_by").is_empty());
+    assert_eq!(
+        field(&data, "engine::real", "uses"),
+        ["engine", "engine::a", "engine::b", "engine::queue"]
+    );
+    assert_eq!(purpose(&data, "engine::unused"), "Never used.");
+    assert_eq!(
+        list(&data, "  \"unused\": ["),
+        ["engine::unused", "engine::work"]
+    );
+
+    // A new connection shows up when the source gains a use.
+    write(
+        dir.path(),
+        "crates/engine/src/a.rs",
+        "//! Module a.\ncrate::unused::now_used();\n",
+    );
+    let after = run(&[folder, "--json"]);
+    assert_eq!(field(&after, "engine::unused", "used_by"), ["engine::a"]);
+    assert_eq!(list(&after, "  \"unused\": ["), ["engine::work"]);
+
+    // Markdown is sorted and the same code gives the same text.
+    let text = run(&[folder]);
+    assert_eq!(text, run(&[folder]));
+    let cli = text.find("## cli").unwrap();
+    let engine = text.find("## engine").unwrap();
+    let nothing = text.find("## Used by nothing").unwrap();
+    assert!(cli < engine && engine < nothing);
+    assert!(text[nothing..].contains("- `engine::work`"));
+    assert!(text[engine..nothing].contains("used by: `cli`, `engine::real`, `engine::work`"));
+}
+
+#[test]
+fn the_real_project_has_engine_queue_used_by_engine_work() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let data = run(&["--json"]);
+    assert!(field(&data, "engine::queue", "used_by").contains(&"engine::work".to_owned()));
+    assert!(field(&data, "engine::work", "uses").contains(&"engine::queue".to_owned()));
+    assert!(purpose(&data, "engine::queue").len() > 10);
+    assert_eq!(run(&[]), run(&[root.to_str().unwrap()]));
+}
