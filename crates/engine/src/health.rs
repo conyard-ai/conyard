@@ -411,8 +411,10 @@ fn answer_of(command: &mut Command) -> Option<(bool, String)> {
             return Some((status.success(), text));
         }
         if Instant::now() >= deadline {
-            // A program that hangs in the system may not even end now, so nobody waits for it.
+            // A program that hangs in the system may not even end now, so only a thread waits
+            // for it, and the system can forget it afterwards.
             let _ = child.kill();
+            thread::spawn(move || child.wait());
             return None;
         }
         thread::sleep(Duration::from_millis(20));
