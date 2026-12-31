@@ -5,7 +5,7 @@
 
 ## Files of the engine
 - `queue.rs`: all states and events, the only place that writes them. Everything else calls its functions.
-- `work.rs`: the loop of a worker, recovery after a crash, and the text of add, list, show, retry and cancel.
+- `work.rs`: the loop of a worker, recovery after a crash, and add, retry and cancel. `work/view.rs`: what list and show print.
 - `run.rs`: one attempt: baseline, first message, turns, `result.json`. `package.rs` picks these notes.
 - `runner.rs`: starts the agent program and reads its event lines (`Progress`). `usage.rs` and `meter.rs` count tokens from the same lines.
 - `verify.rs`, `check.rs`: proof and checks. `grades.rs`: the report card. `breaks.rs`: small breaks from a patch.
