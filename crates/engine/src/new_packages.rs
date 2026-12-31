@@ -1,12 +1,14 @@
 //! Reads the names of packages a change adds to dependency files.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use toml::{Table, Value};
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Added {
     pub registry: Vec<String>,
     pub elsewhere: Vec<String>,
+    /// Names that keep their name but come from another source. Empty for `cargo`.
+    pub moved: Vec<String>,
 }
 
 const KINDS: [&str; 3] = ["dependencies", "dev-dependencies", "build-dependencies"];
@@ -86,6 +88,7 @@ pub fn cargo(old: &str, new: &str) -> Result<Added, String> {
     Ok(Added {
         registry: registry.into_iter().collect(),
         elsewhere: elsewhere.into_iter().collect(),
+        moved: Vec::new(),
     })
 }
 
@@ -143,11 +146,16 @@ fn joined(text: &str) -> String {
     out
 }
 
+/// A line with its options and markers cut away, and the spaces at its ends left out.
+fn cut(line: &str) -> &str {
+    let part = line.split(" --").next().unwrap_or(line);
+    part.split(" ;").next().unwrap_or(part).trim()
+}
+
 /// What identifies a requirement from an address or a folder: the name in `#egg=`, or else
 /// the place itself. Options and markers after it are left out.
 fn place(line: &str) -> String {
-    let place = line.split(" --").next().unwrap_or(line);
-    let place = place.split(" ;").next().unwrap_or(place).trim();
+    let place = cut(line);
     let egg = place.split_once('#').and_then(|(_, fragment)| {
         let mut parts = fragment.split('&');
         parts.find_map(|part| part.strip_prefix("egg="))
@@ -158,8 +166,9 @@ fn place(line: &str) -> String {
     }
 }
 
-/// One requirement line: its identifying name and whether it comes from elsewhere.
-fn entry(line: &str) -> Option<(String, bool)> {
+/// One requirement line: its name, whether it comes from elsewhere, and its source. The source
+/// is empty for the registry, the address after an `@` without its marker, or the place itself.
+fn entry(line: &str) -> Option<(String, bool, String)> {
     let line = line.replace('\t', " ");
     let l = line.split(" #").next().unwrap_or(&line).trim();
     // An editable install is an option by its form, but it adds a package.
@@ -167,35 +176,51 @@ fn entry(line: &str) -> Option<(String, bool)> {
         if let Some(rest) = l.strip_prefix(flag)
             && rest.starts_with([' ', '='])
         {
-            return Some((place(rest[1..].trim()), true));
+            let rest = rest[1..].trim();
+            return Some((place(rest), true, cut(rest).to_string()));
         }
     }
     if l.is_empty() || l.starts_with('#') || l.starts_with('-') {
         return None;
     }
     if is_place(l) {
-        return Some((place(l), true));
+        return Some((place(l), true, cut(l).to_string()));
     }
-    let requirement = l.split(';').next().unwrap_or(l);
-    Some((norm(name(l)), requirement.contains('@')))
+    // Options and markers may hold an `@` of their own.
+    let requirement = cut(l).split(';').next().unwrap_or(l);
+    let source = requirement
+        .split_once('@')
+        .map(|(_, rest)| rest.trim().to_string())
+        .unwrap_or_default();
+    Some((norm(name(l)), requirement.contains('@'), source))
 }
 
-fn specs<'a>(items: impl Iterator<Item = &'a str>) -> Vec<(String, bool)> {
+fn specs<'a>(items: impl Iterator<Item = &'a str>) -> Vec<(String, bool, String)> {
     items.filter_map(entry).collect()
 }
 
-fn diff(old: Vec<(String, bool)>, new: Vec<(String, bool)>) -> Added {
-    let seen: BTreeSet<&str> = old.iter().map(|(n, _)| n.as_str()).collect();
-    let (mut registry, mut elsewhere) = (BTreeSet::new(), BTreeSet::new());
-    for (n, out) in new {
-        if !seen.contains(n.as_str()) {
-            let set = if out { &mut elsewhere } else { &mut registry };
-            set.insert(n);
+fn diff(old: Vec<(String, bool, String)>, new: Vec<(String, bool, String)>) -> Added {
+    let mut sources: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    for (n, _, src) in &old {
+        sources.entry(n.as_str()).or_default().insert(src.clone());
+    }
+    let (mut registry, mut elsewhere, mut moved) =
+        (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+    for (n, out, src) in new {
+        if let Some(old_src) = sources.get(n.as_str()) {
+            if !old_src.contains(&src) {
+                moved.insert(n);
+            }
+        } else if out {
+            elsewhere.insert(n);
+        } else {
+            registry.insert(n);
         }
     }
     Added {
         registry: registry.into_iter().collect(),
         elsewhere: elsewhere.into_iter().collect(),
+        moved: moved.into_iter().collect(),
     }
 }
 
@@ -206,7 +231,7 @@ pub fn requirements(old: &str, new: &str) -> Result<Added, String> {
 
 /// Names added to `project.dependencies` or any `project.optional-dependencies` list.
 pub fn pyproject(old: &str, new: &str) -> Result<Added, String> {
-    let deps = |text: &str| -> Result<Vec<(String, bool)>, String> {
+    let deps = |text: &str| -> Result<Vec<(String, bool, String)>, String> {
         let root = read(text)?;
         let items = root
             .get("project")
@@ -365,5 +390,49 @@ mod tests {
                 .unwrap_err()
                 .contains("cannot be read")
         );
+    }
+
+    #[test]
+    fn requirements_moves_a_name_between_sources_and_back() {
+        let registry = "pkg==1\n";
+        let first = "pkg @ https://example.invalid/a.whl\n";
+        let second = "pkg @ https://example.invalid/b.whl\n";
+        for (old, new) in [(registry, first), (first, second), (second, registry)] {
+            let got = requirements(old, new).unwrap();
+            assert_eq!(got.moved, ["pkg"]);
+            assert!(got.registry.is_empty() && got.elsewhere.is_empty());
+        }
+        let marked = requirements(
+            first,
+            "pkg @ https://example.invalid/a.whl ; python_version>'3'",
+        )
+        .unwrap();
+        assert!(marked.moved.is_empty());
+    }
+
+    #[test]
+    fn pyproject_moves_a_name_from_an_address() {
+        let old = "[project]\ndependencies = ['pkg==1']\n";
+        let new = "[project]\ndependencies = ['pkg @ https://example.invalid/a.whl']\n";
+        let got = pyproject(old, new).unwrap();
+        assert_eq!(got.moved, ["pkg"]);
+        assert!(got.registry.is_empty() && got.elsewhere.is_empty());
+        assert_eq!(pyproject(new, old).unwrap().moved, ["pkg"]);
+    }
+
+    #[test]
+    fn a_changed_version_alone_adds_nothing() {
+        let req = requirements("pkg==1\n", "pkg==2\n").unwrap();
+        assert!(req.registry.is_empty() && req.elsewhere.is_empty() && req.moved.is_empty());
+        let option = "--extra-index-url https://user@example.invalid/simple";
+        let got = requirements("pkg==1\n", &format!("pkg==2 {option}\nnew==1 {option}\n")).unwrap();
+        assert_eq!(got.registry, ["new"]);
+        assert!(got.elsewhere.is_empty() && got.moved.is_empty());
+        let dep = pyproject(
+            "[project]\ndependencies = ['pkg==1']\n",
+            "[project]\ndependencies = ['pkg==2']\n",
+        )
+        .unwrap();
+        assert!(dep.registry.is_empty() && dep.elsewhere.is_empty() && dep.moved.is_empty());
     }
 }
