@@ -63,6 +63,8 @@ let r = r#"crate::unused::never()"#;
 #[cfg(not(test))]
 fn open() -> crate::real::Open { crate::real::Open { a: 1 } }
 const QUOTES: [char; 3] = ['\'', '"', '\u{7b}'];
+#[cfg(test)]
+fn pick<T: Copy, U>(t: T, u: U) { crate::unused::never() }
 enum Kind {
     #[cfg(test)]
     Fake,
