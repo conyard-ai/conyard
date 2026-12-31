@@ -112,7 +112,8 @@ fn project_with_origin(dir: &Path, name: &str) -> (PathBuf, String) {
     (project.canonicalize().unwrap(), newest)
 }
 
-/// The program with an empty home folder. It passes only the home folder on to `git`, and inside
+/// The program with an empty home folder. It gives `git` that folder but no other settings from
+/// outside (`PASSED_ON` in process.rs), and inside
 /// the lock of the checks nobody can read the git settings of the person.
 fn conyard() -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_conyard"));
@@ -124,6 +125,9 @@ fn git(dir: &Path, args: &[&str]) -> String {
     let mut cmd = Command::new("git");
     cmd.args(args)
         .current_dir(dir)
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("HOME", env!("CARGO_TARGET_TMPDIR"));
     for (k, v) in [
         ("GIT_AUTHOR_NAME", "Test"),
