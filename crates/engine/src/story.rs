@@ -329,6 +329,12 @@ const REASONS: &[(&str, &str, &str, &str)] = &[
         "Set a new date with `conyard worker NAME --until YYYY-MM-DD`, then run `conyard retry ID`.",
     ),
     (
+        "its plan is used up, it rests",
+        "The provider's plan is used up.",
+        "The worker waits: its plan is used up, it rests until the provider works again, at most seven days from now.",
+        "Wait for the rest to end, or check it with `conyard worker NAME`.",
+    ),
+    (
         "budget of",
         "The worker used up its budget.",
         "It reached its request or token limit for the last 30 days.",
@@ -1232,6 +1238,11 @@ mod tests {
                 Some("conyard worker NAME --until YYYY-MM-DD"),
             ),
             (
+                "its plan is used up, it rests until the provider works again",
+                "The provider's plan is used up.",
+                Some("conyard worker NAME"),
+            ),
+            (
                 "the request budget of 2 is reached, reset at 2026-03-01",
                 "The worker used up its budget.",
                 Some("conyard worker NAME --clear"),
@@ -1331,6 +1342,7 @@ mod tests {
             "direct cannot run tasks yet",
             "it is switched off",
             "the worker ended on 2026-01-01",
+            "its plan is used up, it rests until the provider works again",
             "the request budget of 2 is reached, reset at 2026-03-01",
             "the agent program is not installed: claude",
             "cannot start the agent: permission denied",

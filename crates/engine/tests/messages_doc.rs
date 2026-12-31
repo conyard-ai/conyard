@@ -87,8 +87,8 @@ const MESSAGES: &[(&str, Option<&str>)] = &[
         Some("no money left"),
     ),
     (
-        "Its plan is used up, it rests for an hour",
-        Some("its plan is used up"),
+        "Its plan is used up, it rests until the provider works again",
+        Some("its plan is used up, it rests until the provider works again"),
     ),
     (
         "A path in `paths` is not a valid pattern",
