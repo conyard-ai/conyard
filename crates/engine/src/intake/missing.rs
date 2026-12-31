@@ -212,6 +212,23 @@ where
         .collect()
 }
 
+/// Existing test files that a pattern in `paths` covers, but that no entry names exactly. They
+/// look as if the task may change them, and stay protected all the same. In the order of the
+/// alphabet, and empty when a pattern is broken.
+pub fn still_protected(paths: &[String], tests: &[String], files: &[String]) -> Vec<String> {
+    let globs = (crate::project::globs(paths), crate::project::globs(tests));
+    let (Ok(covered), Ok(tests)) = globs else {
+        return Vec::new();
+    };
+    let mut found: Vec<String> = files
+        .iter()
+        .filter(|f| tests.is_match(f) && covered.is_match(f) && !paths.contains(f))
+        .cloned()
+        .collect();
+    found.sort();
+    found
+}
+
 fn words(text: &str) -> impl Iterator<Item = &str> {
     text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
         .filter(|w| is_name(w))
@@ -717,5 +734,26 @@ mod tests {
                 want_built("BetaKind", &["src/d.rs"], 0),
             ]
         );
+    }
+
+    #[test]
+    fn a_pattern_opens_no_existing_test_that_is_not_named() {
+        let list = |all: &[&str]| all.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let files = list(&[
+            "x/tests/c.rs",
+            "x/tests/a.rs",
+            "x/tests/b.rs",
+            "x/src/lib.rs",
+        ]);
+        let tests = list(&["x/tests/**"]);
+        let hint = |paths: &[&str]| still_protected(&list(paths), &tests, &files);
+        assert_eq!(
+            hint(&["x/tests/*.rs", "x/tests/a.rs"]),
+            ["x/tests/b.rs", "x/tests/c.rs"]
+        );
+        // Nobody expects that these may change: no pattern covers them.
+        assert!(hint(&["x/src/*.rs", "x/tests/a.rs"]).is_empty());
+        assert!(hint(&["x/tests/new_*.rs"]).is_empty());
+        assert!(hint(&["["]).is_empty());
     }
 }
