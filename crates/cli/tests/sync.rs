@@ -454,3 +454,88 @@ fn an_issue_is_not_done_before_its_code_could_be_fetched() {
     assert!(out.status.success());
     assert_eq!(queue.merged_issues().unwrap().len(), 1);
 }
+
+const MERGED_GH: &str = r#"#!/bin/bash
+if [ "$1 $2" = "api user" ]; then echo me; exit 0; fi
+if [ "$1 $2" = "pr view" ]; then echo '{"state":"MERGED","reviewDecision":null,"latestReviews":[],"headRefOid":"c2","reviews":[]}'; exit 0; fi
+echo "unexpected: $*" >&2; exit 9
+"#;
+
+fn queued_task(queue: &mut Queue, project: &Path) {
+    let contract =
+        Contract::parse("goal='Stay queued'\ndone_when='d'\npaths=['a']\nkind='code'").unwrap();
+    queue
+        .add(&New {
+            project,
+            source: "test",
+            source_key: "queued",
+            contract: &contract,
+            worker: None,
+            priority: 0,
+        })
+        .unwrap();
+}
+
+fn sync_out(dir: &Path, project: &Path, home: &Path, bin: Option<&Path>) -> String {
+    let mut cmd = own_home::conyard(dir);
+    cmd.arg("sync")
+        .current_dir(project)
+        .env("CONYARD_HOME", home);
+    if let Some(bin) = bin {
+        cmd.env(
+            "PATH",
+            format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+        );
+    }
+    let out = cmd.output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn sync_names_one_merged_pull_request_and_not_the_queue() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let (project, _) = project_with_origin(dir.path(), "project");
+    fs::create_dir_all(&home).unwrap();
+    let mut queue = Queue::open(&home).unwrap();
+    let id = review_task(
+        &mut queue,
+        &project,
+        "merged",
+        "https://example.test/pull/2",
+    );
+    queued_task(&mut queue, &project);
+    drop(queue);
+
+    let bin = dir.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let gh = bin.join("gh");
+    fs::write(&gh, MERGED_GH).unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(
+        sync_out(dir.path(), &project, &home, Some(&bin)),
+        format!("Task {id} is now merged.\n")
+    );
+}
+
+#[test]
+fn sync_without_a_change_prints_one_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let project = dir.path().join("project");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&project).unwrap();
+    let mut queue = Queue::open(&home).unwrap();
+    queued_task(&mut queue, &project);
+    drop(queue);
+
+    assert_eq!(
+        sync_out(dir.path(), &project, &home, None),
+        "Nothing changed on GitHub.\n"
+    );
+}

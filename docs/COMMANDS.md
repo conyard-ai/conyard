@@ -168,6 +168,7 @@ conyard review --watch
 ### conyard sync
 
 Learn from GitHub which pull requests were merged or closed and which awaited issues were closed as completed.
+Prints each changed task and each finished issue, and errors when something went wrong; prints `Nothing changed on GitHub.` when there was neither. `conyard list` shows all tasks.
 ```sh
 conyard sync
 ```
