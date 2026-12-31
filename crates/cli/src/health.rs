@@ -42,6 +42,7 @@ mod tests {
             mark,
             what: what.into(),
             next: next.map(str::to_owned),
+            count: 1,
         }
     }
     fn fine(what: &str) -> Line {

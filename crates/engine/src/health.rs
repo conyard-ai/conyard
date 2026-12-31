@@ -47,12 +47,14 @@ pub enum Mark {
     Unknown,
 }
 
-/// One checked fact, and what to do about it.
+/// One checked fact, or several of the same kind, and what to do about it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Line {
     pub mark: Mark,
     pub what: String,
     pub next: Option<String>,
+    /// How many facts the line stands for.
+    pub count: usize,
 }
 
 /// A running Conyard program.
@@ -113,6 +115,7 @@ fn line(mark: Mark, what: impl Into<String>, next: Option<String>) -> Line {
         mark,
         what: what.into(),
         next,
+        count: 1,
     }
 }
 fn fine(what: impl Into<String>) -> Line {
@@ -258,7 +261,10 @@ pub fn lines(facts: &Facts) -> Vec<Line> {
         } else {
             format!("{more} more tasks wait for your answer")
         };
-        out.push(problem(what, "See them with: conyard list"));
+        out.push(Line {
+            count: more,
+            ..problem(what, "See them with: conyard list")
+        });
     }
 
     out.extend(facts.unread.iter().map(|part| unknown(*part)));
@@ -283,7 +289,11 @@ pub fn lines(facts: &Facts) -> Vec<Line> {
 
 /// The single line on top: all well, how many problems, or not all checked.
 pub fn top(lines: &[Line]) -> Line {
-    let problems = lines.iter().filter(|l| l.mark == Mark::Problem).count();
+    let problems: usize = lines
+        .iter()
+        .filter(|l| l.mark == Mark::Problem)
+        .map(|l| l.count)
+        .sum();
     if problems > 0 {
         let what = if problems == 1 {
             "1 problem".into()
@@ -763,7 +773,7 @@ mod tests {
             Mark::Problem,
             Some("See them with: conyard list"),
         );
-        assert_eq!(top(&got), line(Mark::Problem, "4 problems", None));
+        assert_eq!(top(&got), line(Mark::Problem, "5 problems", None));
         f.tasks.pop();
         check(
             &lines(&f),

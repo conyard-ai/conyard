@@ -22,9 +22,8 @@ conyard doctor
 
 Show the health of Conyard with one line on top: the problems first, then what
 could not be checked, with the next step in the line below when there is one.
-A task that waits for an answer is a problem: up to three are named with their
-reason, and the rest count together as one more problem with `conyard list` as the
-next step.
+Each task that waits for an answer is a problem: up to three are named with their
+reason, and the rest share one line with `conyard list` as the next step.
 `--all` also shows what is fine. The exit code is 0 when all is well, 1 when
 there is a problem or something could not be checked.
 ```sh
