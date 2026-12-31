@@ -17,6 +17,19 @@ fn run(args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
+fn check_run(args: &[&str]) -> (i32, String) {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/module-map.py");
+    let out = Command::new("python3")
+        .arg(script)
+        .args(args)
+        .output()
+        .unwrap();
+    (
+        out.status.code().unwrap(),
+        String::from_utf8(out.stdout).unwrap(),
+    )
+}
+
 fn write(dir: &Path, name: &str, text: &str) {
     let path = dir.join(name);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -181,6 +194,52 @@ fn a_small_project_maps_modules_and_ignores_comments_strings_and_tests() {
     assert!(cli < engine && engine < nothing);
     assert!(text[nothing..].contains("- `engine::work`"));
     assert!(text[engine..nothing].contains("used by: `cli`, `engine::real`, `engine::work`"));
+}
+
+#[test]
+fn the_check_names_an_unused_module() {
+    let dir = small_project();
+    let folder = dir.path().to_str().unwrap();
+    let (code, text) = check_run(&[folder, "--check", "--allow", "engine::work"]);
+    assert_eq!(code, 1);
+    assert!(text.lines().any(|l| l == "engine::unused"), "{text}");
+    assert!(text.contains("Connect the module"), "{text}");
+    let (code, text) = check_run(&[
+        folder,
+        "--check",
+        "--allow",
+        "engine::work",
+        "--allow",
+        "engine::unused",
+    ]);
+    assert_eq!(code, 0);
+    assert_eq!(text, "");
+}
+
+#[test]
+fn the_check_names_a_used_allowed_module() {
+    let dir = small_project();
+    let folder = dir.path().to_str().unwrap();
+    let (code, text) = check_run(&[
+        folder,
+        "--check",
+        "--allow",
+        "engine::work",
+        "--allow",
+        "engine::queue",
+        "--allow",
+        "engine::none",
+    ]);
+    assert_eq!(code, 1);
+    assert!(text.contains("engine::queue"), "{text}");
+    assert!(text.contains("engine::none"), "{text}");
+}
+
+#[test]
+fn the_real_project_passes_the_module_check() {
+    let (code, text) = check_run(&["--check"]);
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(text, "");
 }
 
 #[test]

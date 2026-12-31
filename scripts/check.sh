@@ -23,6 +23,7 @@ esac
 
 cargo fmt --check
 scripts/check-js.sh
+python3 scripts/module-map.py --check
 cargo clippy --all-targets --locked -- -D warnings
 if [ "$quick" = true ]; then
     cargo test --locked -- --skip needs_lock

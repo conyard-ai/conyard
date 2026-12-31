@@ -63,6 +63,7 @@ fn page_and_live_update_carry_the_same_short_build_apart_from_the_board() {
     let data = overview::Overview {
         cards: Vec::new(),
         workers: Vec::new(),
+        broken: Vec::new(),
     };
     assert_ne!(build_tag(&board::page(&data).unwrap()), hash);
 }
