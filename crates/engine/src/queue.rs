@@ -469,6 +469,7 @@ impl Queue {
         let path = conyard_home.join("conyard.db");
         let mut db = Connection::open(&path).map_err(text)?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).map_err(io)?;
+        close_backups(conyard_home);
         db.busy_timeout(Duration::from_secs(10)).map_err(text)?;
         db.pragma_update(None, "journal_mode", "WAL")
             .map_err(text)?;
@@ -1526,6 +1527,9 @@ static BACKUP_N: AtomicU64 = AtomicU64::new(0);
 /// that only the user can enter, and gets the rights of the database before it moves out.
 fn private_copy(db: &Connection, copy: &Path) -> Result<(), String> {
     let io = |e: std::io::Error| format!("cannot make a copy of the task database: {e}");
+    if copy.exists() {
+        return Err(format!("{} exists already", copy.display()));
+    }
     let room = copy.with_extension("new");
     fs::DirBuilder::new()
         .mode(0o700)
@@ -1581,7 +1585,6 @@ fn migrate(db: &mut Connection, steps: &[&str], home: &Path) -> Result<(), Strin
         return Ok(());
     }
     let copy = if at > 0 {
-        close_backups(home);
         let copy = backup_path(home, at);
         private_copy(db, &copy)?;
         Some(copy)
@@ -3111,7 +3114,11 @@ mod tests {
             fs::write(file, "x").unwrap();
             fs::set_permissions(file, fs::Permissions::from_mode(0o644)).unwrap();
         }
+        drop(Queue::open(&home).unwrap());
+        assert_eq!(mode(&old), 0o600, "corrected without an upgrade");
         let mut db = Connection::open(home.join("conyard.db")).unwrap();
+        assert!(private_copy(&db, &old).is_err());
+        assert_eq!(fs::read_to_string(&old).unwrap(), "x");
         let mut steps = MIGRATIONS.to_vec();
         steps.push("CREATE TABLE one_more (id INTEGER);");
         migrate(&mut db, &steps, &home).unwrap();
