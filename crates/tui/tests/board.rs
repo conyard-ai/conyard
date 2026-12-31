@@ -124,7 +124,7 @@ fn worker_line_shows_name_tier_state_and_task() {
         let strip = screen(w, h, &data, None);
         assert!(strip.contains("↗ local-w local working #42"), "{strip}");
         assert!(!strip.contains("host-w"), "{strip}");
-        assert!(strip.contains(" | 1 others idle"), "{strip}");
+        assert!(strip.contains("  |  1 other idle"), "{strip}");
     }
 }
 
@@ -297,7 +297,7 @@ fn worker_line_lists_only_working_workers_and_counts_the_others() {
     let first = text.lines().next().unwrap().trim_end();
     assert_eq!(
         first,
-        "Workers: ◆ own-w local working #7  |  ↗ host-w hosted working #8  |  ◇ review-w hosted working #11 · ◆ own agent  ↗ other program  ◇ only reviews | 9 others idle"
+        "Workers: ◆ own-w local working #7  |  ↗ host-w hosted working #8  |  ◇ review-w hosted working #11  |  9 others idle · ◆ own agent  ↗ other program  ◇ only reviews"
     );
     assert!(!first.contains("w1 "), "{first}");
 }
@@ -345,7 +345,7 @@ fn working_worker_at_the_end_of_twelve_fits_in_a_narrow_window() {
     let text = screen(80, 24, &data, None);
     assert_eq!(
         text.lines().next().unwrap().trim_end(),
-        "Workers: ↗ last-w hosted working #99 | 11 others idle"
+        "Workers: ↗ last-w hosted working #99  |  11 others idle"
     );
 }
 

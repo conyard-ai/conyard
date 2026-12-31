@@ -173,6 +173,12 @@ fn workers(data: &Overview) -> String {
                 task
             ));
         }
+        // Before the key of the symbols: a narrow window cuts off the end first.
+        match list.len() - working.len() {
+            0 => {}
+            1 => s.push_str("  |  1 other idle"),
+            n => s.push_str(&format!("  |  {n} others idle")),
+        }
         let own = working.iter().any(|w| w.own_agent);
         let reviews = working.iter().any(|w| !w.own_agent && w.reviews_only);
         let other = working.iter().any(|w| !w.own_agent && !w.reviews_only);
@@ -188,10 +194,6 @@ fn workers(data: &Overview) -> String {
             .collect();
         if shown.len() > 1 {
             s.push_str(&format!(" · {}", shown.join("  ")));
-        }
-        let others = list.len() - working.len();
-        if others > 0 {
-            s.push_str(&format!(" | {others} others idle"));
         }
     }
     if let Some(line) = idle_line(&data.cards) {
