@@ -139,7 +139,7 @@ fn draw_column(
 }
 
 /// One line: kind symbol, worker name, local or hosted, state, and current task
-/// for each working worker, then how many others are idle.
+/// for each working worker, then the idle and off workers counted by state.
 /// A short key at the end explains the symbols when more than one kind is shown.
 /// While nothing runs or checks, the row below says why no queued task can start: at the
 /// end of the first one it would be cut off as soon as there are a few workers.
@@ -149,9 +149,10 @@ fn workers(data: &Overview) -> String {
         return "Workers: none".into();
     }
     let working: Vec<_> = list.iter().filter(|w| w.state == "working").collect();
+    let counts = counts_by_state(list);
     let mut s = String::from("Workers: ");
     if working.is_empty() {
-        s.push_str(&format!("{} idle", list.len()));
+        s.push_str(&counts);
     } else {
         for (i, w) in working.iter().enumerate() {
             if i > 0 {
@@ -174,10 +175,8 @@ fn workers(data: &Overview) -> String {
             ));
         }
         // Before the key of the symbols: a narrow window cuts off the end first.
-        match list.len() - working.len() {
-            0 => {}
-            1 => s.push_str("  |  1 other idle"),
-            n => s.push_str(&format!("  |  {n} others idle")),
+        if !counts.is_empty() {
+            s.push_str(&format!("  |  {counts}"));
         }
         let own = working.iter().any(|w| w.own_agent);
         let reviews = working.iter().any(|w| !w.own_agent && w.reviews_only);
@@ -201,6 +200,18 @@ fn workers(data: &Overview) -> String {
         s.push_str(&line);
     }
     s
+}
+
+/// Count the workers that do not work by state, leaving out zeros: `3 idle, 2 off`.
+fn counts_by_state(list: &[WorkerInfo]) -> String {
+    ["idle", "cooling down", "off"]
+        .iter()
+        .filter_map(|state| {
+            let n = list.iter().filter(|w| w.state == *state).count();
+            (n > 0).then(|| format!("{n} {state}"))
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// The symbol before a worker name: Conyard's own agent, a reviewer, or another program.

@@ -124,7 +124,7 @@ fn worker_line_shows_name_tier_state_and_task() {
         let strip = screen(w, h, &data, None);
         assert!(strip.contains("↗ local-w local working #42"), "{strip}");
         assert!(!strip.contains("host-w"), "{strip}");
-        assert!(strip.contains("  |  1 other idle"), "{strip}");
+        assert!(strip.contains("  |  1 idle"), "{strip}");
     }
 }
 
@@ -297,7 +297,7 @@ fn worker_line_lists_only_working_workers_and_counts_the_others() {
     let first = text.lines().next().unwrap().trim_end();
     assert_eq!(
         first,
-        "Workers: ◆ own-w local working #7  |  ↗ host-w hosted working #8  |  ◇ review-w hosted working #11  |  9 others idle · ◆ own agent  ↗ other program  ◇ only reviews"
+        "Workers: ◆ own-w local working #7  |  ↗ host-w hosted working #8  |  ◇ review-w hosted working #11  |  9 idle · ◆ own agent  ↗ other program  ◇ only reviews"
     );
     assert!(!first.contains("w1 "), "{first}");
 }
@@ -329,7 +329,7 @@ fn all_working_workers_are_listed_without_a_count() {
         text.lines().next().unwrap().trim_end(),
         "Workers: ↗ a-w local working #1  |  ◆ b-w hosted working #2 · ◆ own agent  ↗ other program"
     );
-    assert!(!text.contains("others idle"), "{text}");
+    assert!(!text.contains("idle"), "{text}");
 }
 
 #[test]
@@ -345,8 +345,111 @@ fn working_worker_at_the_end_of_twelve_fits_in_a_narrow_window() {
     let text = screen(80, 24, &data, None);
     assert_eq!(
         text.lines().next().unwrap().trim_end(),
-        "Workers: ↗ last-w hosted working #99  |  11 others idle"
+        "Workers: ↗ last-w hosted working #99  |  11 idle"
     );
+}
+
+/// Workers that are not working, in one state.
+fn resting(count: usize, state: &'static str) -> Vec<WorkerInfo> {
+    (1..=count)
+        .map(|i| worker(&format!("{state}-w{i}"), true, state, None))
+        .collect()
+}
+
+#[test]
+fn idle_and_off_are_counted_separately_without_a_working_worker() {
+    let mut held = card(70, State::Queued, "Fix board layout");
+    held.waits = Some(waits::Reason::Held(
+        50,
+        "crates/web/assets/board.css".into(),
+    ));
+    let mut workers = resting(3, "idle");
+    workers.extend(resting(2, "off"));
+    let data = Overview {
+        cards: vec![
+            card(50, State::Review, "First"),
+            card(51, State::Review, "Second"),
+            card(52, State::Review, "Third"),
+            held,
+        ],
+        workers,
+    };
+    let text = screen(160, 40, &data, None);
+    let mut rows = text.lines();
+    assert_eq!(rows.next().unwrap().trim_end(), "Workers: 3 idle, 2 off");
+    assert_eq!(
+        rows.next().unwrap().trim_end(),
+        "3 results wait for your review"
+    );
+    assert!(!text.contains('·'), "{text}");
+}
+
+#[test]
+fn idle_and_off_are_counted_separately_after_working_workers() {
+    let mut workers = vec![
+        worker_kind("own-w", true, true, "working", Some(7)),
+        worker("host-w", false, "working", Some(8)),
+    ];
+    workers.extend(resting(3, "idle"));
+    workers.extend(resting(2, "off"));
+    let data = Overview {
+        cards: Vec::new(),
+        workers,
+    };
+    let text = screen(200, 40, &data, None);
+    assert_eq!(
+        text.lines().next().unwrap().trim_end(),
+        "Workers: ◆ own-w local working #7  |  ↗ host-w hosted working #8  |  3 idle, 2 off · ◆ own agent  ↗ other program"
+    );
+    assert_eq!(
+        text.lines().nth(1).unwrap().trim_end(),
+        "No task is ready to start",
+        "{text}"
+    );
+}
+
+#[test]
+fn only_off_is_counted_without_idle() {
+    for working in [false, true] {
+        let mut workers = resting(2, "off");
+        if working {
+            workers.push(worker("work-w", false, "working", Some(12)));
+        }
+        let data = Overview {
+            cards: Vec::new(),
+            workers,
+        };
+        let text = screen(160, 40, &data, None);
+        let expected = if working {
+            "Workers: ↗ work-w hosted working #12  |  2 off"
+        } else {
+            "Workers: 2 off"
+        };
+        assert_eq!(text.lines().next().unwrap().trim_end(), expected);
+        assert!(!text.contains("idle"), "{text}");
+    }
+}
+
+#[test]
+fn only_idle_is_counted_without_off() {
+    for working in [false, true] {
+        let mut workers = resting(3, "idle");
+        if working {
+            workers.push(worker("work-w", false, "working", Some(12)));
+        }
+        let data = Overview {
+            cards: Vec::new(),
+            workers,
+        };
+        let text = screen(160, 40, &data, None);
+        let expected = if working {
+            "Workers: ↗ work-w hosted working #12  |  3 idle"
+        } else {
+            "Workers: 3 idle"
+        };
+        assert_eq!(text.lines().next().unwrap().trim_end(), expected);
+        assert!(!text.contains("off"), "{text}");
+    }
 }
 
 #[test]
