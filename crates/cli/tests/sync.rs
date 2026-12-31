@@ -4,7 +4,12 @@ use conyard_engine::{
     intake::Contract,
     queue::{CodeReview, Ending, New, Owner, Queue, State},
 };
-use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 const GH: &str = r#"#!/bin/bash
 if [ "$1 $2" = "api user" ]; then echo me; exit 0; fi
@@ -72,6 +77,61 @@ fn review_task(queue: &mut Queue, project: &Path, key: &str, url: &str) -> i64 {
     id
 }
 
+/// A small real project whose `origin` holds one newer commit not yet fetched here.
+fn project_with_origin(dir: &Path, name: &str) -> (PathBuf, String) {
+    let (origin, work, project) = (
+        dir.join(format!("{name}.git")),
+        dir.join(format!("{name}-work")),
+        dir.join(name),
+    );
+    fs::create_dir_all(&origin).unwrap();
+    fs::create_dir_all(&work).unwrap();
+    let o = origin.display().to_string();
+    for args in [
+        &["init", "-q", "--bare"][..],
+        &["symbolic-ref", "HEAD", "refs/heads/main"],
+    ] {
+        git(&origin, args);
+    }
+    git(&work, &["init", "-q", "-b", "main"]);
+    fs::write(work.join("a"), "one\n").unwrap();
+    for args in [
+        &["add", "a"][..],
+        &["commit", "-q", "-m", "first"],
+        &["remote", "add", "origin", &o],
+        &["push", "-q", "origin", "main"],
+    ] {
+        git(&work, args);
+    }
+    let clone = project.display().to_string();
+    git(dir, &["clone", "-q", &o, &clone]);
+    fs::write(work.join("a"), "two\n").unwrap();
+    git(&work, &["commit", "-q", "-am", "second"]);
+    git(&work, &["push", "-q", "origin", "main"]);
+    let newest = git(&work, &["rev-parse", "HEAD"]);
+    (project.canonicalize().unwrap(), newest)
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let mut cmd = Command::new("git");
+    cmd.args(args).current_dir(dir);
+    for (k, v) in [
+        ("GIT_AUTHOR_NAME", "Test"),
+        ("GIT_AUTHOR_EMAIL", "test@example.test"),
+        ("GIT_COMMITTER_NAME", "Test"),
+        ("GIT_COMMITTER_EMAIL", "test@example.test"),
+    ] {
+        cmd.env(k, v);
+    }
+    let out = cmd.output().unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
 #[test]
 fn a_broken_first_pull_request_does_not_stop_the_second() {
     let dir = tempfile::tempdir().unwrap();
@@ -117,9 +177,8 @@ fn a_broken_first_pull_request_does_not_stop_the_second() {
 fn a_completed_issue_frees_the_task_that_waited_for_it() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
-    let project = dir.path().join("project");
-    fs::create_dir_all(&project).unwrap();
-    let project = project.canonicalize().unwrap();
+    let (project, newest) = project_with_origin(dir.path(), "project");
+    assert_ne!(git(&project, &["rev-parse", "origin/main"]), newest);
     fs::create_dir_all(&home).unwrap();
 
     let contract = Contract::parse(
@@ -191,6 +250,8 @@ fn a_completed_issue_frees_the_task_that_waited_for_it() {
         queue.claim(None, &owner, base).unwrap()
     };
     assert!(claim(&mut queue).is_none(), "issue 19 is still open");
+    // The waiting task starts from the code that closed the issue.
+    assert_eq!(git(&project, &["rev-parse", "origin/main"]), newest);
     assert_eq!(
         queue.merged_issues().unwrap(),
         vec![
@@ -359,4 +420,45 @@ fn each_project_recognises_the_reviews_of_its_own_account() {
     let said = |id| all.iter().find(|s| s.id == id).unwrap().code_review;
     assert_eq!(said(foreign), Some(CodeReview::Waiting));
     assert_eq!(said(ours), Some(CodeReview::Read(Some(2))));
+}
+
+#[test]
+fn an_issue_is_not_done_before_its_code_could_be_fetched() {
+    let dir = tempfile::tempdir().unwrap();
+    let (project, _) = project_with_origin(dir.path(), "project");
+    fs::rename(dir.path().join("project.git"), dir.path().join("moved.git")).unwrap();
+    let mut queue = Queue::open(&dir.path().join("home")).unwrap();
+    let contract =
+        Contract::parse("goal='g'\ndone_when='d'\npaths=['a']\nkind='code'\nafter=[17]").unwrap();
+    let new = New {
+        project: &project,
+        source: "test",
+        source_key: "waiting",
+        contract: &contract,
+        worker: None,
+        priority: 0,
+    };
+    queue.add(&new).unwrap();
+    let said = failing_sync(dir.path(), &project, ISSUE_GH);
+    assert!(said.contains("Issue 17"), "{said}");
+    assert_eq!(queue.merged_issues().unwrap(), []);
+
+    // Without `origin` the task starts from the project's own main branch, so it need not wait.
+    git(&project, &["remote", "remove", "origin"]);
+    let out = Command::new(env!("CARGO_BIN_EXE_conyard"))
+        .arg("sync")
+        .current_dir(&project)
+        .env("CONYARD_HOME", dir.path().join("home"))
+        .env(
+            "PATH",
+            format!(
+                "{}:{}",
+                dir.path().join("bin").display(),
+                std::env::var("PATH").unwrap()
+            ),
+        )
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_eq!(queue.merged_issues().unwrap().len(), 1);
 }
