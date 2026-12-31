@@ -83,19 +83,24 @@ pub fn run(
     // Also makes sure that the locks hold and that Ctrl-C is heard.
     drop(work::ready(&place)?);
     if let Some(number) = number {
-        let worker = place.reader(worker)?;
+        let worker = reader(&place, worker)?;
         return review(&place, &root, number, worker, dry_run).map(|()| true);
     }
     println!("Waiting for pull requests with the label {LABEL}. Ctrl-C stops.");
     let mut failed: HashMap<String, (u32, Instant)> = HashMap::new();
+    let mut said = None;
     while !work::stopping() {
-        if let Err(why) = round(&place, &root, worker, dry_run, &mut failed) {
-            // A lost connection or a machine that is off must not end the watch.
+        let why = round(&place, &root, worker, dry_run, &mut failed).err();
+        // A lost connection, a machine that is off or a limit must not end the watch.
+        if let Some(why) = &why {
             if !watch {
-                return Err(why);
+                return Err(why.clone());
             }
-            println!("Trying again in a minute: {why}");
+            if said.as_ref() != Some(why) {
+                println!("Trying again every minute: {why}");
+            }
         }
+        said = why;
         if !watch {
             break;
         }
@@ -105,6 +110,13 @@ pub fn run(
         }
     }
     Ok(true)
+}
+
+/// The worker that may read now. Its switch, end date, rest and budget hold as for a task.
+fn reader<'a>(place: &'a Place, name: Option<&str>) -> Result<&'a Worker, String> {
+    place.reader(name, &|worker| {
+        work::may_start_now(place, &worker.name, unix_now()).and_then(|may| may)
+    })
 }
 
 fn round(
@@ -119,8 +131,9 @@ fn round(
         if work::stopping() || !may_try(last) {
             continue;
         }
-        // Without a worker nothing was tried, so this does not count as a failure.
-        let worker = place.reader(worker)?;
+        // Asked before each one, because a limit can come at any time. Without a worker
+        // nothing was tried, so this does not count as a failure.
+        let worker = reader(place, worker)?;
         if let Err(why) = review(place, root, number, worker, dry_run) {
             println!("Pull request {number} has no review: {why}");
             let tries = last.map_or(0, |(n, _)| n) + 1;
@@ -655,6 +668,7 @@ fn describe(r: &Review) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::queue::Queue;
 
     fn finding(file: &str, line: usize, example: &str) -> Finding {
         Finding {
@@ -663,6 +677,30 @@ mod tests {
             problem: "p".into(),
             example: example.into(),
         }
+    }
+
+    #[test]
+    fn a_reader_obeys_its_switch_and_its_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = "[[workers]]\nname='mine'\ncli='opencode'\nmodel='a/b'\ndirect=true\n";
+        let place = Place {
+            home: dir.path().into(),
+            conyard_home: dir.path().into(),
+            settings: toml::from_str(settings).unwrap(),
+        };
+        let queue = Queue::open(dir.path()).unwrap();
+        let read = || reader(&place, Some("mine")).map(|w| w.name.clone());
+        assert_eq!(read().unwrap(), "mine");
+        queue.set_off("mine", "it costs too much").unwrap();
+        assert_eq!(read().unwrap_err(), "it costs too much");
+        queue.clear_off("mine").unwrap();
+        queue.set_ends_at("mine", 1).unwrap();
+        assert!(read().unwrap_err().contains("ended on"));
+        queue.clear_ends_at("mine").unwrap();
+        queue.set_rest("mine", unix_now() + 600).unwrap();
+        assert!(read().unwrap_err().contains("rests until"));
+        queue.clear_rest("mine").unwrap();
+        assert_eq!(read().unwrap(), "mine");
     }
 
     #[test]
