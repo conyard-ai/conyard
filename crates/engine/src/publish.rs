@@ -10,6 +10,7 @@ use crate::{
 };
 use serde_json::Value;
 use std::{
+    collections::HashMap,
     ffi::OsStr,
     fs,
     path::{Path, PathBuf},
@@ -512,6 +513,9 @@ struct PrView {
     state: String,
     review: Option<Review>,
     reviewers: Vec<Reviewer>,
+    head: String,
+    /// Our own review of the newest commit: the number of findings, if given.
+    code_review: Option<Option<u32>>,
 }
 
 /// Reads one `gh pr view URL --json state,reviewDecision,latestReviews` answer.
@@ -547,13 +551,54 @@ fn parse_pr_view(json: &str) -> Result<PrView, String> {
         state,
         review,
         reviewers,
+        head: v["headRefOid"].as_str().unwrap_or("").to_string(),
+        code_review: None,
     })
 }
 
+/// Finds our own review of `commit` in GitHub's `reviews` answer.
+/// Only the findings count survives; nothing else of the body is kept.
+fn own_review(json: &str, me: &str, commit: &str) -> Option<Option<u32>> {
+    if me.is_empty() || commit.is_empty() {
+        return None;
+    }
+    let v: Value = serde_json::from_str(json).ok()?;
+    let reviews = v["reviews"].as_array()?;
+    let prefix = format!("<!-- conyard-review {commit}");
+    // The newest one counts when a commit was read twice.
+    for review in reviews.iter().rev() {
+        if review["author"]["login"].as_str() != Some(me) {
+            continue;
+        }
+        let Some(body) = review["body"].as_str() else {
+            continue;
+        };
+        let mut rest = body;
+        while let Some(at) = rest.find(&prefix) {
+            let tail = &rest[at + prefix.len()..];
+            if tail.starts_with(" -->") {
+                return Some(None);
+            }
+            if let Some(after) = tail.strip_prefix(" findings=")
+                && let Some((number, _)) = after.split_once(" -->")
+                && !number.is_empty()
+                && number.bytes().all(|b| b.is_ascii_digit())
+                && let Ok(n) = number.parse::<u32>()
+            {
+                return Some(Some(n));
+            }
+            rest = &rest[at + 1..];
+        }
+    }
+    None
+}
+
 /// What GitHub says about one pull request, and the state that follows from it.
-fn look_at(url: &str, root: &Path) -> Result<(PrView, Option<State>), String> {
-    let fields = "state,reviewDecision,latestReviews";
-    let view = parse_pr_view(&tool("gh", &["pr", "view", url, "--json", fields], root)?)?;
+fn look_at(url: &str, root: &Path, me: &str) -> Result<(PrView, Option<State>), String> {
+    let fields = "state,reviewDecision,latestReviews,headRefOid,reviews";
+    let text = tool("gh", &["pr", "view", url, "--json", fields], root)?;
+    let mut view = parse_pr_view(&text)?;
+    view.code_review = own_review(&text, me, &view.head);
     let to = match view.state.as_str() {
         "MERGED" => Some(State::Merged),
         "CLOSED" => Some(State::Rejected),
@@ -601,6 +646,9 @@ pub struct SyncChanges {
 /// while GitHub is asked.
 pub fn sync_changes(queue: &mut Queue) -> Result<SyncChanges, String> {
     let mut found = SyncChanges::default();
+    // Our login is asked once for each project, because two projects may use different
+    // accounts, and only when there is a pull request to read.
+    let mut logins: HashMap<String, String> = HashMap::new();
     for task in queue.tasks()? {
         if task.state != State::Review {
             continue;
@@ -616,7 +664,23 @@ pub fn sync_changes(queue: &mut Queue) -> Result<SyncChanges, String> {
             }
         };
         let Some(url) = url else { continue };
-        let (view, to) = match look_at(&url, Path::new(&task.project)) {
+        let root = Path::new(&task.project);
+        if !logins.contains_key(&task.project) {
+            match tool("gh", &["api", "user", "-q", ".login"], root) {
+                Ok(login) => {
+                    logins.insert(task.project.clone(), login);
+                }
+                // Then no review counts as ours, but merges are still recorded.
+                Err(why) => {
+                    let why = format!("our own reviews could not be recognised: {why}");
+                    if !found.errors.contains(&why) {
+                        found.errors.push(why);
+                    }
+                }
+            }
+        }
+        let login = logins.get(&task.project).map_or("", String::as_str);
+        let (view, to) = match look_at(&url, root, login) {
             Ok(found) => found,
             // An error of GitHub or of a project belongs to this task only.
             Err(why) => {
@@ -626,8 +690,21 @@ pub fn sync_changes(queue: &mut Queue) -> Result<SyncChanges, String> {
                 continue;
             }
         };
+        // The newest commit is a fact about the pull request; record it before anything else.
+        let mut saved = if view.head.is_empty() {
+            Ok(())
+        } else {
+            queue.record_newest_commit(task.id, &view.head)
+        };
+        if saved.is_ok()
+            && let Some(findings) = view.code_review
+        {
+            saved = queue.record_code_review(task.id, &view.head, findings);
+        }
         // Approval is a fact about the pull request; the task stays in review.
-        let mut saved = queue.record_review(task.id, view.review, &view.reviewers);
+        if saved.is_ok() {
+            saved = queue.record_review(task.id, view.review, &view.reviewers);
+        }
         // The user decided on GitHub; this only records it.
         if let (Ok(()), Some(to)) = (&saved, to) {
             saved = queue.decide(task.id, to, Some(&url));
@@ -1009,6 +1086,82 @@ mod tests {
             "latestReviews": []}"#;
         assert_eq!(parse_pr_view(nobody).unwrap().review, None);
         assert!(parse_pr_view("{not json").is_err());
+    }
+
+    #[test]
+    fn our_own_review_of_the_newest_commit_gives_its_findings() {
+        let answer = |marker: &str| {
+            serde_json::json!({"reviews": [
+                {"author": {"login": "me"}, "body": format!("Some text\n{marker}\nMore text")}
+            ]})
+            .to_string()
+        };
+        assert_eq!(
+            own_review(&answer("<!-- conyard-review c2 -->"), "me", "c2"),
+            Some(None)
+        );
+        assert_eq!(
+            own_review(&answer("<!-- conyard-review c2 findings=3 -->"), "me", "c2"),
+            Some(Some(3))
+        );
+        assert_eq!(
+            own_review(&answer("<!-- conyard-review c2 findings=0 -->"), "me", "c2"),
+            Some(Some(0))
+        );
+    }
+
+    #[test]
+    fn the_newest_of_two_reviews_of_one_commit_counts() {
+        let body = |n: u32| format!("<!-- conyard-review c2 findings={n} -->");
+        let answer = serde_json::json!({"reviews": [
+            {"author": {"login": "me"}, "body": body(4)},
+            {"author": {"login": "me"}, "body": body(0)}
+        ]});
+        assert_eq!(own_review(&answer.to_string(), "me", "c2"), Some(Some(0)));
+    }
+
+    #[test]
+    fn only_our_own_marker_of_this_commit_counts() {
+        let answer = |author: &str, body: &str| {
+            serde_json::json!({"reviews": [
+                {"author": {"login": author}, "body": body}
+            ]})
+            .to_string()
+        };
+        let ours = answer("me", "<!-- conyard-review c2 findings=1 -->");
+        assert_eq!(own_review(&ours, "someone", "c2"), None);
+        assert_eq!(own_review(&ours, "me", "c3"), None);
+        assert_eq!(
+            own_review(&answer("me", "<!-- conyard-review c20 -->"), "me", "c2"),
+            None
+        );
+        assert_eq!(
+            own_review(
+                &answer(
+                    "me",
+                    "<!-- conyard-review old -->\n<!-- conyard-review c2 -->"
+                ),
+                "me",
+                "c2"
+            ),
+            Some(None)
+        );
+        for marker in [
+            "<!-- conyard-review c2 findings=abc -->",
+            "<!-- conyard-review c2 findings=-1 -->",
+            "<!-- conyard-review c2 findings= -->",
+            "<!-- conyard-review c2 findings=999999999999 -->",
+            "<!-- conyard-review c2 findings=2",
+        ] {
+            assert_eq!(
+                own_review(&answer("me", marker), "me", "c2"),
+                None,
+                "{marker}"
+            );
+        }
+        assert_eq!(own_review(r#"{"reviews":[]}"#, "me", "c2"), None);
+        assert_eq!(own_review("{}", "me", "c2"), None);
+        assert_eq!(own_review("{not json", "me", "c2"), None);
     }
 
     #[test]

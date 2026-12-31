@@ -26,8 +26,11 @@ flowchart TD
     queue -->|"conyard cancel"| cancelled["Cancelled"]
     claim -->|"needs an answer"| needsyou["Needs you"]
     checks -->|"stops with no proof"| needsyou
-    queue -->|"postponed: waits, still queued"| postponed["Postponed"]
+    queue -->|"postponed: waits, still queued"| postponed["Postponed: still queued, with a time"]
     claim -->|"postponed: waits, still queued"| postponed
+    postponed -->|"its time has come"| queue
+    postponed -->|"eight silent tries"| needsyou
+    claim -->|"conyard cancel, also while it runs"| cancelled
     needsyou -->|"conyard retry"| queue
     needsyou -->|"conyard cancel"| cancelled
     pr -->|"conyard sync: GitHub merged"| merged

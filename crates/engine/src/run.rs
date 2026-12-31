@@ -284,9 +284,14 @@ pub enum Halt {
     Later(String),
     /// The provider refused its key or its account: switch the worker off.
     Off(&'static str),
+    /// The provider says the plan is used up: rest the worker and let the task wait.
+    UsedUp,
     /// Conyard is stopping, or the task was cancelled.
     Told,
 }
+
+/// The reason given to the user and recorded for a used-up plan.
+pub const USED_UP: &str = "its plan is used up, it rests for an hour";
 
 pub struct Done {
     pub outcome: Result<Accepted, Halt>,
@@ -340,6 +345,7 @@ pub fn execute(
         Ok(_) => None,
         Err(Halt::Ask(why)) | Err(Halt::Later(why)) => Some(why.as_str()),
         Err(Halt::Off(why)) => Some(*why),
+        Err(Halt::UsedUp) => Some(USED_UP),
         Err(Halt::Told) => Some("stopped"),
     };
     let result = json!({
@@ -367,7 +373,7 @@ pub fn execute(
         Ok(accepted) => print_accepted(accepted, &run_dir.join(PATCH), claim.task.id),
         Err(Halt::Ask(reason)) => println!("\nNEEDS YOU: {reason}"),
         // `next` prints the one line about the pause and when the task goes on.
-        Err(Halt::Later(_)) | Err(Halt::Off(_)) => {}
+        Err(Halt::Later(_)) | Err(Halt::Off(_)) | Err(Halt::UsedUp) => {}
         Err(Halt::Told) => println!("\nStopped."),
     }
     println!(
@@ -656,6 +662,8 @@ fn turns(
                 Ok(Err(Halt::Told))
             } else if let Some(why) = off_reason(&stop, progress) {
                 Ok(Err(Halt::Off(why)))
+            } else if used_up(&stop, progress) {
+                Ok(Err(Halt::UsedUp))
             } else if let Some(why) = later_reason(&stop, progress) {
                 Ok(Err(Halt::Later(why)))
             } else {
@@ -715,10 +723,17 @@ fn off_reason(stop: &Stop, progress: &Progress) -> Option<&'static str> {
     None
 }
 
+/// Sorts a used-up plan into a rest for the worker and a wait for the task.
+/// Pure: no files, no state.
+fn used_up(stop: &Stop, progress: &Progress) -> bool {
+    matches!(stop, Stop::Crash(_)) && progress.refusal == Some(Refusal::UsedUp)
+}
+
 /// Sorts a stop into a connection problem to retry later, or nothing to postpone.
 /// Only silence and a provider that is down or too fast get another try by themselves:
-/// wrong keys, used-up plans, loops and limits need the user. The reason is fixed
-/// wording, never the provider's message, which may hold a key. Pure: no files, no state.
+/// wrong keys, loops and limits need the user, and a used-up plan rests the worker.
+/// The reason is fixed wording, never the provider's message, which may hold a key.
+/// Pure: no files, no state.
 fn later_reason(stop: &Stop, progress: &Progress) -> Option<String> {
     if *stop == Stop::Silence {
         return Some(stop.reason());
@@ -1290,6 +1305,36 @@ mod tests {
             let mut progress = Progress::default();
             progress.refusal = Some(Refusal::WrongKey);
             assert_eq!(off_reason(&stop, &progress), None, "{stop:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_used_up_plan_rests_the_worker() {
+        let crash = || Stop::Crash("the agent failed: boom".into());
+        for (refusal, rest) in [
+            (Some(Refusal::ProviderDown), false),
+            (Some(Refusal::TooFast), false),
+            (Some(Refusal::WrongKey), false),
+            (Some(Refusal::UsedUp), true),
+            (Some(Refusal::NoMoney), false),
+            (Some(Refusal::Unknown), false),
+            (None, false),
+        ] {
+            let mut progress = Progress::default();
+            progress.refusal = refusal;
+            assert_eq!(used_up(&crash(), &progress), rest, "{refusal:?}");
+        }
+        assert!(!used_up(&Stop::Silence, &Progress::default()));
+        for stop in [
+            Stop::Finished,
+            Stop::Time,
+            Stop::Loop("x".into()),
+            Stop::Tokens,
+            Stop::Told,
+        ] {
+            let mut progress = Progress::default();
+            progress.refusal = Some(Refusal::UsedUp);
+            assert!(!used_up(&stop, &progress), "{stop:?}");
         }
     }
 

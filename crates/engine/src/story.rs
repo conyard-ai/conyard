@@ -146,6 +146,12 @@ const REASONS: &[(&str, &str, &str, &str)] = &[
         "Fix the checks, approve them with `conyard enable`, then run `conyard retry ID`.",
     ),
     (
+        "the test runner stopped before its own summary",
+        "The test runner did not finish its summary.",
+        "Passing lines appeared, but the runner's own summary was missing.",
+        "Fix the checks, approve them with `conyard enable`, then run `conyard retry ID`.",
+    ),
+    (
         "a bug fix needs a new test",
         "The fix has no new test.",
         "A bug fix must add a test that fails without the change.",
@@ -156,6 +162,24 @@ const REASONS: &[(&str, &str, &str, &str)] = &[
         "No new test passed.",
         "The task needs a test that runs and passes on the result.",
         "Add a new test in a test file, then run `conyard retry ID`.",
+    ),
+    (
+        "the new test must be in a test file of its own",
+        "The new test is not in a test file of its own.",
+        "A bug fix needs its new test in a test file Conyard can run on the old code.",
+        "Move the new test into a test file, then run `conyard retry ID`.",
+    ),
+    (
+        "the new test also passes on the old code",
+        "The new test does not show the bug.",
+        "It passed on the old code, so it does not prove the fix.",
+        "Write a test that fails without the fix, then run `conyard retry ID`.",
+    ),
+    (
+        "the new tests still pass when the behaviour is broken",
+        "The new tests do not catch the broken behaviour.",
+        "They still passed after the behaviour named in the contract was broken.",
+        "Make the tests fail when that behaviour breaks, then run `conyard retry ID`.",
     ),
     // Repeated tries come before the underlying stop, which may be silence.
     (
@@ -212,6 +236,18 @@ const REASONS: &[(&str, &str, &str, &str)] = &[
         "Protected files cannot be changed by a task.",
         "Keep the change out of protected files, then run `conyard retry ID`.",
     ),
+    (
+        "is a binary file",
+        "The agent changed a binary file.",
+        "Binary files cannot be checked as plain changes.",
+        "Keep binary files out of the change, then run `conyard retry ID`.",
+    ),
+    (
+        "is a nested repository",
+        "The agent added a nested repository.",
+        "A task cannot add a nested repository to the project.",
+        "Remove the nested repository, then run `conyard retry ID`.",
+    ),
     // More specific path rules before the general check verdict.
     (
         "links to a place outside the project",
@@ -224,6 +260,18 @@ const REASONS: &[(&str, &str, &str, &str)] = &[
         "The checks failed on the result.",
         "The changed code did not pass the project's checks.",
         "Fix what failed, then run `conyard retry ID`.",
+    ),
+    (
+        "existing tests changed",
+        "Existing tests changed or went missing.",
+        "Tests that passed before the task must still exist and pass.",
+        "Restore the existing tests, then run `conyard retry ID`.",
+    ),
+    (
+        "files of the project changed while the checks ran",
+        "Project files changed while the checks ran.",
+        "Code under test may not change the project during a check.",
+        "Keep the checks from writing project files, then run `conyard retry ID`.",
     ),
     (
         "the change contains the login",
@@ -254,13 +302,19 @@ const REASONS: &[(&str, &str, &str, &str)] = &[
         "opencode.json",
         "The local model's config is missing or broken.",
         "Conyard needs a valid config with the provider's address.",
-        "Fix the config with `conyard setup`, then run `conyard retry ID`.",
+        "Write the provider's address into that file, then test the worker with `conyard doctor`.",
     ),
     (
         "no approved model can work now",
         "No approved worker can start.",
         "None of the approved models is ready for tasks.",
         "Choose a working model with `conyard setup`.",
+    ),
+    (
+        "cannot run tasks yet",
+        "The chosen worker cannot run tasks.",
+        "It is a read-only worker, or it is still on trial and cannot take this task.",
+        "Choose a worker that can edit with `conyard setup`, then run `conyard retry ID`.",
     ),
     (
         "it is switched off",
@@ -1028,6 +1082,11 @@ mod tests {
                 Some("conyard enable"),
             ),
             (
+                "the test runner stopped before its own summary",
+                "The test runner did not finish its summary.",
+                Some("conyard enable"),
+            ),
+            (
                 "a bug fix needs a new test, and none ran",
                 "The fix has no new test.",
                 Some("conyard retry ID"),
@@ -1035,6 +1094,21 @@ mod tests {
             (
                 "no new test ran and passed",
                 "No new test passed.",
+                Some("conyard retry ID"),
+            ),
+            (
+                "the new test must be in a test file of its own",
+                "The new test is not in a test file of its own.",
+                Some("conyard retry ID"),
+            ),
+            (
+                "the new test also passes on the old code, so it does not show the bug",
+                "The new test does not show the bug.",
+                Some("conyard retry ID"),
+            ),
+            (
+                "the new tests still pass when the behaviour is broken",
+                "The new tests do not catch the broken behaviour.",
                 Some("conyard retry ID"),
             ),
             (
@@ -1083,6 +1157,16 @@ mod tests {
                 Some("conyard retry ID"),
             ),
             (
+                "a/b.png is a binary file",
+                "The agent changed a binary file.",
+                Some("conyard retry ID"),
+            ),
+            (
+                "a/b is a nested repository",
+                "The agent added a nested repository.",
+                Some("conyard retry ID"),
+            ),
+            (
                 "crates/x.rs links to a place outside the project",
                 "The change links outside the project.",
                 Some("conyard retry ID"),
@@ -1090,6 +1174,16 @@ mod tests {
             (
                 "the checks fail",
                 "The checks failed on the result.",
+                Some("conyard retry ID"),
+            ),
+            (
+                "existing tests changed: x",
+                "Existing tests changed or went missing.",
+                Some("conyard retry ID"),
+            ),
+            (
+                "files of the project changed while the checks ran: a/b.png",
+                "Project files changed while the checks ran.",
                 Some("conyard retry ID"),
             ),
             (
@@ -1115,11 +1209,16 @@ mod tests {
             (
                 "local runs, but cannot read your opencode.json",
                 "The local model's config is missing or broken.",
-                Some("conyard setup"),
+                Some("conyard doctor"),
             ),
             (
                 "no approved model can work now. Choose one with `conyard setup`",
                 "No approved worker can start.",
+                Some("conyard setup"),
+            ),
+            (
+                "direct cannot run tasks yet",
+                "The chosen worker cannot run tasks.",
                 Some("conyard setup"),
             ),
             (
@@ -1202,8 +1301,12 @@ mod tests {
             "the check stopped, because it wrote more than 16 MB",
             "the tidy command failed: gofmt returned 2",
             "the checks pass even with a planted test that must fail, so their output is forged",
+            "the test runner stopped before its own summary",
             "a bug fix needs a new test, and none ran",
             "no new test ran and passed",
+            "the new test must be in a test file of its own",
+            "the new test also passes on the old code, so it does not show the bug",
+            "the new tests still pass when the behaviour is broken",
             "the agent stopped answering; tried 3 times in a row, so check the connection and retry",
             "the agent repeated the same step 3 times: bash",
             "the agent used too many tokens in this task",
@@ -1213,14 +1316,19 @@ mod tests {
             "src/other.rs is outside the task's paths",
             "tests/old.rs is an existing test the task does not name",
             ".conyard/project.toml is protected",
+            "a/b.png is a binary file",
+            "a/b is a nested repository",
             "crates/x.rs links to a place outside the project",
             "the checks fail\nThe agent's last words: x is protected",
+            "existing tests changed: x",
+            "files of the project changed while the checks ran: a/b.png",
             "the change contains the login of the agent. Take it out everywhere",
             "local does not answer. Is it running?",
             "local runs, but refused the login. Check the key of this provider in your opencode.json",
             "the key anon is not in the key store any more. Add it again",
             "local runs, but cannot read your opencode.json",
             "no approved model can work now. Choose one with `conyard setup`",
+            "direct cannot run tasks yet",
             "it is switched off",
             "the worker ended on 2026-01-01",
             "the request budget of 2 is reached, reset at 2026-03-01",
@@ -1234,6 +1342,75 @@ mod tests {
             assert_ne!(e.what, general.what, "{reason}");
             assert!(e.next.contains("conyard "), "{reason}: {}", e.next);
         }
+    }
+
+    #[test]
+    fn each_new_wording_gets_its_own_explanation() {
+        let general = explain("a reason no one wrote down yet");
+        let cases: &[(&str, &str, &str)] = &[
+            (
+                "the new test also passes on the old code, so it does not show the bug",
+                "The new test does not show the bug.",
+                "conyard retry ID",
+            ),
+            (
+                "the new test must be in a test file of its own",
+                "The new test is not in a test file of its own.",
+                "conyard retry ID",
+            ),
+            (
+                "the new tests still pass when the behaviour is broken",
+                "The new tests do not catch the broken behaviour.",
+                "conyard retry ID",
+            ),
+            (
+                "a/b.png is a binary file",
+                "The agent changed a binary file.",
+                "conyard retry ID",
+            ),
+            (
+                "a/b is a nested repository",
+                "The agent added a nested repository.",
+                "conyard retry ID",
+            ),
+            (
+                "existing tests changed: x",
+                "Existing tests changed or went missing.",
+                "conyard retry ID",
+            ),
+            (
+                "files of the project changed while the checks ran: a/b.png",
+                "Project files changed while the checks ran.",
+                "conyard retry ID",
+            ),
+            (
+                "the test runner stopped before its own summary",
+                "The test runner did not finish its summary.",
+                "conyard enable",
+            ),
+            (
+                "direct cannot run tasks yet",
+                "The chosen worker cannot run tasks.",
+                "conyard setup",
+            ),
+        ];
+        let mut whats = std::collections::HashSet::new();
+        for (reason, what, command) in cases {
+            let e = explain(reason);
+            assert_ne!(e, general, "{reason}");
+            assert_eq!(e.what, *what, "{reason}");
+            assert!(whats.insert(e.what.clone()), "{reason}");
+            assert!(e.next.contains(command), "{reason}: {}", e.next);
+        }
+    }
+
+    #[test]
+    fn opencode_config_advice_repairs_the_file() {
+        let e = explain("local runs, but cannot read your opencode.json");
+        assert_eq!(
+            e.next,
+            "Write the provider's address into that file, then test the worker with `conyard doctor`."
+        );
     }
 
     #[test]
