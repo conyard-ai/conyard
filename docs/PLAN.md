@@ -254,7 +254,7 @@ Two versions come first. Each makes one promise, and an issue belongs to it only
 
 | Version | Promise |
 |---|---|
-| 0.1 | On your own Mac, Conyard takes a task from an issue to a reviewed pull request, and tells you when something is wrong. |
+| 0.1 | On one computer, Conyard takes a task from an issue to a reviewed pull request, and tells you when something is wrong. |
 | 0.2 | Twenty real tasks show in numbers whether Conyard is worth it: **go or stop**, see section 1. |
 
 Linux and Claude as a worker are on trial in 0.1: both work, but the promise does not include them yet.
