@@ -339,7 +339,7 @@ fn builder_lines(built: &[missing::Built]) -> Vec<String> {
         .collect()
 }
 
-/// The `Hint:` line for existing test files the task's `paths` does not name. Pure.
+/// The `Hint:` line for existing tests that only a pattern in `paths` covers. Pure.
 fn protected_line(files: &[String]) -> Option<String> {
     if files.is_empty() {
         return None;
