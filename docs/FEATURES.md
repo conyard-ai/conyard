@@ -11,7 +11,6 @@ Other pages in `docs`:
 - [PLAN.md](PLAN.md): What is Conyard meant to build, and in what order?
 - [UI.md](UI.md): How should the board look and behave as it grows?
 - [HARNESS.md](HARNESS.md): How will Conyard replace the program that talks to the worker?
-- [HANDOFF.md](HANDOFF.md): What does this session own, and what does the next one need to know?
 - [RELEASING.md](RELEASING.md): How is a release branched, reviewed, merged and tagged?
 
 ## Adding tasks
