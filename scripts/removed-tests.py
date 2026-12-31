@@ -5,7 +5,7 @@
 
 Prints `<test name> <old file>`, sorted. Exit 1 if any, 0 if none, 2 on error.
 A test that moved is not removed. When several tests share a name, each one counts. It reads
-the text and does not compile it, so a test inside a string would count too.
+the text and does not compile it. A test that only stands in a comment or in quotes is none.
 """
 
 import re
@@ -13,7 +13,14 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-TEST = re.compile(r"#\[\s*test\s*\]")
+TEST = re.compile(r"#\s*\[\s*test\s*\]")
+ATTRIBUTE = re.compile(r"#\s*\[")
+# A raw text, a text, a letter, a line comment, or the start of a block comment.
+TOKEN = re.compile(
+    r"""(?:[bc]?r)(#*)".*?"\1|[bc]?"(?:\\.|[^"\\])*"|'(?:\\(?:u\{[^}]*\}|x..|.)|[^\\'\n])'"""
+    r"""|//[^\n]*|/\*""",
+    re.S,
+)
 BLANK = re.compile(r"\s*")
 FN = re.compile(
     r"(?:(?:pub(?:\([^)]*\))?|async|const|unsafe|extern(?:\s+\"[^\"]*\")?)\s+)*"
@@ -21,36 +28,32 @@ FN = re.compile(
 )
 
 
-def without_comments(text):
-    """Blanks comments; block comments may hold others. A `//` inside a text ends its line too."""
+def code_only(text):
+    """The code without comments and without what stands in quotes, where a `/*` means nothing."""
     out, at = [], 0
-    while at < len(text):
-        if text.startswith("//", at):
-            at = text.find("\n", at)
-            if at < 0:
-                break
-        elif text.startswith("/*", at):
-            depth, at = 1, at + 2
+    while m := TOKEN.search(text, at):
+        out.append(text[at : m.start()])
+        at = m.end()
+        if m.group() == "/*":
+            depth = 1
             while at < len(text) and depth:
                 pair = text[at : at + 2]
                 delta = (pair == "/*") - (pair == "*/")
                 depth += delta
                 at += 2 if delta else 1
-            out.append(" ")
-        else:
-            out.append(text[at])
-            at += 1
-    return "".join(out)
+        out.append(" " if m.group().startswith("/") else '""')
+    return "".join(out) + text[at:]
 
 
 def after_attributes(text, at):
     """The place behind blanks, comments and further attributes, also over several lines."""
     while True:
         at = BLANK.match(text, at).end()
-        if not text.startswith("#[", at):
+        attribute = ATTRIBUTE.match(text, at)
+        if not attribute:
             return at
         depth = 0
-        for at in range(at + 1, len(text)):
+        for at in range(attribute.end() - 1, len(text)):
             depth += (text[at] == "[") - (text[at] == "]")
             if depth == 0:
                 break
@@ -62,7 +65,7 @@ def tests(root, files):
     found = []
     for path in files:
         try:
-            text = without_comments(path.read_text(errors="replace"))
+            text = code_only(path.read_text(errors="replace"))
         except OSError as error:
             fail(f"Cannot read {path}: {error.strerror}")
         for test in TEST.finditer(text):

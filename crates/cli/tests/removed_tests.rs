@@ -44,6 +44,9 @@ fn every_way_to_write_a_test_is_read() {
     let text = "#[test] fn one_line() {}\n\
         #[test]\n#[cfg_attr(\n    unix,\n    ignore\n)]\n// why\npub(crate) async fn long() {}\n\
         /* /* #[test] */ #[test]\nfn fake() {} */\n// #[test] fn old() {}\n#[test] fn r#type() {}\n\
+        const P: &str = \"crates/*/tests\"; // it's\n\
+        const Q: &str = r#\"#[test] fn quoted() {}\"#;\n\
+        # [test]\n#[doc = \"odd ]\"]\nfn spaced() {}\n\
         mod a { #[test] fn twice() {} }\nmod b { #[test] fn twice() {} }\n";
     fs::write(old.join("src/lib.rs"), text).unwrap();
     fs::write(new.join("src/lib.rs"), "mod a { #[test] fn twice() {} }\n").unwrap();
@@ -55,6 +58,7 @@ fn every_way_to_write_a_test_is_read() {
         [
             "long src/lib.rs",
             "one_line src/lib.rs",
+            "spaced src/lib.rs",
             "twice src/lib.rs",
             "type src/lib.rs"
         ]
