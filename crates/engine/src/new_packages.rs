@@ -186,10 +186,11 @@ fn entry(line: &str) -> Option<(String, bool, String)> {
     if is_place(l) {
         return Some((place(l), true, cut(l).to_string()));
     }
-    let requirement = l.split(';').next().unwrap_or(l);
+    // Options and markers may hold an `@` of their own.
+    let requirement = cut(l).split(';').next().unwrap_or(l);
     let source = requirement
         .split_once('@')
-        .map(|(_, rest)| cut(rest).to_string())
+        .map(|(_, rest)| rest.trim().to_string())
         .unwrap_or_default();
     Some((norm(name(l)), requirement.contains('@'), source))
 }
@@ -423,6 +424,10 @@ mod tests {
     fn a_changed_version_alone_adds_nothing() {
         let req = requirements("pkg==1\n", "pkg==2\n").unwrap();
         assert!(req.registry.is_empty() && req.elsewhere.is_empty() && req.moved.is_empty());
+        let option = "--extra-index-url https://user@example.invalid/simple";
+        let got = requirements("pkg==1\n", &format!("pkg==2 {option}\nnew==1 {option}\n")).unwrap();
+        assert_eq!(got.registry, ["new"]);
+        assert!(got.elsewhere.is_empty() && got.moved.is_empty());
         let dep = pyproject(
             "[project]\ndependencies = ['pkg==1']\n",
             "[project]\ndependencies = ['pkg==2']\n",
