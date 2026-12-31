@@ -1054,6 +1054,7 @@ fn end_attempt_with(
                         tokens_in,
                         tokens_out,
                         session,
+                        false,
                     );
                 }
                 if let Some(why) = &off_reason {
@@ -1064,6 +1065,7 @@ fn end_attempt_with(
                         tokens_in,
                         tokens_out,
                         session,
+                        false,
                     );
                 }
                 if let Some(why) = &broken_text {
@@ -1074,6 +1076,7 @@ fn end_attempt_with(
                         tokens_in,
                         tokens_out,
                         session,
+                        false,
                     );
                 }
                 if let Some(until) = used_up_until {
@@ -1084,6 +1087,7 @@ fn end_attempt_with(
                         tokens_in,
                         tokens_out,
                         session,
+                        false,
                     );
                 }
                 if let (Some((why, _)), Some(pause)) = (later, pause) {
@@ -1094,6 +1098,7 @@ fn end_attempt_with(
                         tokens_in,
                         tokens_out,
                         session,
+                        true,
                     );
                 }
                 queue.finish(
@@ -2133,7 +2138,8 @@ mod tests {
             .into_iter()
             .map(|e| e.1)
             .collect();
-        assert!(kinds.contains(&"postponed".to_string()));
+        // It is no failed try, so it does not count as one.
+        assert!(kinds.contains(&"limited".to_string()));
         assert!(!kinds.contains(&"needs_you".to_string()));
     }
 
@@ -2182,7 +2188,7 @@ mod tests {
             task.reason.as_deref(),
             "the way back stays visible when the queue shows the text of the worker"
         );
-        assert_eq!(f.queue.postponements(id).unwrap(), 1);
+        assert_eq!(f.queue.postponements(id).unwrap(), 0);
     }
 
     #[test]
@@ -2212,7 +2218,7 @@ mod tests {
                 .is_some_and(|at| at >= before + REST_SECS as i64),
             "the worker rests for the whole hour"
         );
-        assert_eq!(f.queue.postponements(id).unwrap(), 1);
+        assert_eq!(f.queue.postponements(id).unwrap(), 0);
     }
 
     #[test]
