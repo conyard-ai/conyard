@@ -259,7 +259,7 @@ Two versions come first. Each makes one promise, and an issue belongs to it only
 
 Linux and Claude as a worker are on trial in 0.1: both work, but the promise does not include them yet.
 
-The milestones below group the work by its part of Conyard. What is in none of the two versions stays there. Each ends with something usable and a check that proves it.
+The milestones below group the work by its part of Conyard. What is in none of the two versions stays there. Each ends with something usable and a check that proves it; for M7 to M11 that check is not decided yet.
 
 | | Builds | Done when |
 |---|---|---|
