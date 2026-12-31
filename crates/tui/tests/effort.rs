@@ -40,6 +40,7 @@ fn screen(w: u16, h: u16, data: &Overview) -> String {
 fn working_workers_show_their_effort_at_the_end_of_the_line() {
     let data = Overview {
         cards: Vec::new(),
+        broken: Vec::new(),
         workers: vec![
             worker("thinking-w", true, "high", "working", Some(7)),
             worker("host-w", false, "default", "working", Some(8)),
