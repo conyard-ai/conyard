@@ -128,11 +128,12 @@ fn place(line: &str) -> String {
 
 /// One requirement line: its identifying name and whether it comes from elsewhere.
 fn entry(line: &str) -> Option<(String, bool)> {
-    let l = line.split(" #").next().unwrap_or(line).trim();
+    let line = line.replace('\t', " ");
+    let l = line.split(" #").next().unwrap_or(&line).trim();
     // An editable install is an option by its form, but it adds a package.
     for flag in ["--editable", "-e"] {
         if let Some(rest) = l.strip_prefix(flag)
-            && rest.starts_with([' ', '\t', '='])
+            && rest.starts_with([' ', '='])
         {
             return Some((place(rest[1..].trim()), true));
         }
@@ -291,7 +292,7 @@ mod tests {
     #[test]
     fn requirements_from_an_address_are_known_by_name_without_options() {
         let new = "-e git+https://example.invalid/r.git@v1#subdirectory=a&egg=My_Pkg[x]\n\
-                   ./local --hash=sha256:2\n";
+                   ./local\t--hash=sha256:2\t# note\n";
         let got = requirements("./local --hash=sha256:1\n", new).unwrap();
         assert!(got.registry.is_empty());
         assert_eq!(got.elsewhere, ["my-pkg"]);
