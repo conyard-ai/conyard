@@ -1479,7 +1479,8 @@ impl Queue {
         tx.commit().map_err(text)
     }
 
-    /// Records that `reading.by` started reading `commit`, replacing any older one.
+    /// Records that `reading.by` started reading `commit` of an open pull request, replacing
+    /// any older one.
     /// Writes no event and changes no state; the caller must end the reading.
     pub fn start_reading(
         &mut self,
@@ -1492,7 +1493,7 @@ impl Queue {
             .execute(
                 "UPDATE publications SET reading_commit = ?1, reading_by = ?2,
                         reading_since = ?3, reading_pid = ?4, reading_started = ?5
-                 WHERE task_id = ?6",
+                 WHERE task_id = ?6 AND pr_url IS NOT NULL",
                 params![
                     commit,
                     reading.by,
@@ -1504,25 +1505,15 @@ impl Queue {
             )
             .map_err(text)?;
         if changed == 0 {
-            return Err(format!("task {id} has no publication yet"));
+            return Err(format!("task {id} has no pull request yet"));
         }
         tx.commit().map_err(text)
     }
 
-    /// Forgets a reading of this commit, if that is still the one recorded.
+    /// Forgets a reading of this commit. One of another commit stays.
     pub fn end_reading(&mut self, id: i64, commit: &str) -> Result<(), String> {
         let tx = self.write()?;
-        let changed = tx
-            .execute(
-                "UPDATE publications SET reading_commit = NULL, reading_by = NULL,
-                        reading_since = NULL, reading_pid = NULL, reading_started = NULL
-                 WHERE task_id = ?1 AND reading_commit = ?2",
-                params![id, commit],
-            )
-            .map_err(text)?;
-        if changed == 0 {
-            return Err(format!("task {id} is not reading {commit}"));
-        }
+        clear_reading(&tx, id, commit)?;
         tx.commit().map_err(text)
     }
 
@@ -1546,17 +1537,12 @@ impl Queue {
         let (old_commit, old_findings) =
             old.ok_or_else(|| format!("task {id} has no publication yet"))?;
         let found = findings.map(i64::from);
+        clear_reading(&tx, id, commit)?;
         if old_commit.as_deref() == Some(commit) && old_findings == found {
-            return Ok(());
+            return tx.commit().map_err(text);
         }
         tx.execute(
-            "UPDATE publications SET reviewed_commit = ?1, review_findings = ?2,
-                    reading_commit = CASE WHEN reading_commit = ?1 THEN NULL ELSE reading_commit END,
-                    reading_by = CASE WHEN reading_commit = ?1 THEN NULL ELSE reading_by END,
-                    reading_since = CASE WHEN reading_commit = ?1 THEN NULL ELSE reading_since END,
-                    reading_pid = CASE WHEN reading_commit = ?1 THEN NULL ELSE reading_pid END,
-                    reading_started = CASE WHEN reading_commit = ?1 THEN NULL ELSE reading_started END
-             WHERE task_id = ?3",
+            "UPDATE publications SET reviewed_commit = ?1, review_findings = ?2 WHERE task_id = ?3",
             params![commit, found, id],
         )
         .map_err(text)?;
@@ -1840,6 +1826,18 @@ fn same_task(a: &Task, b: &Task) -> bool {
     a.id == b.id
         && a.worker == b.worker
         && serde_json::to_value(&a.contract).ok() == serde_json::to_value(&b.contract).ok()
+}
+
+/// Forgets who reads `commit`. A reading of another commit stays.
+fn clear_reading(db: &Connection, id: i64, commit: &str) -> Result<(), String> {
+    db.execute(
+        "UPDATE publications SET reading_commit = NULL, reading_by = NULL,
+                reading_since = NULL, reading_pid = NULL, reading_started = NULL
+         WHERE task_id = ?1 AND reading_commit = ?2",
+        params![id, commit],
+    )
+    .map(|_| ())
+    .map_err(text)
 }
 
 /// The one place where the limit on waiting pull requests is checked.
@@ -4112,6 +4110,13 @@ mod tests {
         let id = published(&mut q);
         let events = q.events(id).unwrap().len();
         assert!(q.start_reading(id + 1, "c", &reading()).is_err());
+        // A place is reserved, but there is no pull request yet.
+        let reserved = add(&mut q, "b", "'b'", 2);
+        let c = claim(&mut q).unwrap();
+        q.step(&c, Checking).unwrap();
+        q.finish(&c, &ending(Review)).unwrap();
+        q.reserve(reserved, "b2", "c2").unwrap();
+        assert!(q.start_reading(reserved, "c2", &reading()).is_err());
         q.start_reading(id, "c", &reading()).unwrap();
         assert_eq!(q.summaries().unwrap()[0].reading, Some(reading()));
         assert_eq!(q.events(id).unwrap().len(), events);
@@ -4124,7 +4129,9 @@ mod tests {
         q.start_reading(id, "c", &other).unwrap();
         assert_eq!(q.summaries().unwrap()[0].reading, Some(other));
 
-        assert!(q.end_reading(id, "old").is_err());
+        q.end_reading(id, "old").unwrap();
+        assert!(q.summaries().unwrap()[0].reading.is_some());
+        q.end_reading(id, "c").unwrap();
         q.end_reading(id, "c").unwrap();
         assert_eq!(q.summaries().unwrap()[0].reading, None);
         assert_eq!(q.events(id).unwrap().len(), events);
@@ -4138,7 +4145,7 @@ mod tests {
         q.start_reading(id, "c", &reading()).unwrap();
         q.record_newest_commit(id, "fix").unwrap();
         assert_eq!(q.summaries().unwrap()[0].reading, None);
-        assert!(q.end_reading(id, "fix").is_err());
+        q.end_reading(id, "fix").unwrap();
         let by: Option<String> =
             q.db.query_row(
                 "SELECT reading_by FROM publications WHERE task_id = ?1",
@@ -4167,6 +4174,11 @@ mod tests {
             q.summaries().unwrap()[0].code_review,
             Some(CodeReview::Read(Some(2)))
         );
+        assert_eq!(q.events(id).unwrap().len(), events + 2);
+        // The same result once more writes no event, but the reading is over all the same.
+        q.start_reading(id, "c", &reading()).unwrap();
+        q.record_code_review(id, "c", Some(2)).unwrap();
+        assert_eq!(q.summaries().unwrap()[0].reading, None);
         assert_eq!(q.events(id).unwrap().len(), events + 2);
     }
 
