@@ -11,11 +11,13 @@ There is no release yet. Everything so far is collected under Unreleased and bec
 **Tasks and proof**
 - `conyard run` gives one task to an approved model and accepts the result only when Conyard's own checks prove it.
 - `conyard init` finds the tests of a project, `enable` asks before its checks may run, and `check` runs them in the lock.
+- `conyard check` says which branch it checks. ([#688])
 - `conyard setup` lets you choose which models may work, and `doctor` tries the tools, the locks and each model. ([#93])
 - A queue with `add`, `work`, `list`, `show`, `apply`, `reject`, `retry` and `cancel`. It survives a crash. ([#81])
 - `conyard work --only NAME` runs only the tasks of one worker. ([#209])
 - `conyard list --open` leaves out finished tasks. ([#153])
 - `conyard show` lists the latest steps of a running task and what to look at closer in a proven one. ([#94], [#144])
+- `conyard show` says what a queued task waits for. ([#686])
 - A project can name commands that tidy the code before the checks, such as a formatter. ([#148])
 - Conyard runs on Linux as well as macOS. ([#83])
 - Only a few checks run at the same moment on one computer, and `[work]` in the settings says how many. ([#526])
@@ -24,6 +26,8 @@ There is no release yet. Everything so far is collected under Unreleased and bec
 
 **GitHub**
 - `conyard add --issue N` takes a task from an issue of your own, with its priority label. Proven tasks become pull requests with their evidence. ([#82])
+- An issue whose result was rejected can be added again. ([#697])
+- An issue that a person finished counts as done for the tasks behind it. ([#677])
 - `conyard review` lets a model read a pull request and comment. It reads large changes in parts and never approves. ([#111], [#115])
 
 **Board**
@@ -35,6 +39,10 @@ There is no release yet. Everything so far is collected under Unreleased and bec
 - Buttons on the page of a task to try it again or cancel it. ([#263])
 - A login lasts 12 hours, also when the board restarts or the browser is closed. ([#176])
 - Light and dark theme, and the time a finished task took. ([#137], [#157])
+- `conyard board` shows the live board in the terminal. ([#170])
+- The board says why no worker has work. ([#702])
+- Working workers stand as tiles and all others in one line that opens. ([#657])
+- An open page loads itself again after an update. ([#669])
 
 ### Changed
 
@@ -58,6 +66,10 @@ There is no release yet. Everything so far is collected under Unreleased and bec
 - Folders left by a stopped check are removed. ([#98])
 - A broken pattern in `paths` is refused at once. ([#519])
 - `conyard sync` goes on when one pull request cannot be read. ([#518])
+- A check ends at its time limit also when it left a program behind. ([#513])
+- A check that writes without end is stopped. ([#680])
+- A slow model server no longer holds up the queue. ([#294])
+- The board needs far less of the processor. ([#700])
 
 ### Security
 
@@ -91,6 +103,7 @@ There is no release yet. Everything so far is collected under Unreleased and bec
 [#153]: https://github.com/conyard-ai/conyard/pull/153
 [#157]: https://github.com/conyard-ai/conyard/pull/157
 [#158]: https://github.com/conyard-ai/conyard/pull/158
+[#170]: https://github.com/conyard-ai/conyard/issues/170
 [#174]: https://github.com/conyard-ai/conyard/pull/174
 [#176]: https://github.com/conyard-ai/conyard/issues/176
 [#183]: https://github.com/conyard-ai/conyard/pull/183
@@ -104,10 +117,12 @@ There is no release yet. Everything so far is collected under Unreleased and bec
 [#229]: https://github.com/conyard-ai/conyard/pull/229
 [#230]: https://github.com/conyard-ai/conyard/pull/230
 [#263]: https://github.com/conyard-ai/conyard/issues/263
+[#294]: https://github.com/conyard-ai/conyard/issues/294
 [#322]: https://github.com/conyard-ai/conyard/issues/322
 [#326]: https://github.com/conyard-ai/conyard/issues/326
 [#393]: https://github.com/conyard-ai/conyard/issues/393
 [#486]: https://github.com/conyard-ai/conyard/issues/486
+[#513]: https://github.com/conyard-ai/conyard/issues/513
 [#518]: https://github.com/conyard-ai/conyard/issues/518
 [#519]: https://github.com/conyard-ai/conyard/issues/519
 [#520]: https://github.com/conyard-ai/conyard/issues/520
@@ -115,3 +130,12 @@ There is no release yet. Everything so far is collected under Unreleased and bec
 [#525]: https://github.com/conyard-ai/conyard/issues/525
 [#526]: https://github.com/conyard-ai/conyard/issues/526
 [#543]: https://github.com/conyard-ai/conyard/pull/543
+[#657]: https://github.com/conyard-ai/conyard/issues/657
+[#669]: https://github.com/conyard-ai/conyard/issues/669
+[#677]: https://github.com/conyard-ai/conyard/issues/677
+[#680]: https://github.com/conyard-ai/conyard/issues/680
+[#686]: https://github.com/conyard-ai/conyard/issues/686
+[#688]: https://github.com/conyard-ai/conyard/issues/688
+[#697]: https://github.com/conyard-ai/conyard/issues/697
+[#700]: https://github.com/conyard-ai/conyard/issues/700
+[#702]: https://github.com/conyard-ai/conyard/issues/702
