@@ -235,7 +235,8 @@ the reason reads `its plan is used up, it rests for an hour`, and after the next
 - Do nothing: the task waits in the queue, and Conyard looks at it again after the
   pause and starts it once the rest ends.
 - A `conyard work --only OTHER` for another worker may take the task when it names none.
-- The rest ends by itself; it needs no clearing.
+- The rest ends by itself; it needs no clearing. When the limit of the provider lasts
+  longer than the hour, the next try is refused again and the worker rests once more.
 
 ## A path in `paths` is not a valid pattern
 
