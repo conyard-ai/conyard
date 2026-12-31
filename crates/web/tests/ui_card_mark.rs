@@ -40,6 +40,7 @@ fn info(name: &str, own_agent: bool) -> overview::WorkerInfo {
     overview::WorkerInfo {
         name: name.into(),
         local: true,
+        effort: "default".into(),
         own_agent,
         reviews_only: false,
         state: "working",

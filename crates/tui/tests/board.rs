@@ -58,6 +58,7 @@ fn worker_kind(
         local,
         own_agent,
         reviews_only: false,
+        effort: "default".into(),
         state,
         tasks: task.into_iter().collect(),
     }
@@ -297,7 +298,7 @@ fn worker_line_lists_only_working_workers_and_counts_the_others() {
     let first = text.lines().next().unwrap().trim_end();
     assert_eq!(
         first,
-        "Workers: ◆ own-w local working #7  |  ↗ host-w hosted working #8  |  ◇ review-w hosted working #11  |  9 idle · ◆ own agent  ↗ other program  ◇ only reviews"
+        "Workers: ◆ own-w local working #7  |  ↗ host-w hosted working #8  |  ◇ review-w hosted working #11  |  9 idle · ◆ own agent  ↗ other program  ◇ only reviews  |  effort: own-w default, host-w default, review-w default"
     );
     assert!(!first.contains("w1 "), "{first}");
 }
@@ -327,7 +328,7 @@ fn all_working_workers_are_listed_without_a_count() {
     let text = screen(160, 40, &data, None);
     assert_eq!(
         text.lines().next().unwrap().trim_end(),
-        "Workers: ↗ a-w local working #1  |  ◆ b-w hosted working #2 · ◆ own agent  ↗ other program"
+        "Workers: ↗ a-w local working #1  |  ◆ b-w hosted working #2 · ◆ own agent  ↗ other program  |  effort: a-w default, b-w default"
     );
     assert!(!text.contains("idle"), "{text}");
 }
@@ -345,7 +346,7 @@ fn working_worker_at_the_end_of_twelve_fits_in_a_narrow_window() {
     let text = screen(80, 24, &data, None);
     assert_eq!(
         text.lines().next().unwrap().trim_end(),
-        "Workers: ↗ last-w hosted working #99  |  11 idle"
+        "Workers: ↗ last-w hosted working #99  |  11 idle  |  effort: last-w default"
     );
 }
 
@@ -399,7 +400,7 @@ fn idle_and_off_are_counted_separately_after_working_workers() {
     let text = screen(200, 40, &data, None);
     assert_eq!(
         text.lines().next().unwrap().trim_end(),
-        "Workers: ◆ own-w local working #7  |  ↗ host-w hosted working #8  |  3 idle, 2 off · ◆ own agent  ↗ other program"
+        "Workers: ◆ own-w local working #7  |  ↗ host-w hosted working #8  |  3 idle, 2 off · ◆ own agent  ↗ other program  |  effort: own-w default, host-w default"
     );
     assert_eq!(
         text.lines().nth(1).unwrap().trim_end(),
@@ -421,7 +422,7 @@ fn only_off_is_counted_without_idle() {
         };
         let text = screen(160, 40, &data, None);
         let expected = if working {
-            "Workers: ↗ work-w hosted working #12  |  2 off"
+            "Workers: ↗ work-w hosted working #12  |  2 off  |  effort: work-w default"
         } else {
             "Workers: 2 off"
         };
@@ -443,7 +444,7 @@ fn only_idle_is_counted_without_off() {
         };
         let text = screen(160, 40, &data, None);
         let expected = if working {
-            "Workers: ↗ work-w hosted working #12  |  3 idle"
+            "Workers: ↗ work-w hosted working #12  |  3 idle  |  effort: work-w default"
         } else {
             "Workers: 3 idle"
         };
