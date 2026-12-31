@@ -122,8 +122,9 @@ fn worker_line_shows_name_tier_state_and_task() {
     };
     for (w, h) in [(160, 40), (80, 24)] {
         let strip = screen(w, h, &data, None);
-        assert!(strip.contains("↗ local-w local working #42"));
-        assert!(strip.contains("↗ host-w hosted idle -"));
+        assert!(strip.contains("↗ local-w local working #42"), "{strip}");
+        assert!(!strip.contains("host-w"), "{strip}");
+        assert!(strip.contains("  |  1 other idle"), "{strip}");
     }
 }
 
@@ -142,8 +143,8 @@ fn worker_line_marks_its_kind_before_the_name() {
         workers: vec![worker("host-w", false, "idle", None)],
     };
     let text = screen(160, 40, &other_only, None);
-    assert!(text.contains("↗ host-w hosted idle -"), "{text}");
-    assert!(!text.contains('◆'), "{text}");
+    assert!(text.contains("Workers: 1 idle"), "{text}");
+    assert!(!text.contains('↗'), "{text}");
     assert!(!text.contains("↗ other program"), "{text}");
 }
 
@@ -153,12 +154,12 @@ fn worker_line_ends_with_a_legend_when_both_kinds_run() {
         cards: Vec::new(),
         workers: vec![
             worker_kind("own-w", true, true, "working", Some(7)),
-            worker("host-w", false, "idle", None),
+            worker("host-w", false, "working", Some(8)),
         ],
     };
     let text = screen(200, 40, &data, None);
     assert!(text.contains("◆ own-w local working #7"), "{text}");
-    assert!(text.contains("↗ host-w hosted idle -"), "{text}");
+    assert!(text.contains("↗ host-w hosted working #8"), "{text}");
     assert!(text.contains("· ◆ own agent  ↗ other program"), "{text}");
 }
 
@@ -166,14 +167,14 @@ fn worker_line_ends_with_a_legend_when_both_kinds_run() {
 fn a_reviews_only_worker_has_its_own_symbol_and_legend() {
     let reviewer = || WorkerInfo {
         reviews_only: true,
-        ..worker("review-w", false, "idle", None)
+        ..worker("review-w", false, "working", Some(11))
     };
     let only = Overview {
         cards: Vec::new(),
         workers: vec![reviewer()],
     };
     let text = screen(160, 40, &only, None);
-    assert!(text.contains("◇ review-w hosted idle -"), "{text}");
+    assert!(text.contains("◇ review-w hosted working #11"), "{text}");
     assert!(!text.contains('↗') && !text.contains('◆'), "{text}");
     assert!(!text.contains("only reviews"), "{text}");
     let with_own = Overview {
@@ -184,18 +185,18 @@ fn a_reviews_only_worker_has_its_own_symbol_and_legend() {
         ],
     };
     let text = screen(200, 40, &with_own, None);
-    assert!(text.contains("◇ review-w hosted idle -"), "{text}");
+    assert!(text.contains("◇ review-w hosted working #11"), "{text}");
     assert!(text.contains("· ◆ own agent  ◇ only reviews"), "{text}");
     let all = Overview {
         cards: Vec::new(),
         workers: vec![
             worker_kind("own-w", true, true, "working", Some(7)),
-            worker("host-w", false, "idle", None),
+            worker("host-w", false, "working", Some(8)),
             reviewer(),
         ],
     };
     let text = screen(240, 40, &all, None);
-    assert!(text.contains("↗ host-w hosted idle -"), "{text}");
+    assert!(text.contains("↗ host-w hosted working #8"), "{text}");
     assert!(
         text.contains("· ◆ own agent  ↗ other program  ◇ only reviews"),
         "{text}"
@@ -266,7 +267,7 @@ fn worker_line_keeps_its_marks_in_a_narrow_window() {
         cards: Vec::new(),
         workers: vec![
             worker_kind("own-w", true, true, "working", Some(7)),
-            worker("host-w", false, "idle", None),
+            worker("host-w", false, "working", Some(8)),
         ],
     };
     let text = screen(40, 6, &data, None);
@@ -274,6 +275,77 @@ fn worker_line_keeps_its_marks_in_a_narrow_window() {
     assert!(
         text.lines().all(|l| l.chars().all(|c| !c.is_control())),
         "{text}"
+    );
+}
+
+#[test]
+fn worker_line_lists_only_working_workers_and_counts_the_others() {
+    let mut workers: Vec<_> = (1..=12)
+        .map(|i| worker(&format!("w{i}"), i % 2 == 0, "idle", None))
+        .collect();
+    workers[1] = worker_kind("own-w", true, true, "working", Some(7));
+    workers[4] = worker("host-w", false, "working", Some(8));
+    workers[9] = WorkerInfo {
+        reviews_only: true,
+        ..worker("review-w", false, "working", Some(11))
+    };
+    let data = Overview {
+        cards: Vec::new(),
+        workers,
+    };
+    let text = screen(240, 40, &data, None);
+    let first = text.lines().next().unwrap().trim_end();
+    assert_eq!(
+        first,
+        "Workers: ◆ own-w local working #7  |  ↗ host-w hosted working #8  |  ◇ review-w hosted working #11  |  9 others idle · ◆ own agent  ↗ other program  ◇ only reviews"
+    );
+    assert!(!first.contains("w1 "), "{first}");
+}
+
+#[test]
+fn all_idle_workers_count_without_a_legend() {
+    let data = Overview {
+        cards: Vec::new(),
+        workers: (1..=11)
+            .map(|i| worker(&format!("w{i}"), true, "idle", None))
+            .collect(),
+    };
+    let text = screen(160, 40, &data, None);
+    assert_eq!(text.lines().next().unwrap().trim_end(), "Workers: 11 idle");
+    assert!(!text.contains('·'), "{text}");
+}
+
+#[test]
+fn all_working_workers_are_listed_without_a_count() {
+    let data = Overview {
+        cards: Vec::new(),
+        workers: vec![
+            worker("a-w", true, "working", Some(1)),
+            worker_kind("b-w", false, true, "working", Some(2)),
+        ],
+    };
+    let text = screen(160, 40, &data, None);
+    assert_eq!(
+        text.lines().next().unwrap().trim_end(),
+        "Workers: ↗ a-w local working #1  |  ◆ b-w hosted working #2 · ◆ own agent  ↗ other program"
+    );
+    assert!(!text.contains("others idle"), "{text}");
+}
+
+#[test]
+fn working_worker_at_the_end_of_twelve_fits_in_a_narrow_window() {
+    let mut workers: Vec<_> = (1..=11)
+        .map(|i| worker(&format!("w{i}"), true, "idle", None))
+        .collect();
+    workers.push(worker("last-w", false, "working", Some(99)));
+    let data = Overview {
+        cards: Vec::new(),
+        workers,
+    };
+    let text = screen(80, 24, &data, None);
+    assert_eq!(
+        text.lines().next().unwrap().trim_end(),
+        "Workers: ↗ last-w hosted working #99  |  11 others idle"
     );
 }
 
