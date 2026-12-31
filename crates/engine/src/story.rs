@@ -302,7 +302,7 @@ const REASONS: &[(&str, &str, &str, &str)] = &[
         "opencode.json",
         "The local model's config is missing or broken.",
         "Conyard needs a valid config with the provider's address.",
-        "Correct the provider's address in that file, then test the worker with `conyard doctor`.",
+        "Write the provider's address into that file, then test the worker with `conyard doctor`.",
     ),
     (
         "no approved model can work now",
@@ -1409,7 +1409,7 @@ mod tests {
         let e = explain("local runs, but cannot read your opencode.json");
         assert_eq!(
             e.next,
-            "Correct the provider's address in that file, then test the worker with `conyard doctor`."
+            "Write the provider's address into that file, then test the worker with `conyard doctor`."
         );
     }
 
