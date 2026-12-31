@@ -35,6 +35,10 @@ pub fn read(conyard_home: &Path, started: impl Fn(u32) -> Option<String>) -> Vec
     };
     let mut all = Vec::new();
     for entry in entries.flatten() {
+        // A file that is still being written has another name and is no program yet.
+        if (entry.file_name().to_str()).is_none_or(|name| name.parse::<u32>().is_err()) {
+            continue;
+        }
         let path = entry.path();
         let Ok(text) = fs::read_to_string(&path) else {
             continue;
@@ -127,6 +131,10 @@ mod tests {
             vec![web.clone(), work.clone()]
         );
         assert!(!dir(path).join(".22.new").exists());
+        fs::copy(file(path, 22), dir(path).join(".22.new")).unwrap();
+        let both = now(&[(11, "start one"), (22, "start two")]);
+        assert_eq!(read(path, both).len(), 2, "a half-written file counts once");
+        fs::remove_file(dir(path).join(".22.new")).unwrap();
         // Same pid replaces the old record instead of adding another file.
         save(path, service(WORK, None, 22, "start three")).unwrap();
         assert_eq!(
