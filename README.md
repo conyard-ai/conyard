@@ -71,7 +71,7 @@ Conyard is in its foundation phase. There is no release yet, and things can stil
 - A live page on your own computer with every task, its steps, checks, changes and full log. A first-time guide is in [docs/BOARD.md](docs/BOARD.md)
 - On the page of a task, try it again when it needs you, or cancel it while it waits, runs or needs you. Adding and approving tasks happen in the terminal or on GitHub for now
 
-**Not there yet:** choosing the cheapest fitting model by itself, Claude as a worker, starting tasks from the board, a board in the terminal, and installing without Rust. See the [roadmap](#roadmap).
+**Not there yet:** choosing the cheapest fitting model by itself, starting tasks from the board, and installing without Rust. See the [roadmap](#roadmap).
 
 ## Quick start
 
@@ -143,13 +143,24 @@ Common messages and what to do about them are in [docs/TROUBLESHOOTING.md](docs/
 
 ## Roadmap
 
+There is no release yet. Two versions come first:
+
+| Version | Promise |
+|---|---|
+| **0.1** | On one computer, Conyard takes a task from an issue to a reviewed pull request, and tells you when something is wrong. |
+| **0.2** | Twenty real tasks show in numbers whether Conyard is worth it: go or stop. |
+
+**On trial in 0.1:** Linux, and Claude as a worker. Both work, but they had less use and are not part of the promise.
+
+The milestones group all work by its part of Conyard:
+
 | | Milestone | Status |
 |---|---|---|
 | M0 | Foundation, CI, self-test | ✅ Done |
 | M1 | One task from start to finish | ✅ Done |
 | M2 | Queue, recovery, more workers, small tasks that build on each other | 🔨 In progress |
 | M3 | Router, usage limits, provider keys, and a 20-task benchmark: go or stop | 🔨 Started |
-| M4 | Pull requests, GitHub issues, reviews, Claude through MCP | 🔨 Started, without Claude |
+| M4 | Pull requests, GitHub issues, reviews, Claude through MCP | 🔨 Started, without MCP |
 | M5 | Web board with a live view, actions on the board, board in the terminal | 🔨 In progress |
 | M6 | Conyard improves itself, releases | Planned |
 
