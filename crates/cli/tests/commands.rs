@@ -20,7 +20,9 @@ fn help() -> String {
 }
 
 fn commands_from_help(text: &str) -> BTreeSet<String> {
-    names_after(text, "Commands:")
+    let names = names_after(text, "Commands:");
+    assert!(!names.is_empty(), "no Commands: section in --help");
+    names
 }
 
 fn names_after(text: &str, heading: &str) -> BTreeSet<String> {
@@ -37,8 +39,10 @@ fn names_after(text: &str, heading: &str) -> BTreeSet<String> {
 }
 
 fn option_name(word: &str) -> Option<String> {
+    // The name ends before `=value`, a comma or a closing bracket.
     let name = word.strip_prefix("--")?;
-    let name = name.trim_end_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-');
+    let name = name.split(|c: char| !c.is_ascii_alphanumeric() && c != '-');
+    let name = name.into_iter().next()?;
     (name.starts_with(|c: char| c.is_ascii_alphabetic()) && name != "help" && name != "version")
         .then(|| format!("--{name}"))
 }
@@ -48,7 +52,14 @@ fn options_from_help(text: &str) -> BTreeSet<String> {
         .skip_while(|l| *l != "Options:")
         .skip(1)
         .take_while(|l| !l.trim().is_empty())
-        .filter_map(|l| l.split_whitespace().find_map(option_name))
+        // An option starts at most six spaces in, as in `  -p, --priority`. Deeper lines are the
+        // rest of a description, which can name other options.
+        .filter(|l| !l.starts_with("       "))
+        .filter_map(|l| {
+            l.split_whitespace()
+                .take_while(|word| word.starts_with('-'))
+                .find_map(option_name)
+        })
         .collect()
 }
 
@@ -176,8 +187,8 @@ fn every_long_option_is_documented_for_its_command() {
 #[test]
 fn a_missing_and_a_wrong_option_are_found() {
     let conyard = BTreeSet::from(["--keep".to_owned(), "--count".to_owned()]);
-    let help = "Options:\n      --keep  Keep going\n  -h, --help  Print help\n  -V, --version  Print version\n";
-    let docs = "Use `--count` and `--git-flag`.\n```sh\nconyard demo --count 3 --git-flag\n```\n";
+    let help = "Options:\n      --keep  Not with --other\n                --deep\n  -h, --help  Print help\n  -V, --version  Print version\n";
+    let docs = "Use `--count` and `--git-flag`.\n```sh\nconyard demo --count=3 --git-flag\n```\n";
     let from_help = options_from_help(help);
     let from_docs = options_from_docs(docs);
     let missing: Vec<_> = from_help.difference(&from_docs).cloned().collect();

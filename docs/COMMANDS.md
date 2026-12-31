@@ -7,7 +7,7 @@ Every command of `conyard`, grouped by what you use it for. Run `conyard <comman
 ### conyard setup
 
 Choose which models may do your tasks.
-`--model NAME` approves that model from `opencode models` without asking, and can be given more than once.
+`--model NAME` approves that model from `opencode models` without asking, and can be given more than once. A model that `opencode` does not know is refused.
 ```sh
 conyard setup
 ```
@@ -16,7 +16,7 @@ conyard setup
 
 Check the tools, the locks and one tiny live call per approved worker.
 `--offline` skips the live calls to the models.
-`--worker NAME` checks only that approved worker.
+`--worker NAME` checks only that approved worker, named by its name or its model.
 ```sh
 conyard doctor
 ```
@@ -97,7 +97,7 @@ A cancelled task or a rejected GitHub issue can be added again; it becomes queue
 `--issue NUMBER` takes the task from your own GitHub issue instead of a file.
 `--project DIR` names the project (`.` by default).
 `--worker NAME` names the approved worker for this task.
-`--priority N` (or `-p`) puts 0 first and 3 last, with 2 as the default.
+`--priority N` (or `-p`) puts 0 first and 3 last, with 2 as the default. It is only for a task file: an issue has its own priority.
 ```sh
 conyard add task.toml -p 1
 ```
