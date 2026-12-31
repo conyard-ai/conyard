@@ -130,6 +130,8 @@ pub fn note_ended(conyard_home: &Path, service: &Service) -> Result<(), String> 
 
 /// Forgets one service, leaving a file of a reused process id alone.
 pub fn forget(conyard_home: &Path, service: &Service) -> Result<(), String> {
+    // Its own note goes in any case, also when its process id belongs to another program now.
+    let _ = fs::remove_file(ended_file(conyard_home, service));
     let path = file(conyard_home, service.pid);
     let current = fs::read_to_string(&path)
         .ok()
@@ -145,7 +147,6 @@ pub fn forget(conyard_home: &Path, service: &Service) -> Result<(), String> {
     {
         return Err(format!("cannot forget {}: {e}", path.display()));
     }
-    let _ = fs::remove_file(ended_file(conyard_home, service));
     Ok(())
 }
 
@@ -306,7 +307,11 @@ mod tests {
         assert!(read(path, |_| None).is_empty());
         assert_eq!(ended(path), vec![old.clone(), new.clone()]);
         forget(path, &new).unwrap();
-        assert_eq!(ended(path), vec![old]);
+        assert_eq!(ended(path), vec![old.clone()]);
+        save(path, new.clone()).unwrap();
+        forget(path, &old).unwrap();
+        assert!(ended(path).is_empty());
+        assert!(file(path, 11).exists(), "the program of now keeps its file");
     }
 
     #[test]
