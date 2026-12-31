@@ -3,7 +3,6 @@
 mod recovery;
 mod view;
 
-use recovery::{keep_alive, recover};
 use view::list_from;
 pub use view::{list, list_open, show};
 pub(crate) use view::{newest_run, step_lines};
@@ -590,7 +589,7 @@ fn work_loop(
                 pause(wait);
             }
         }
-        recover(place, queue, &mut over)?;
+        recovery::recover(place, queue, &mut over)?;
         if publish {
             publish_proven(place, queue, &mut said, |line| println!("{line}"))?;
         }
@@ -678,7 +677,7 @@ pub fn ready(place: &Place) -> Result<Queue, String> {
     place.locks_hold()?;
     let mut queue = Queue::open(&place.conyard_home)?;
     let mut over = HashMap::new();
-    recover(place, &mut queue, &mut over)?;
+    recovery::recover(place, &mut queue, &mut over)?;
     retire_runs(place, &queue)?;
     retire_work(place, |pid| process::started(pid).is_some())?;
     Ok(queue)
@@ -949,7 +948,7 @@ fn next(
     let (lost, done) = (&AtomicBool::new(false), &AtomicBool::new(false));
     let told = move || stopping() || lost.load(Ordering::Relaxed);
     let result = thread::scope(|s| {
-        s.spawn(|| keep_alive(place, &claim, lost, done));
+        s.spawn(|| recovery::keep_alive(place, &claim, lost, done));
         let result = match question_before_start(queue, &claim, &told) {
             Ok(Some(question)) => Ok(run::Done {
                 outcome: Err(Halt::Ask(question)),
