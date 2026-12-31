@@ -215,8 +215,8 @@ fn phase_table(now: i64, histories: &[Vec<(i64, String, String)>]) -> Vec<String
     let mut all = Vec::new();
     for events in histories {
         let merged_in_week = events
-            .last()
-            .is_some_and(|(at, kind, _)| kind == "merged" && (from..=now).contains(at));
+            .iter()
+            .any(|(at, kind, _)| kind == "merged" && (from..=now).contains(at));
         if !merged_in_week {
             continue;
         }
@@ -263,7 +263,7 @@ fn span(seconds: i64) -> String {
         return format!("{seconds} s");
     }
     if seconds < HOUR {
-        return format!("{} min", (seconds + 30) / 60);
+        return format!("{} min", ((seconds + 30) / 60).min(59));
     }
     let hours = format!("{:.1}", seconds as f64 / HOUR as f64);
     format!("{} h", hours.strip_suffix(".0").unwrap_or(&hours))
@@ -685,6 +685,9 @@ mod tests {
     #[test]
     fn no_merged_task_prints_no_phase_table() {
         let now = 10 * DAY;
+        let mut noted = history(now, [45; 6]);
+        noted.push((now, "updated".into(), String::new()));
+        assert_eq!(phase_table(now, &[noted]).len(), 8);
         let mut open = history(now, [45; 6]);
         open.pop();
         let histories = vec![open, vec![(now - 10, "cancelled".into(), String::new())]];
@@ -706,6 +709,7 @@ mod tests {
         assert_eq!(span(59), "59 s");
         assert_eq!(span(60), "1 min");
         assert_eq!(span(720), "12 min");
+        assert_eq!(span(3_599), "59 min");
         assert_eq!(span(3_600), "1 h");
         assert_eq!(span(12_600), "3.5 h");
     }
