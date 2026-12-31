@@ -95,6 +95,10 @@ Other pages in `docs`:
   Command/page: [`conyard retry`](COMMANDS.md#conyard-retry), [`conyard cancel`](COMMANDS.md#conyard-cancel), [Guide §Ways out](GUIDE.md#ways-out).
   Limits: retry works from `proposed` or `needs_you`; `merged`, `rejected` and `cancelled` are final.
 
+- **Health check** — Check the board, workers, tasks, disk space and GitHub in one list.
+  Command/page: [`conyard health`](COMMANDS.md#conyard-health).
+  Limits: default shows problems and what could not be checked; `--all` shows what is fine too; exit code is 0 only when all is well.
+
 - **Background status** — See whether the board, the worker and the review watcher run in the background.
   Command/page: [`conyard status`](COMMANDS.md#conyard-status).
   Limits: reads the remembered service record and checks the process; it starts or stops nothing.
