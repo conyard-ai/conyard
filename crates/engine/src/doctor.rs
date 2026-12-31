@@ -1,6 +1,7 @@
 //! `conyard doctor`: proves the tools, the locks and the approved workers work.
 
 use crate::{
+    direct::{self, Message, Role},
     lock, login, process, run,
     runner::{self, LOGIN_REFUSED, LocalProvider, NOT_SET_UP, Reply},
     settings::{self, Cli, Settings, Worker},
@@ -139,6 +140,13 @@ impl Drop for Scratch {
     }
 }
 
+/// Whether Conyard asks this worker itself, in the chat interface of its provider, instead
+/// of starting another agent program. A worker on the user's own machine is always asked
+/// through its program.
+fn asks_itself(worker: &Worker) -> bool {
+    !worker.local && (worker.direct || worker.own_agent)
+}
+
 /// Whether the PATH program is used by the selected workers.
 fn needed(tool: &str, workers: &[&Worker]) -> bool {
     if tool == "git" || tool == "gh" {
@@ -151,7 +159,7 @@ fn needed(tool: &str, workers: &[&Worker]) -> bool {
     };
     workers
         .iter()
-        .any(|w| w.cli == cli && !w.direct && w.program.is_none())
+        .any(|w| w.cli == cli && !asks_itself(w) && w.program.is_none())
 }
 
 fn version(tool: &str, dir: &Path, needed: bool) -> Outcome {
@@ -172,9 +180,13 @@ fn asked_version(tool: &str, dir: &Path) -> Outcome {
 
 fn live(worker: &Worker, settings: &Settings, home: &Path, dir: &Path) -> Outcome {
     let start = Instant::now();
-    let answer = match worker.cli {
-        Cli::Claude => call_claude(worker, settings, home, dir),
-        Cli::Opencode => call_opencode(worker, home, dir),
+    let answer = if asks_itself(worker) {
+        call_direct(worker, settings, home)
+    } else {
+        match worker.cli {
+            Cli::Claude => call_claude(worker, settings, home, dir),
+            Cli::Opencode => call_opencode(worker, home, dir),
+        }
     };
     match answer {
         Ok(Some(text)) if text.to_lowercase().contains("ok") => Pass(format!(
@@ -191,6 +203,32 @@ fn live(worker: &Worker, settings: &Settings, home: &Path, dir: &Path) -> Outcom
         Err(e) if e == FREE_REFUSED => Skip(FREE_REFUSED.into()),
         Err(e) => Fail(format!("{} refused or failed: {e}", worker.model)),
     }
+}
+
+/// Asks the worker as Conyard's own agent does: one message in the chat interface of its
+/// provider. The failure holds no key.
+fn call_direct(w: &Worker, settings: &Settings, home: &Path) -> Result<Option<String>, String> {
+    let place = run::Place {
+        home: home.to_path_buf(),
+        conyard_home: settings::conyard_home(home),
+        // An endpoint looks at the providers alone.
+        settings: Settings {
+            providers: settings.providers.clone(),
+            ..Default::default()
+        },
+    };
+    let endpoint = direct::Endpoint::of(&place, w)?;
+    let messages = [Message {
+        role: Role::User,
+        text: PROMPT.into(),
+    }];
+    // As long as a hosted worker has today.
+    let limit = Duration::from_secs(90);
+    let room = w.answer_tokens().max(ROOM_TO_THINK);
+    endpoint
+        .ask(&messages, room, limit)
+        .map(|answer| Some(answer.text))
+        .map_err(|failure| failure.why)
 }
 
 fn call_claude(
@@ -458,6 +496,33 @@ mod tests {
         let own = cli_worker(Cli::Opencode, false, Some("/usr/local/bin/opencode"));
         assert!(!needed("opencode", &[&own]));
         assert!(!needed("claude", &[&own]));
+    }
+
+    fn flagged_worker(local: bool, direct: bool, own_agent: bool) -> Worker {
+        toml::from_str(&format!(
+            "name='w'\ncli='opencode'\nmodel='w/m'\nlocal={local}\ndirect={direct}\nown_agent={own_agent}\n"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn conyard_asks_a_hosted_worker_itself_only_with_direct_or_own_agent() {
+        assert!(asks_itself(&flagged_worker(false, true, false)));
+        assert!(asks_itself(&flagged_worker(false, false, true)));
+        assert!(!asks_itself(&flagged_worker(false, false, false)));
+        // The user's own machine is always asked through its program.
+        assert!(!asks_itself(&flagged_worker(true, true, false)));
+        assert!(!asks_itself(&flagged_worker(true, false, true)));
+    }
+
+    #[test]
+    fn a_hosted_worker_of_our_own_agent_needs_no_path_cli() {
+        assert!(!needed("opencode", &[&flagged_worker(false, false, true)]));
+    }
+
+    #[test]
+    fn a_local_worker_of_our_own_agent_still_needs_the_program() {
+        assert!(needed("opencode", &[&flagged_worker(true, false, true)]));
     }
 
     fn answer(json: &str) -> Result<String, String> {
