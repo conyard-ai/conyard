@@ -186,7 +186,7 @@ impl Drop for Executing {
 /// How long a live owner's expired lease must stay expired in this process's
 /// steady time before recovery takes it over. `Instant` stands still during sleep,
 /// so a lease that ran out while the Mac slept does not count as old right away.
-const LEASE_GRACE: Duration = Duration::from_secs(0);
+const LEASE_GRACE: Duration = Duration::from_secs(LEASE_S as u64);
 
 /// A lease that was seen over: until when it lasted, and since when it is seen. The first
 /// part tells it from a later lease of the same attempt that ran out as well, for example
