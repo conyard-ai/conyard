@@ -49,6 +49,7 @@ fn card(goal: &str) -> overview::Card {
         reviewers: Vec::new(),
         labels: Vec::new(),
         waits: None,
+        code_review: None,
     }
 }
 

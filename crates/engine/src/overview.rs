@@ -60,6 +60,8 @@ pub struct Card {
     pub labels: Vec<String>,
     /// What a queued task waits for, from `waits::reasons`.
     pub waits: Option<waits::Reason>,
+    /// Whether the code review has read the newest commit of the pull request.
+    pub code_review: Option<queue::CodeReview>,
 }
 
 #[derive(Debug, Clone)]
@@ -265,6 +267,7 @@ fn card(
         reviewers: s.reviewers,
         labels: s.labels,
         waits: wait,
+        code_review: s.code_review,
     }
 }
 
@@ -645,6 +648,7 @@ mod tests {
             reviewers: Vec::new(),
             labels: Vec::new(),
             waits: None,
+            code_review: None,
         };
         let cards = vec![
             card(10, queue::State::Running, Some("w")),
@@ -850,6 +854,55 @@ mod tests {
         let card = view.cards.iter().find(|c| c.id == id).unwrap();
         assert_eq!(card.labels, ["area: web", "bug", "P0"]);
         assert!(card.flags.is_empty());
+    }
+
+    #[test]
+    fn a_card_carries_whether_the_code_review_read_the_newest_commit() {
+        let home = tempfile::tempdir().unwrap();
+        let mut q = Queue::open(home.path()).unwrap();
+        let id = add(&mut q, "issue", "Fix the rounding", 0);
+        let owner = queue::Owner {
+            pid: 1,
+            started: "x".into(),
+        };
+        let c = q
+            .claim(Some(id), &owner, |_| Ok(("local-w".into(), "sha".into())))
+            .unwrap()
+            .unwrap();
+        q.step(&c, queue::State::Checking).unwrap();
+        q.finish(
+            &c,
+            &queue::Ending {
+                state: queue::State::Review,
+                reason: None,
+                session: None,
+                patch: None,
+                tokens_in: 1,
+                tokens_out: 1,
+            },
+        )
+        .unwrap();
+        q.reserve(id, "branch", "commit").unwrap();
+        q.record_pull_request(id, "https://github.com/o/r/pull/404")
+            .unwrap();
+        q.record_code_review(id, "commit", Some(2)).unwrap();
+        drop(q);
+
+        let card = |c: &Card| (c.pull_request.is_some(), c.code_review);
+        let view = read(home.path()).unwrap();
+        assert_eq!(
+            card(view.cards.iter().find(|c| c.id == id).unwrap()),
+            (true, Some(queue::CodeReview::Read(Some(2))))
+        );
+
+        let mut q = Queue::open(home.path()).unwrap();
+        q.record_newest_commit(id, "fix").unwrap();
+        drop(q);
+        let view = read(home.path()).unwrap();
+        assert_eq!(
+            card(view.cards.iter().find(|c| c.id == id).unwrap()),
+            (true, Some(queue::CodeReview::Waiting))
+        );
     }
 
     #[test]

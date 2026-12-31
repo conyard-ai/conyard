@@ -48,6 +48,8 @@ Colour never stands alone; each badge also carries a word:
 
 Each card shows the task number, its priority (P0 is most urgent, P3 can wait), the goal, the project, an issue number if it came from GitHub, a worker chip saying `local` or `hosted`, and a word for its state, such as `working` or `planned`. A card in the queue also says what it waits for, or when it is tried again. Clicking the goal opens the task page.
 
+A card in review also shows next to its pull request whether the code review has read the newest commit: `code not reviewed yet` in amber, `code reviewed`, or `code reviewed, 2 findings` (one finding in the singular). Merged and rejected cards show no code review line.
+
 The area tag on a card is a filter. Click it and the board shows only tasks of that area, with a line like "Only web, 4 hidden" and a **Show all** link. The filter lives in the address, so you can share or keep it.
 
 ## The task page

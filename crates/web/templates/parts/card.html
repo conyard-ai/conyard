@@ -61,7 +61,7 @@
     <div class="fact-row">{% match card.checks_label %}{% when Some with (c) %}<span class="tag ok">{{ c }}</span>{% when None %}<span class="tag ok">tests passed</span>{% endmatch %}{% match card.took_label %}{% when Some with (t) %}<span class="tag mono">{{ t }}</span>{% when None %}{% endmatch %}</div>
     <div class="fact-row">
       <span class="tag{% if card.has_flags %} flag{% endif %}">{{ card.flag_text }}</span>
-      {% match card.pull_request %}{% when Some with (pr) %}{% match card.pull_request_url %}{% when Some with (url) %}<a class="link-btn" href="{{ url }}" target="_blank" rel="noreferrer">PR #{{ pr }}</a>{% when None %}<span class="tag">PR #{{ pr }}</span>{% endmatch %}{% when None %}{% endmatch %}
+      {% match card.pull_request %}{% when Some with (pr) %}{% match card.pull_request_url %}{% when Some with (url) %}<a class="link-btn" href="{{ url }}" target="_blank" rel="noreferrer">PR #{{ pr }}</a>{% when None %}<span class="tag">PR #{{ pr }}</span>{% endmatch %}{% when None %}{% endmatch %}{% match card.code_review_line %}{% when Some with (line) %}<span class="tag{% if card.code_review_waiting %} flag{% endif %}">{{ line }}</span>{% when None %}{% endmatch %}
     </div>
     {% match card.review_line %}{% when Some with (line) %}<div class="review-line">{{ line }}</div>{% when None %}{% endmatch %}
   </div>

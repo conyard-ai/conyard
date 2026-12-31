@@ -32,6 +32,7 @@ fn card(id: i64, state: queue::State) -> overview::Card {
         reviewers: Vec::new(),
         labels: Vec::new(),
         waits: None,
+        code_review: None,
     }
 }
 
@@ -257,6 +258,68 @@ fn a_review_card_shows_its_pull_request_and_proof() {
     assert!(html.contains(link), "{html}");
     assert!(html.contains("24 tests passed"), "{html}");
     assert!(html.contains("deleted lines"), "{html}");
+}
+
+#[test]
+fn a_review_card_shows_whether_its_newest_commit_was_code_reviewed() {
+    let mut data = fixture();
+    let pr =
+        "href=\"https://github.com/o/r/pull/404\" target=\"_blank\" rel=\"noreferrer\">PR #404</a>";
+    let check = |data: &overview::Overview, want: Option<(&str, bool)>| {
+        let html = board::page(data).unwrap();
+        let one = card_html(&html, 304);
+        match want {
+            Some((line, waiting)) => {
+                let cls = if waiting { "tag flag" } else { "tag" };
+                assert!(
+                    one.contains(&format!("{pr}<span class=\"{cls}\">{line}</span>")),
+                    "{one}"
+                );
+            }
+            None => {
+                assert!(one.contains(pr), "{one}");
+                assert!(!one.contains("code reviewed"), "{one}");
+                assert!(!one.contains("code not reviewed yet"), "{one}");
+            }
+        }
+    };
+    check(&data, None);
+    data.cards
+        .iter_mut()
+        .find(|c| c.id == 304)
+        .unwrap()
+        .code_review = Some(queue::CodeReview::Waiting);
+    check(&data, Some(("code not reviewed yet", true)));
+    data.cards
+        .iter_mut()
+        .find(|c| c.id == 304)
+        .unwrap()
+        .code_review = Some(queue::CodeReview::Read(None));
+    check(&data, Some(("code reviewed", false)));
+    data.cards
+        .iter_mut()
+        .find(|c| c.id == 304)
+        .unwrap()
+        .code_review = Some(queue::CodeReview::Read(Some(1)));
+    check(&data, Some(("code reviewed, 1 finding", false)));
+    data.cards
+        .iter_mut()
+        .find(|c| c.id == 304)
+        .unwrap()
+        .code_review = Some(queue::CodeReview::Read(Some(2)));
+    check(&data, Some(("code reviewed, 2 findings", false)));
+
+    // Merged and rejected cards show nothing, even with a pull request and a review.
+    let url = Some("https://github.com/o/r/pull/404".into());
+    let merged = data.cards.iter_mut().find(|c| c.id == 400).unwrap();
+    merged.pull_request = url.clone();
+    merged.code_review = Some(queue::CodeReview::Waiting);
+    let rejected = data.cards.iter_mut().find(|c| c.id == 500).unwrap();
+    rejected.pull_request = url;
+    rejected.code_review = Some(queue::CodeReview::Read(Some(2)));
+    let html = board::page(&data).unwrap();
+    assert_eq!(html.matches("code not reviewed yet").count(), 0, "{html}");
+    assert_eq!(html.matches("code reviewed").count(), 1, "{html}");
 }
 
 #[test]

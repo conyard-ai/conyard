@@ -326,6 +326,7 @@ mod tests {
             reviewers: Vec::new(),
             labels: Vec::new(),
             waits: None,
+            code_review: None,
         }
     }
 

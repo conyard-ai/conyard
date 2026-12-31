@@ -47,6 +47,10 @@ pub struct CardView {
     pub show_done: bool,
     /// Plain review sentence: "changes asked by NAME", "commented by NAME" or "approved by NAME".
     pub review_line: Option<String>,
+    /// One short line for a task in review: whether its newest commit was code reviewed.
+    pub code_review_line: Option<String>,
+    /// True when the code review has not read the newest commit yet, for the amber colour.
+    pub code_review_waiting: bool,
     pub checks_label: Option<String>,
     pub took_label: Option<String>,
     /// Full contract and recent history for the hidden hover preview.
@@ -248,6 +252,10 @@ pub fn from_card(card: &overview::Card) -> CardView {
     let kinds = all_kinds.iter().take(2).cloned().collect();
     let more_kinds = all_kinds.len().saturating_sub(2);
     let retry = retry(card);
+    let code_review = card.code_review;
+    let code_review_line = code_review_line(card);
+    let code_review_waiting =
+        code_review == Some(queue::CodeReview::Waiting) && code_review_line.is_some();
     // A postponed card keeps its own line with the reason and time.
     let waits = (card.state == queue::State::Queued && retry.is_none())
         .then(|| card.waits.as_ref().and_then(waits::words))
@@ -280,6 +288,8 @@ pub fn from_card(card: &overview::Card) -> CardView {
         show_review: card.state == Review,
         show_done: card.state == Merged,
         review_line: review_line(card),
+        code_review_line,
+        code_review_waiting,
         checks_label: card.checks.map(|n| format!("{n} tests passed")),
         took_label,
         done_when: card.done_when.clone(),
@@ -318,6 +328,19 @@ fn review_line(card: &overview::Card) -> Option<String> {
         .login
         .as_str();
     Some(format!("{phrase} {login}"))
+}
+
+/// One short line saying whether the code review read the newest commit of the pull request.
+fn code_review_line(card: &overview::Card) -> Option<String> {
+    if card.state != queue::State::Review {
+        return None;
+    }
+    match card.code_review? {
+        queue::CodeReview::Waiting => Some("code not reviewed yet".into()),
+        queue::CodeReview::Read(None) => Some("code reviewed".into()),
+        queue::CodeReview::Read(Some(1)) => Some("code reviewed, 1 finding".into()),
+        queue::CodeReview::Read(Some(n)) => Some(format!("code reviewed, {n} findings")),
+    }
 }
 
 /// The only outside address a page may link to. Nothing is loaded from it.
@@ -368,6 +391,7 @@ mod tests {
             reviewers: Vec::new(),
             labels: Vec::new(),
             waits: None,
+            code_review: None,
         }
     }
 
@@ -520,5 +544,46 @@ mod tests {
         );
         assert_eq!(from_card(&card(queue::State::Review)).review_line, None);
         assert_eq!(from_card(&card(queue::State::Merged)).review_line, None);
+    }
+
+    #[test]
+    fn a_review_card_says_whether_its_newest_commit_was_code_reviewed() {
+        let mut c = card(queue::State::Review);
+        c.pull_request = Some("https://github.com/o/r/pull/404".into());
+        c.code_review = Some(queue::CodeReview::Waiting);
+        let view = from_card(&c);
+        assert_eq!(
+            view.code_review_line.as_deref(),
+            Some("code not reviewed yet")
+        );
+        assert!(view.code_review_waiting);
+
+        c.code_review = Some(queue::CodeReview::Read(None));
+        let view = from_card(&c);
+        assert_eq!(view.code_review_line.as_deref(), Some("code reviewed"));
+        assert!(!view.code_review_waiting);
+
+        c.code_review = Some(queue::CodeReview::Read(Some(1)));
+        assert_eq!(
+            from_card(&c).code_review_line.as_deref(),
+            Some("code reviewed, 1 finding")
+        );
+
+        c.code_review = Some(queue::CodeReview::Read(Some(2)));
+        assert_eq!(
+            from_card(&c).code_review_line.as_deref(),
+            Some("code reviewed, 2 findings")
+        );
+
+        c.code_review = None;
+        assert_eq!(from_card(&c).code_review_line, None);
+
+        c.code_review = Some(queue::CodeReview::Waiting);
+        for state in [queue::State::Merged, queue::State::Rejected] {
+            c.pull_request = Some("https://github.com/o/r/pull/404".into());
+            c.state = state;
+            assert_eq!(from_card(&c).code_review_line, None);
+            assert!(!from_card(&c).code_review_waiting);
+        }
     }
 }
