@@ -143,6 +143,26 @@ mod needs_lock {
         assert_eq!(conyard_engine::services::ended(&home).len(), 1);
     }
 
+    #[test]
+    fn down_ends_a_running_worker_and_leaves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let mut child = started(&home, &["work", "--watch"]);
+        // This test started the worker, so it must also collect it: until then an ended
+        // program still stands in the list of the system.
+        let (out, ended) = thread::scope(|s| {
+            let down = s.spawn(|| conyard(&home, &["down"]));
+            let ended = code(&mut child);
+            (down.join().unwrap(), ended)
+        });
+        assert!(out.contains("work: ended"), "{out}");
+        assert!(ended.is_some(), "the worker did not stop");
+        assert!(conyard(&home, &["status"]).contains("work: not running"));
+        assert_eq!(std::fs::read_dir(home.join("services")).unwrap().count(), 0);
+        let again = conyard(&home, &["down"]);
+        assert!(again.contains("Nothing is running."), "{again}");
+    }
+
     /// A program that ends by itself, here with an error, is remembered as ended.
     #[test]
     fn a_failed_program_is_remembered_as_ended() {

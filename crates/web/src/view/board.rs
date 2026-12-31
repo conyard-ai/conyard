@@ -56,6 +56,12 @@ pub fn board(data: &overview::Overview) -> Board {
     let mut review = Vec::new();
     let mut approved = Vec::new();
     let mut merged = Vec::new();
+    let reviewers: Vec<_> = data
+        .workers
+        .iter()
+        .filter(|w| w.reviews_only && w.state != "off")
+        .collect();
+    let resting = !reviewers.is_empty() && reviewers.iter().all(|w| w.state == "cooling down");
     for c in &data.cards {
         let mut view = card::from_card(c);
         view.mark = c
@@ -71,7 +77,12 @@ pub fn board(data: &overview::Overview) -> Board {
             queue::State::Review if c.review == Some(queue::Review::Approved) => {
                 approved.push(view)
             }
-            queue::State::Review if data.waits_for_code_review(c) => code_review.push(view),
+            queue::State::Review if data.waits_for_code_review(c) => {
+                view.code_review_line = None;
+                view.code_review_waiting = false;
+                view.review_look = Some(review_look(c, resting));
+                code_review.push(view)
+            }
             queue::State::Review => review.push(view),
             queue::State::Merged => merged.push(view),
             queue::State::Rejected | queue::State::Cancelled => {}
@@ -221,6 +232,41 @@ pub fn board(data: &overview::Overview) -> Board {
     }
 }
 
+/// The look of a code review card: READ when a reviewer reads the code, WAITS otherwise.
+fn review_look(card: &overview::Card, resting: bool) -> card::ReviewLook {
+    let now = card.changed_at + card.waiting.unwrap_or(0) as i64;
+    if let Some((name, since)) = &card.reading {
+        let mins = u64::try_from(now.saturating_sub(*since)).unwrap_or(0) / 60;
+        let line = if mins == 0 {
+            format!("{name} reads the code, less than a minute")
+        } else {
+            format!("{name} reads the code, {mins} min")
+        };
+        return card::ReviewLook {
+            key: "read",
+            word: "Reading",
+            live: true,
+            line,
+        };
+    }
+    let line = if resting {
+        "Waits, the reviewer rests".to_string()
+    } else {
+        let mins = card.waiting.unwrap_or(0) / 60;
+        if mins == 0 {
+            "Waits for a reviewer, less than a minute".to_string()
+        } else {
+            format!("Waits for a reviewer, {mins} min")
+        }
+    };
+    card::ReviewLook {
+        key: "wait",
+        word: "Waits",
+        live: false,
+        line,
+    }
+}
+
 #[derive(Template)]
 #[template(path = "board.html")]
 struct Page<'a> {
@@ -252,6 +298,38 @@ fn task_line(tasks: &[i64], areas: &HashMap<i64, String>) -> String {
         .join(", ")
 }
 
+/// What a reviews-only worker reads now: the card read for the longest time (#991).
+fn reading_line(data: &overview::Overview, w: &overview::WorkerInfo) -> Option<String> {
+    if !w.reviews_only {
+        return None;
+    }
+    let reads: Vec<(&overview::Card, i64)> = data
+        .cards
+        .iter()
+        .filter_map(|c| match &c.reading {
+            Some((by, since)) if *by == w.name => Some((c, *since)),
+            _ => None,
+        })
+        .collect();
+    let &(card, since) = reads.iter().min_by_key(|(_, since)| *since)?;
+    // The same clock as the card: its last change plus its waiting time.
+    let now = card.changed_at + card.waiting.unwrap_or(0) as i64;
+    let mins = u64::try_from(now.saturating_sub(since)).unwrap_or(0) / 60;
+    let what = match card::pr_number(&card.pull_request) {
+        Some(pr) => format!("PR #{pr}"),
+        None => format!("task {}", card.id),
+    };
+    let time = match mins {
+        0 => "less than a minute".to_string(),
+        m => format!("{m} min"),
+    };
+    let more = match reads.len() - 1 {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    Some(format!("reads {what}, {time}{more}"))
+}
+
 /// What each worker does now, in the order of the settings.
 fn current(data: &overview::Overview) -> Vec<String> {
     let areas: HashMap<i64, String> = data
@@ -261,12 +339,14 @@ fn current(data: &overview::Overview) -> Vec<String> {
         .collect();
     data.workers
         .iter()
-        .map(|w| task_line(&w.tasks, &areas))
+        .map(|w| reading_line(data, w).unwrap_or_else(|| task_line(&w.tasks, &areas)))
         .collect()
 }
 
 fn strip_of<'a>(data: &'a overview::Overview, current: &'a [String]) -> Strip<'a> {
     let state = |w: &overview::WorkerInfo| match w.state {
+        // A reviewer that reads a card is really working, even when it is off.
+        _ if reading_line(data, w).is_some() => worker::State::Working,
         "working" => worker::State::Working,
         "off" => worker::State::Off,
         "cooling down" => worker::State::CoolingDown,

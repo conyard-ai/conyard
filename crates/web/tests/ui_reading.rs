@@ -1,27 +1,161 @@
-//! A card says who reads its code now (docs/BOARD.md).
+//! A card in Code review says who reads its code, or that it waits (docs/BOARD.md).
 
 use conyard_engine::{overview, queue};
 use conyard_web::view::board;
 
+fn review_card(
+    id: i64,
+    reading: Option<(&str, i64)>,
+    code_review: queue::CodeReview,
+) -> overview::Card {
+    overview::Card {
+        id,
+        state: queue::State::Review,
+        pull_request: Some(format!("https://github.com/o/r/pull/{id}")),
+        code_review: Some(code_review),
+        changed_at: 1000,
+        waiting: Some(120),
+        reading: reading.map(|(name, since)| (name.into(), since)),
+        ..Default::default()
+    }
+}
+
+fn reviewer(state: &'static str) -> overview::WorkerInfo {
+    overview::WorkerInfo {
+        name: "alice".into(),
+        local: true,
+        effort: "default".into(),
+        own_agent: true,
+        reviews_only: true,
+        state,
+        tasks: Vec::new(),
+    }
+}
+
+fn overview_of(
+    cards: Vec<overview::Card>,
+    workers: Vec<overview::WorkerInfo>,
+) -> overview::Overview {
+    overview::Overview {
+        cards,
+        workers,
+        broken: Vec::new(),
+    }
+}
+
+/// The line under the title of the first card in a column, when it has a look.
+fn look_line(data: &overview::Overview, column: &str) -> Option<String> {
+    let board = board::board(data);
+    let col = board.columns.iter().find(|c| c.key == column).unwrap();
+    col.cards
+        .first()
+        .and_then(|c| c.review_look.as_ref())
+        .map(|l| l.line.clone())
+}
+
+#[test]
+fn a_card_being_read_says_who_reads_and_how_long() {
+    let data = overview_of(
+        vec![review_card(
+            1,
+            Some(("alice", 940)),
+            queue::CodeReview::Waiting,
+        )],
+        vec![reviewer("working")],
+    );
+    assert_eq!(
+        look_line(&data, "code-review").as_deref(),
+        Some("alice reads the code, 3 min")
+    );
+    let html = board::page(&data).unwrap();
+    assert!(html.contains("data-look=\"read\""), "{html}");
+    let css = include_str!("../assets/board.css");
+    assert!(css.contains(".card[data-look=\"read\"] { border-left-color: var(--work); }"));
+    assert!(
+        html.contains("<i class=\"dot dot--live\" aria-hidden=\"true\"></i><span class=\"visually-hidden\">Reading</span>"),
+        "{html}"
+    );
+}
+
+#[test]
+fn a_waiting_card_says_how_long_it_waits_for_a_reviewer() {
+    let mut card = review_card(1, None, queue::CodeReview::Waiting);
+    card.waiting = Some(720);
+    let data = overview_of(vec![card.clone()], vec![reviewer("idle")]);
+    assert_eq!(
+        look_line(&data, "code-review").as_deref(),
+        Some("Waits for a reviewer, 12 min")
+    );
+    card.waiting = Some(30);
+    let data = overview_of(vec![card], vec![reviewer("idle")]);
+    assert_eq!(
+        look_line(&data, "code-review").as_deref(),
+        Some("Waits for a reviewer, less than a minute")
+    );
+    let html = board::page(&data).unwrap();
+    assert!(html.contains("data-look=\"wait\""), "{html}");
+    assert!(
+        html.contains(
+            "<i class=\"dot\" aria-hidden=\"true\"></i><span class=\"visually-hidden\">Waits</span>"
+        ),
+        "{html}"
+    );
+}
+
+#[test]
+fn a_waiting_card_says_the_reviewer_rests_only_when_every_reviewer_does() {
+    let card = review_card(1, None, queue::CodeReview::Waiting);
+    let resting = overview_of(vec![card.clone()], vec![reviewer("cooling down")]);
+    assert_eq!(
+        look_line(&resting, "code-review").as_deref(),
+        Some("Waits, the reviewer rests")
+    );
+    let mixed = overview_of(vec![card], vec![reviewer("cooling down"), reviewer("idle")]);
+    assert_eq!(
+        look_line(&mixed, "code-review").as_deref(),
+        Some("Waits for a reviewer, 2 min")
+    );
+}
+
+#[test]
+fn a_card_already_read_by_the_code_review_has_no_look() {
+    let data = overview_of(
+        vec![review_card(1, None, queue::CodeReview::Read(None))],
+        vec![reviewer("idle")],
+    );
+    assert_eq!(look_line(&data, "code-review"), None);
+    let html = board::page(&data).unwrap();
+    assert!(!html.contains("data-look="), "{html}");
+    assert!(html.contains("code reviewed"), "{html}");
+}
+
+#[test]
+fn a_card_without_a_reviewer_has_no_look() {
+    let data = overview_of(
+        vec![review_card(1, None, queue::CodeReview::Waiting)],
+        Vec::new(),
+    );
+    assert_eq!(look_line(&data, "code-review"), None);
+    assert_eq!(look_line(&data, "review"), None);
+    let html = board::page(&data).unwrap();
+    assert!(!html.contains("data-look="), "{html}");
+    assert!(html.contains("code not reviewed"), "{html}");
+}
+
 #[test]
 fn a_reader_with_html_signs_is_shown_as_text() {
     let name = "<b>alice</b> & <script>alert(1)</script>";
-    let data = overview::Overview {
-        cards: vec![overview::Card {
-            id: 1,
-            state: queue::State::Review,
-            code_review: Some(queue::CodeReview::Waiting),
-            changed_at: 1000,
-            waiting: Some(120),
-            reading: Some((name.into(), 940)),
-            ..Default::default()
-        }],
-        workers: Vec::new(),
-        broken: Vec::new(),
-    };
+    let data = overview_of(
+        vec![review_card(
+            1,
+            Some((name, 940)),
+            queue::CodeReview::Waiting,
+        )],
+        vec![reviewer("working")],
+    );
     let html = board::page(&data).unwrap();
     assert!(
-        html.contains("&#60;b&#62;alice&#60;/b&#62; &#38; &#60;script&#62;alert(1)&#60;/script&#62; is reading the code, 3 min"),
+        html.contains("&#60;b&#62;alice&#60;/b&#62; &#38; &#60;script&#62;alert(1)&#60;/script&#62; reads the code, 3 min"),
         "{html}"
     );
     assert!(!html.contains("<b>alice</b>"));
