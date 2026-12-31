@@ -1,6 +1,8 @@
 //! `conyard review`: an approved model reads a pull request and posts what it finds.
 //! It never runs the code, never approves, and its text decides nothing.
 
+mod asked;
+
 use crate::{
     direct::{Endpoint, Failure, Message, Role},
     publish::{self, tool},
@@ -46,6 +48,8 @@ struct PullRequest {
     state: String,
     head_ref_oid: String,
     base_ref_name: String,
+    #[serde(default)]
+    url: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -223,7 +227,7 @@ fn review(
 ) -> Result<(), String> {
     let start = Instant::now();
     let n = number.to_string();
-    let fields = "number,title,state,headRefOid,baseRefName";
+    let fields = "number,title,state,headRefOid,baseRefName,url";
     let text = tool("gh", &["pr", "view", &n, "--json", fields], root)?;
     let pr: PullRequest =
         serde_json::from_str(&text).map_err(|_| "GitHub's answer is not readable")?;
@@ -316,10 +320,30 @@ fn review(
         }
     }
     let changed: Vec<&str> = names.lines().collect();
-    let (kept, dropped) = sound(&findings, &changed, &ws.files, rules.findings);
+    let (kept, mut dropped) = sound(&findings, &changed, &ws.files, rules.findings);
+    let asked = asked::find(&place.conyard_home, &pr.url);
+    let mut gaps = Vec::new();
+    let mut compared = None;
+    if let Some(asked) = &asked {
+        // One part cannot tell what is missing in the others, so the whole change is shown
+        // once more, with little around it. A change that does not fit is not compared.
+        let short = ["--no-ext-diff", "--no-textconv", "-U3"];
+        let whole = git(root, &[&["diff"], &short[..], &[&range]].concat())?;
+        let fits = whole.len() <= rules.part;
+        if fits {
+            println!("{} compares it with task {}.", worker.model, asked.task);
+            let answer = reader.ask(&asked::question(&asked.contract, &whole))?;
+            let (found, invented) = asked::sound(&asked.contract, answer.findings, rules.findings);
+            gaps = found;
+            dropped += invented;
+        }
+        compared = Some((asked.task, fits));
+    }
     let body = describe(&Review {
         summaries: &summaries,
         kept: &kept,
+        gaps: &gaps,
+        compared,
         dropped,
         skipped: &skipped,
         unread,
@@ -327,7 +351,10 @@ fn review(
         commit: &commit,
     });
     let seconds = start.elapsed().as_secs();
-    println!("{} findings, {dropped} dropped, {seconds} s.", kept.len());
+    println!(
+        "{} findings, {dropped} dropped, {seconds} s.",
+        kept.len() + gaps.len()
+    );
     if dry_run {
         println!("\n{body}");
         return Ok(());
@@ -596,6 +623,10 @@ fn plain(text: &str, max: usize) -> String {
 struct Review<'a> {
     summaries: &'a [String],
     kept: &'a [Finding],
+    /// Points of the task that the change leaves out.
+    gaps: &'a [Finding],
+    /// The task it was compared with, and whether the change was small enough for that.
+    compared: Option<(i64, bool)>,
     dropped: usize,
     skipped: &'a [String],
     unread: usize,
@@ -608,7 +639,7 @@ fn describe(r: &Review) -> String {
     for summary in r.summaries {
         text += &format!("\n{}\n", plain(summary, 400));
     }
-    if r.kept.is_empty() {
+    if r.kept.is_empty() && r.gaps.is_empty() {
         text += "\nNo defects found.\n";
     }
     for (i, f) in r.kept.iter().enumerate() {
@@ -621,6 +652,24 @@ fn describe(r: &Review) -> String {
             plain(&f.example, 600)
         );
     }
+    if !r.gaps.is_empty() {
+        text += "\n**Asked for in the task, but not found in the change:**\n";
+    }
+    for (i, gap) in r.gaps.iter().enumerate() {
+        text += &format!(
+            "\n{}. \"{}\"\n   *Missing:* {}\n",
+            r.kept.len() + i + 1,
+            plain(&gap.problem, 400),
+            plain(&gap.example, 600)
+        );
+    }
+    text += &match r.compared {
+        Some((task, true)) => format!("\nCompared with task {task}, as Conyard recorded it.\n"),
+        Some((task, false)) => {
+            format!("\n**Not compared with task {task}:** the change is too large.\n")
+        }
+        None => "\nNo task is known for it, so nobody compared it with one.\n".into(),
+    };
     // What was not read must be said, or silence would look like approval.
     if r.unread > 0 {
         text += &format!(
@@ -647,7 +696,7 @@ fn describe(r: &Review) -> String {
         "\n---\nRead by {} through Conyard, at {short}. It can be wrong: it did not run the \
          code, and it does not approve. A person decides.\n\n{}\n",
         r.model,
-        marker(r.commit, all_read.then_some(r.kept.len()))
+        marker(r.commit, all_read.then_some(r.kept.len() + r.gaps.len()))
     );
     text
 }
@@ -820,6 +869,8 @@ mod tests {
         let mut review = Review {
             summaries: &["s <!-- conyard-review z -->".into()],
             kept: &[],
+            gaps: &[],
+            compared: None,
             dropped: 0,
             skipped: &[],
             unread: 0,
@@ -841,6 +892,14 @@ mod tests {
         let skipped = ["Cargo.lock".to_string()];
         review.skipped = &skipped;
         assert!(!describe(&review).contains("findings="));
+        review.skipped = &[];
+        assert!(describe(&review).contains("No task is known"));
+        let gap = [finding("", 0, "no test has one")];
+        review.gaps = &gap;
+        review.compared = Some((7, true));
+        let asked = describe(&review);
+        assert!(asked.contains("Missing:* no test has one") && asked.contains("task 7"));
+        assert!(asked.contains("findings=1 -->") && !asked.contains("No defects"));
         assert!(body.contains("No defects") && body.contains("at abcdefg."));
     }
 
