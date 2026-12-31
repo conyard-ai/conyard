@@ -296,17 +296,20 @@ fn workers(settings: &Settings, cards: &[Card]) -> Vec<WorkerInfo> {
         .collect()
 }
 
-/// An idle worker that is switched off or past its end date shows as "off".
-/// A worker with a running or checking task stays "working".
+/// An idle worker that is switched off or past its end date shows as "off",
+/// one resting shows as "cooling down", and a worker with a running or checking
+/// task stays "working".
 fn mark_off(workers: &mut [WorkerInfo], limits: &[(String, Limits)], now: i64) {
     for w in workers {
         if w.state == "working" {
             continue;
         }
-        if let Some((_, limit)) = limits.iter().find(|(name, _)| name == &w.name)
-            && (limit.off_why.is_some() || limit.ends_at.is_some_and(|end| now >= end))
-        {
-            w.state = "off";
+        if let Some((_, limit)) = limits.iter().find(|(name, _)| name == &w.name) {
+            if limit.off_why.is_some() || limit.ends_at.is_some_and(|end| now >= end) {
+                w.state = "off";
+            } else if limit.rests_until.is_some_and(|until| now < until) {
+                w.state = "cooling down";
+            }
         }
     }
 }
@@ -711,6 +714,54 @@ mod tests {
         );
         assert_eq!(
             worker_state(|q| q.set_ends_at("w", now() - 60).unwrap(), true),
+            "working"
+        );
+    }
+
+    #[test]
+    fn a_resting_worker_cools_down() {
+        assert_eq!(
+            worker_state(|q| q.set_rest("w", now() + 3600).unwrap(), false),
+            "cooling down"
+        );
+    }
+
+    #[test]
+    fn a_worker_whose_rest_is_over_stays_idle() {
+        assert_eq!(
+            worker_state(|q| q.set_rest("w", now() - 60).unwrap(), false),
+            "idle"
+        );
+    }
+
+    #[test]
+    fn an_off_or_ended_worker_cooling_down_is_off() {
+        assert_eq!(
+            worker_state(
+                |q| {
+                    q.set_rest("w", now() + 3600).unwrap();
+                    q.set_off("w", "paused").unwrap();
+                },
+                false
+            ),
+            "off"
+        );
+        assert_eq!(
+            worker_state(
+                |q| {
+                    q.set_rest("w", now() + 3600).unwrap();
+                    q.set_ends_at("w", now() - 60).unwrap();
+                },
+                false
+            ),
+            "off"
+        );
+    }
+
+    #[test]
+    fn a_cooling_down_worker_with_a_task_stays_working() {
+        assert_eq!(
+            worker_state(|q| q.set_rest("w", now() + 3600).unwrap(), true),
             "working"
         );
     }
