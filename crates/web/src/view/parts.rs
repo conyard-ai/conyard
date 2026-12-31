@@ -30,7 +30,7 @@ pub fn state_label(state: queue::State) -> &'static str {
         Queued => "Queued",
         Running => "Running",
         Checking => "Checking",
-        Review => "Ready for review",
+        Review => "Ready for you",
         Merged => "Merged",
         Rejected => "Rejected",
         NeedsYou => "Needs you",
