@@ -354,7 +354,8 @@ fn builds(line: &str, name: &str) -> bool {
             after = rest;
         }
         let after = after.trim_start_matches([' ', '\t']);
-        let in_comment = before.contains("// ");
+        // An odd number of quotes before it: it stands in a text.
+        let is_code = !before.contains("// ") && before.matches('"').count() % 2 == 0;
         let ends = before.trim_end();
         // Its definition, the block of an `impl`, and the type that a function returns.
         let defines = ends.ends_with("->")
@@ -364,7 +365,7 @@ fn builds(line: &str, name: &str) -> bool {
                 .is_some_and(|word| matches!(word, "struct" | "for" | "impl"))
             || (trimmed.starts_with("impl") && !before.contains('{'));
         after.starts_with('{')
-            && !in_comment
+            && is_code
             && !before.chars().next_back().is_some_and(is_word)
             && !defines
     })
@@ -641,6 +642,7 @@ mod tests {
                 ("src/i.rs", "fn f(a: impl Fn()) { WidgetKind { x: 1 }; }"),
                 ("src/j.rs", "impl<T> WidgetKind { }"),
                 ("src/k.rs", "let x = 1; // WidgetKind { x: 1 }"),
+                ("src/m.rs", "let s = \"WidgetKind { x: 1 }\";"),
                 ("src/l.rs", "let w = WidgetKind::<u8> { x: 1 };"),
             ],
         );
