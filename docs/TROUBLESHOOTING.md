@@ -197,6 +197,43 @@ to slow down; tried 8 times in a row, so check the connection and retry`.
   `conyard work` again after the wait.
 - After the give-up line: `conyard doctor`, then `conyard retry <id>`.
 
+## The provider refused its key or login
+
+The provider turned the call down because the worker's key or sign-in was refused:
+the status is 401 or 403, or its message speaks of a key, an authentication or a
+credential. Conyard switches that worker off, printing `the provider refused its
+key or login; switch it on again with conyard worker NAME --on`, and keeps the task
+it held in the queue with the same reason. The queue looks at the task again after
+a minute and finds the same reason while the worker stays off.
+
+- Store the key again with `conyard key add`, or sign in again for a worker that signs in by itself.
+- Test the worker with `conyard doctor --worker NAME`.
+- Then switch it on with `conyard worker NAME --on`. The waiting task then starts by
+  itself, or another approved worker takes it when the task names none.
+
+## The provider says there is no money left
+
+The provider refused the call because the account has nothing to pay with: the
+status is 402, or its message speaks of a credit, a balance or billing. Conyard
+switches that worker off with `the provider says there is no money left; switch it
+on again with conyard worker NAME --on`, and the task it held stays queued with that
+reason.
+
+- Add credits at the provider.
+- Then switch it on with `conyard worker NAME --on`; the waiting task starts by itself.
+- `conyard worker NAME` shows the switch and the reason.
+
+## Its plan is used up, it rests for an hour
+
+The provider said the plan is used up: a quota, or a daily, weekly or monthly limit
+is reached. The worker then rests and starts no new task while the rest stands, and
+the reason reads `its plan is used up, it rests until YYYY-MM-DD HH:MM UTC`.
+
+- Do nothing: the task waits in the queue, and Conyard looks at it again after the
+  pause and starts it once the rest ends.
+- Another approved worker may take the task when the task names none.
+- The rest ends by itself; it needs no clearing.
+
 ## A path in `paths` is not a valid pattern
 
 Adding the task failed with ``the path "…" in `paths` cannot match a file of
