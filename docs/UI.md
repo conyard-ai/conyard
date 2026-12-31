@@ -56,7 +56,7 @@ Each column shows its count. Eight columns fit at 1440 px and scroll sideways be
 Every card shows: id, goal (two lines at most), priority P0-P3, project, issue number, and worker chip.
 In progress also shows the current step (for example "reading crates/engine/src/work.rs"), elapsed time, turn 1 or 2, and a quiet line running -> checking.
 Needs you also shows the one-line question.
-Code review has two looks. A card that is read has a moving dot in the colour of running work and says who reads it and for how long; a card that waits has a still amber dot and says how long. Read cards stand on top, then the oldest pull request, because the reviewer takes that one next. The head counts both, for example "1 reading, 2 waiting".
+Code review has two looks. A card that is read has a moving dot in the colour of running work and says who reads it and for how long; a card that waits has a still amber dot and says how long, or that the reviewer rests. Read cards stand on top, then the oldest pull request, because the reviewer takes that one next. The head counts both, for example "1 reading, 2 waiting".
 
 Ready for you also shows tests passed, files changed, flags, and a pull request link.
 Every card in review shows what a person said in words: "changes asked by NAME", "commented by NAME" or "approved by NAME". Colour is never the only sign.
