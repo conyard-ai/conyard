@@ -18,7 +18,12 @@ use std::{
     io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
     process::ExitCode,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
+use tokio::signal::unix::{SignalKind, signal};
 
 #[derive(Parser)]
 #[command(
@@ -376,13 +381,31 @@ async fn usage_cmd(watch: bool) -> Result<bool, String> {
 }
 
 /// `conyard board`: the live board, until `q`.
-fn board() -> Result<bool, String> {
+#[tokio::main]
+async fn board() -> Result<bool, String> {
     // Drawing needs keys and a screen. In a pipe it would write signs nobody can read.
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err("the board needs a terminal. `conyard list` prints the tasks.".into());
     }
     let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
-    conyard_tui::app::run(&settings::conyard_home(Path::new(&home))).map(|()| true)
+    let home = settings::conyard_home(Path::new(&home));
+    // Ended from outside, or with its window closed, the program would leave the terminal
+    // without echo. So it hears of that and leaves the normal way.
+    let ended = Arc::new(AtomicBool::new(false));
+    for kind in [SignalKind::terminate(), SignalKind::hangup()] {
+        let mut signals = signal(kind).map_err(|e| format!("cannot listen for signals: {e}"))?;
+        let ended = ended.clone();
+        tokio::spawn(async move {
+            signals.recv().await;
+            ended.store(true, Ordering::Relaxed);
+        });
+    }
+    tokio::task::spawn_blocking(move || {
+        conyard_tui::app::run(&home, &|| ended.load(Ordering::Relaxed))
+    })
+    .await
+    .map_err(|e| format!("the board ended with an error: {e}"))?
+    .map(|()| true)
 }
 
 #[tokio::main]

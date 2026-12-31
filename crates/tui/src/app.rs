@@ -88,16 +88,17 @@ impl App {
     }
 }
 
-/// Reads the overview once a second, draws it, and leaves on q or Ctrl-C.
+/// Reads the overview once a second, draws it, and leaves on q or Ctrl-C, or as soon as
+/// `ended` says that somebody else wants it to end.
 /// The terminal is restored on return, on error and on panic.
-pub fn run(conyard_home: &Path) -> Result<(), String> {
+pub fn run(conyard_home: &Path, ended: &dyn Fn() -> bool) -> Result<(), String> {
     let _restore = restore_guard();
     let mut terminal = ratatui::init();
     let mut data = overview::read(conyard_home)?;
     let mut app = App::default();
     app.sync(&data);
     let mut last = Instant::now();
-    loop {
+    while !ended() {
         terminal
             .draw(|f| {
                 view::draw(f, &data, app.selected);
@@ -122,6 +123,7 @@ pub fn run(conyard_home: &Path) -> Result<(), String> {
             last = Instant::now();
         }
     }
+    Ok(())
 }
 
 /// Restores the terminal on unwind and on panic before the previous hook runs.
