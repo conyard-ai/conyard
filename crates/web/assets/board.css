@@ -8,7 +8,7 @@
 .s-working .dot--live { background: var(--work); }
 .s-idle { color: var(--muted); }
 .board { flex: 1; min-height: 0; display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 10px; padding-bottom: 12px; }
+  grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 10px; padding-bottom: 12px; }
 .col { display: flex; flex-direction: column; min-height: 0; min-width: 0;
   background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; }
 .col.locked { border-style: dashed; }
@@ -113,7 +113,7 @@
 @keyframes card-flash-work { from { background: var(--work-soft); } to { background: var(--surface); } }
 .card--new { animation: card-in .25s ease-out; }
 @keyframes card-in { from { opacity: 0; } to { opacity: 1; } }
-/* Seven columns fit at 1440 px; below 1280 px they keep their width and scroll sideways. */
+/* Eight columns fit at 1440 px; below 1280 px they keep their width and scroll sideways. */
 @media (max-width: 1279px) {
   .board { display: flex; flex: 1; overflow-x: auto; overflow-y: hidden; }
   .col { flex: 0 0 200px; }

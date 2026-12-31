@@ -124,7 +124,14 @@ fn fixture() -> overview::Overview {
 fn seven_columns_in_docs_order_with_counts_and_folded_done() {
     let html = board::page(&fixture()).unwrap();
     let keys = [
-        "proposed", "queued", "progress", "needs", "review", "approved", "done",
+        "proposed",
+        "queued",
+        "progress",
+        "needs",
+        "code-review",
+        "review",
+        "approved",
+        "done",
     ];
     let mut last = 0;
     for key in keys {
@@ -287,7 +294,7 @@ fn a_review_card_shows_whether_its_newest_commit_was_code_reviewed() {
             None => {
                 assert!(one.contains(pr), "{one}");
                 assert!(!one.contains("code reviewed"), "{one}");
-                assert!(!one.contains("code not reviewed yet"), "{one}");
+                assert!(!one.contains("code not reviewed"), "{one}");
             }
         }
     };
@@ -297,7 +304,7 @@ fn a_review_card_shows_whether_its_newest_commit_was_code_reviewed() {
         .find(|c| c.id == 304)
         .unwrap()
         .code_review = Some(queue::CodeReview::Waiting);
-    check(&data, Some(("code not reviewed yet", true)));
+    check(&data, Some(("code not reviewed", true)));
     data.cards
         .iter_mut()
         .find(|c| c.id == 304)
@@ -326,7 +333,7 @@ fn a_review_card_shows_whether_its_newest_commit_was_code_reviewed() {
     rejected.pull_request = url;
     rejected.code_review = Some(queue::CodeReview::Read(Some(2)));
     let html = board::page(&data).unwrap();
-    assert_eq!(html.matches("code not reviewed yet").count(), 0, "{html}");
+    assert_eq!(html.matches("code not reviewed").count(), 0, "{html}");
     assert_eq!(html.matches("code reviewed").count(), 1, "{html}");
 }
 
@@ -398,7 +405,14 @@ fn live_is_only_the_strip_and_the_columns() {
     assert!(!part.contains("id=\"live\""));
     assert!(part.contains("class=\"worker-strip\""));
     for key in [
-        "proposed", "queued", "progress", "needs", "review", "approved", "done",
+        "proposed",
+        "queued",
+        "progress",
+        "needs",
+        "code-review",
+        "review",
+        "approved",
+        "done",
     ] {
         assert!(part.contains(&format!("data-column=\"{key}\"")));
     }

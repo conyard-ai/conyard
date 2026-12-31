@@ -41,17 +41,19 @@ pub struct Board {
     pub broken: Vec<String>,
 }
 
-/// Seven columns in the order of docs/UI.md.
+/// Eight columns in the order of docs/UI.md.
 pub fn board(data: &overview::Overview) -> Board {
     let marks: HashMap<&str, worker::Mark> = data
         .workers
         .iter()
         .map(|w| (w.name.as_str(), worker::mark(w.own_agent, w.reviews_only)))
         .collect();
+    let has_reviewer = data.workers.iter().any(|w| w.reviews_only);
     let mut proposed = Vec::new();
     let mut queued = Vec::new();
     let mut active = Vec::new();
     let mut needs_you = Vec::new();
+    let mut code_review = Vec::new();
     let mut review = Vec::new();
     let mut approved = Vec::new();
     let mut merged = Vec::new();
@@ -70,6 +72,11 @@ pub fn board(data: &overview::Overview) -> Board {
             queue::State::Review if c.review == Some(queue::Review::Approved) => {
                 approved.push(view)
             }
+            queue::State::Review
+                if has_reviewer && c.code_review == Some(queue::CodeReview::Waiting) =>
+            {
+                code_review.push(view)
+            }
             queue::State::Review => review.push(view),
             queue::State::Merged => merged.push(view),
             queue::State::Rejected | queue::State::Cancelled => {}
@@ -81,6 +88,7 @@ pub fn board(data: &overview::Overview) -> Board {
         &mut queued,
         &mut active,
         &mut needs_you,
+        &mut code_review,
         &mut review,
         &mut approved,
     ] {
@@ -165,8 +173,19 @@ pub fn board(data: &overview::Overview) -> Board {
             note: None,
         },
         Column {
+            key: "code-review",
+            title: "Code review",
+            subtitle: "reading",
+            locked: true,
+            empty: "No code waits for a review",
+            total: code_review.len(),
+            cards: code_review,
+            older: Vec::new(),
+            note: None,
+        },
+        Column {
             key: "review",
-            title: "Ready for review",
+            title: "Ready for you",
             subtitle: "proof",
             locked: true,
             empty: "No pull requests to review",
@@ -352,12 +371,19 @@ mod tests {
         assert_eq!(
             keys,
             [
-                "proposed", "queued", "progress", "needs", "review", "approved", "done"
+                "proposed",
+                "queued",
+                "progress",
+                "needs",
+                "code-review",
+                "review",
+                "approved",
+                "done"
             ]
         );
         assert!(view.columns[3].empty.contains("Nothing needs you"));
-        assert_eq!(view.columns[5].title, "Approved");
-        assert_eq!(view.columns[5].subtitle, "ready to merge");
+        assert_eq!(view.columns[6].title, "Approved");
+        assert_eq!(view.columns[6].subtitle, "ready to merge");
     }
 
     #[test]
@@ -391,7 +417,7 @@ mod tests {
             DONE_LIMIT
         );
         assert!(
-            view.columns[6]
+            view.columns[7]
                 .note
                 .as_deref()
                 .unwrap()
@@ -477,5 +503,81 @@ mod tests {
         let strip = strip_of(&data, &current);
         assert_eq!(strip.summary, "1 cooling down");
         assert_eq!(strip.groups[0].chips[0].key, "cooling_down");
+    }
+
+    fn reviewer(reviews_only: bool) -> overview::WorkerInfo {
+        overview::WorkerInfo {
+            name: "r".into(),
+            local: false,
+            effort: "default".into(),
+            own_agent: false,
+            reviews_only,
+            state: "idle",
+            tasks: Vec::new(),
+        }
+    }
+
+    fn ids(view: &Board, key: &str) -> Vec<i64> {
+        view.columns
+            .iter()
+            .find(|c| c.key == key)
+            .unwrap()
+            .cards
+            .iter()
+            .map(|c| c.id)
+            .collect()
+    }
+
+    #[test]
+    fn waiting_with_a_reviewer_goes_to_code_review_but_approved_stays() {
+        let mut waiting = card(1, queue::State::Review, 1, 10);
+        waiting.code_review = Some(queue::CodeReview::Waiting);
+        let mut approved = card(2, queue::State::Review, 1, 10);
+        approved.review = Some(queue::Review::Approved);
+        approved.code_review = Some(queue::CodeReview::Waiting);
+        let view = board(&overview::Overview {
+            cards: vec![waiting, approved],
+            workers: vec![reviewer(true)],
+            broken: Vec::new(),
+        });
+        assert_eq!(ids(&view, "code-review"), [1]);
+        assert_eq!(ids(&view, "review"), Vec::<i64>::new());
+        assert_eq!(ids(&view, "approved"), [2]);
+        assert_eq!(view.review, 0);
+    }
+
+    #[test]
+    fn waiting_without_a_reviewer_or_a_fact_stays_in_review() {
+        let mut waiting = card(1, queue::State::Review, 1, 10);
+        waiting.code_review = Some(queue::CodeReview::Waiting);
+        let unknown = card(2, queue::State::Review, 1, 10);
+        let view = board(&overview::Overview {
+            cards: vec![waiting, unknown],
+            workers: vec![reviewer(false)],
+            broken: Vec::new(),
+        });
+        assert_eq!(ids(&view, "code-review"), Vec::<i64>::new());
+        assert_eq!(ids(&view, "review"), [1, 2]);
+        assert_eq!(view.review, 2);
+    }
+
+    #[test]
+    fn read_with_findings_goes_to_review_and_a_new_commit_brings_it_back() {
+        let mut c = card(1, queue::State::Review, 1, 10);
+        c.code_review = Some(queue::CodeReview::Read(Some(2)));
+        let data = overview::Overview {
+            cards: vec![c],
+            workers: vec![reviewer(true)],
+            broken: Vec::new(),
+        };
+        let read = board(&data);
+        assert_eq!(ids(&read, "review"), [1]);
+        assert_eq!(ids(&read, "code-review"), Vec::<i64>::new());
+
+        let mut changed = data;
+        changed.cards[0].code_review = Some(queue::CodeReview::Waiting);
+        let fresh = board(&changed);
+        assert_eq!(ids(&fresh, "code-review"), [1]);
+        assert_eq!(ids(&fresh, "review"), Vec::<i64>::new());
     }
 }
