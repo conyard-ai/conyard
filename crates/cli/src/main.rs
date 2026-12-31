@@ -7,7 +7,7 @@ mod worker;
 use clap::{Parser, Subcommand};
 use conyard_engine::{
     agent::desk,
-    check, doctor,
+    breaks, check, doctor,
     ideas::IdeaState,
     keycmd, project,
     queue::{Queue, State},
@@ -215,6 +215,13 @@ enum Command {
     Show { id: i64 },
     /// Put a proven patch into the project's files
     Apply { id: i64 },
+    /// Break the changed lines of a proven task and report what no test noticed
+    Break {
+        id: i64,
+        /// Most breaks to try
+        #[arg(long, default_value_t = 5, value_name = "N")]
+        max: usize,
+    },
     /// Turn a proven patch down
     Reject { id: i64, why: Option<String> },
     /// Let a task that needs you run again
@@ -333,6 +340,7 @@ fn main() -> ExitCode {
         Command::Ideas { all } => ideas(all),
         Command::Show { id } => work::show(id).map(|()| true),
         Command::Apply { id } => work::apply(id).map(|()| true),
+        Command::Break { id, max } => breaks::run::run(id, max),
         Command::Reject { id, why } => {
             work::decide(id, State::Rejected, why.as_deref()).map(|()| true)
         }
