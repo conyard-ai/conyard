@@ -48,7 +48,7 @@ Every step below works today unless it says **planned**.
 ## 2. Issue with a contract
 
 - **Starts:** You run `conyard add --issue N` on your own open GitHub issue, or `conyard add task.toml` for a local file.
-- **Checks:** The issue must be yours, open, and hold one `toml` contract block.
+- **Checks:** The issue must be yours, open, and hold a `toml` contract block; the first one counts.
   Priority comes from its P0 to P3 label, or defaults to P2.
   Only that block reaches a worker.
   The same issue number is not added twice, unless it was cancelled or rejected.
@@ -68,17 +68,17 @@ Every step below works today unless it says **planned**.
 
 - **Starts:** `conyard work` asks the queue for the next task it may run.
 - **Checks:** The queue reads the task, asks whether the base branch can be used, takes the write lock, and checks that the same task, contract and worker are still first.
-  For a GitHub issue it also asks whether the issue is still needed before starting.
+  For a GitHub issue it also asks whether another open or merged pull request says that it closes the issue.
   It then writes one attempt with a lease token, renewed while the attempt runs.
 - **If it fails:** A changed queue means a new look.
-  A missing base or an issue closed elsewhere goes to `needs_you`.
+  A missing base, or another pull request for the same issue, goes to `needs_you`.
   A busy worker or limit postpones the task.
 - **See:** [conyard work](COMMANDS.md#conyard-work), [The task page](BOARD.md#the-task-page), [a worker that does not answer](TROUBLESHOOTING.md#a-worker-does-not-answer-and-the-task-tries-again-later).
 
 ## 5. Agent in the lock
 
 - **Starts:** `run::execute` makes a clean workspace from the project's main branch and starts the approved worker.
-  `check::serve` holds an exclusive place for checks on this computer.
+  Checks take one of the places that this computer allows at once.
 - **Checks:** The contract's `paths`, protected files and the check slot are enforced outside the worker.
   A baseline runs the project's checks on the clean copy first.
   No test names readable, or checks failing before any change, stops the attempt.
@@ -96,7 +96,7 @@ Every step below works today unless it says **planned**.
 ## 7. Repair round
 
 - **Starts:** A rejected check result sends the same workspace back to the worker with the reason and the tail of the check output.
-- **Checks:** There are two turns in all; after a rejection the same worker gets one more turn in the same workspace, and `running` is written again before checks run once more.
+- **Checks:** After a rejection the same worker gets one more turn in the same workspace, when its session can go on, and `running` is written again before checks run once more.
 - **If it fails:** The task goes to `needs_you` with the last reason and the agent's last unchecked words.
 - **See:** [The task page](BOARD.md#the-task-page), [the change has too many lines](TROUBLESHOOTING.md#the-change-has-n-lines-the-limit-is-m), [conyard show](COMMANDS.md#conyard-show).
 
@@ -171,7 +171,7 @@ What is **planned** is that these four happen without you.
 - A review does not start by itself: `conyard review` works, but you run it, or keep `conyard review --watch` running and set the label (#769).
 - Findings do not go back to a worker: they are comments on the pull request and no task or attempt is started from them (#497).
 - Nothing merges by itself: only you merge on GitHub or run `conyard apply`; `sync` only records what GitHub did (#498).
-- No Linux computer runs it all the time yet: the workflows here only check and label pull requests, and nothing watches issues or pull requests continuously (#191).
+- No Linux computer runs it all the time yet: the workflows here only check and label pull requests, and `--watch` commands work only while your own computer runs them (#191).
 
 ## For developers
 
