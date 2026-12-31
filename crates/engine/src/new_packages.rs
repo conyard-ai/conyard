@@ -7,7 +7,8 @@ use toml::{Table, Value};
 pub struct Added {
     pub registry: Vec<String>,
     pub elsewhere: Vec<String>,
-    /// Names that keep their name but come from another source. Empty for `cargo`.
+    /// Names that stood in the old file already and have a source now that it did not have.
+    /// The way back to the registry counts.
     pub moved: Vec<String>,
 }
 
@@ -41,11 +42,29 @@ fn entries(root: &Table) -> Vec<(&str, &Value)> {
         .collect()
 }
 
-/// The real package name, and whether it comes from outside the registry.
+/// What tells an entry apart: nothing for the registry, its `path`, or its `git` address with
+/// `branch`, `tag` and `rev`.
+fn source(t: &Table) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(git) = t.get("git").and_then(Value::as_str) {
+        parts.push(format!("git {git}"));
+        for key in ["branch", "tag", "rev"] {
+            if let Some(v) = t.get(key).and_then(Value::as_str) {
+                parts.push(format!("{key} {v}"));
+            }
+        }
+    }
+    if let Some(path) = t.get("path").and_then(Value::as_str) {
+        parts.push(format!("path {path}"));
+    }
+    parts.join(" ")
+}
+
+/// The real package name, whether it comes from outside the registry, and its source.
 /// `workspace = true` alone names nothing here: the workspace table names it.
-fn detail(key: &str, spec: &Value) -> Option<(String, bool)> {
+fn detail(key: &str, spec: &Value) -> Option<(String, bool, String)> {
     match spec {
-        Value::String(_) => Some((key.into(), false)),
+        Value::String(_) => Some((key.into(), false, String::new())),
         Value::Table(t) => {
             let name = t
                 .get("package")
@@ -53,43 +72,41 @@ fn detail(key: &str, spec: &Value) -> Option<(String, bool)> {
                 .unwrap_or(key)
                 .into();
             if t.contains_key("path") || t.contains_key("git") {
-                return Some((name, true));
+                return Some((name, true, source(t)));
             }
             if t.get("workspace").and_then(Value::as_bool) == Some(true) {
                 return None;
             }
-            Some((name, false))
+            Some((name, false, String::new()))
         }
         _ => None,
     }
 }
 
-/// Names present in `new` and absent from `old`, sorted and without repeats.
+/// Names of the change: those the new file gains, and those that keep their name but take a
+/// source the old file did not have. Sorted and without repeats.
 pub fn cargo(old: &str, new: &str) -> Result<Added, String> {
     let (old, new) = (read(old)?, read(new)?);
-    let mut seen = BTreeSet::new();
-    for (k, v) in entries(&old) {
-        if let Some((n, _)) = detail(k, v) {
-            seen.insert(n);
-        }
-    }
-    let (mut registry, mut elsewhere) = (BTreeSet::new(), BTreeSet::new());
-    for (k, v) in entries(&new) {
-        if let Some((n, out)) = detail(k, v)
-            && !seen.contains(&n)
-        {
-            if out {
-                elsewhere.insert(n);
-            } else {
-                registry.insert(n);
-            }
-        }
-    }
-    Ok(Added {
-        registry: registry.into_iter().collect(),
-        elsewhere: elsewhere.into_iter().collect(),
-        moved: Vec::new(),
-    })
+    let specs = |root: &Table| -> Vec<(String, bool, String)> {
+        entries(root)
+            .into_iter()
+            .filter_map(|(k, v)| detail(k, v))
+            .collect()
+    };
+    // An entry that takes its source from the workspace is known by name, so a source of its
+    // own is a move and no new package. When the workspace table stands in the same file, that
+    // table gives the real name, which can differ from the key.
+    let shared = old.get("workspace").and_then(|w| w.get("dependencies"));
+    let inherited = entries(&old)
+        .into_iter()
+        .filter(|(k, v)| v.is_table() && detail(k, v).is_none())
+        .filter(|(k, _)| shared.is_none_or(|s| s.get(*k).is_none()))
+        .map(|(k, v)| {
+            let name = v.get("package").and_then(Value::as_str).unwrap_or(k);
+            (name.to_string(), false, "workspace".to_string())
+        });
+    let known = specs(&old).into_iter().chain(inherited).collect();
+    Ok(diff(known, specs(&new)))
 }
 
 fn norm(name: &str) -> String {
@@ -287,6 +304,57 @@ mod tests {
     fn a_name_in_two_tables_is_only_once() {
         let new = "[dependencies]\na = '1'\n[dev-dependencies]\na = '1'\n";
         assert_eq!(cargo("", new).unwrap().registry, ["a"]);
+    }
+
+    #[test]
+    fn cargo_moves_a_name_between_the_registry_a_path_and_git() {
+        let registry = "[dependencies]\np = '1'\n";
+        let path = "[dependencies]\np = { package = 'p', path = '../p' }\n";
+        let git = "[dependencies]\np = { git = 'https://example.invalid/p.git', tag = 'v1' }\n";
+        for (old, new) in [(registry, git), (git, path), (path, git), (git, registry)] {
+            let got = cargo(old, new).unwrap();
+            assert_eq!(got.moved, ["p"]);
+            assert!(got.registry.is_empty() && got.elsewhere.is_empty());
+        }
+    }
+
+    #[test]
+    fn cargo_counts_another_branch_of_the_same_address_as_another_source() {
+        let main =
+            "[dependencies]\np = { git = 'https://example.invalid/p.git', branch = 'main' }\n";
+        let dev = "[dependencies]\np = { git = 'https://example.invalid/p.git', branch = 'dev' }\n";
+        assert_eq!(cargo(main, dev).unwrap().moved, ["p"]);
+        assert!(cargo(main, main).unwrap().moved.is_empty());
+    }
+
+    #[test]
+    fn cargo_moves_a_name_that_leaves_the_workspace() {
+        let inherited = "[dependencies]\np = { workspace = true }\n";
+        for spec in ["'1'", "{ path = '../p' }"] {
+            let own = format!("[dependencies]\np = {spec}\n");
+            let got = cargo(inherited, &own).unwrap();
+            assert_eq!(got.moved, ["p"]);
+            assert!(got.registry.is_empty() && got.elsewhere.is_empty());
+            assert_eq!(cargo(&own, inherited).unwrap(), Added::default());
+        }
+        // The key is not the package: `p` stood for `real`, so the package `p` is new.
+        let table = "[workspace.dependencies]\np = { package = 'real', version = '1' }\n";
+        let old = format!("{table}{inherited}");
+        let new = format!("{table}[dependencies]\np = {{ path = '../p' }}\n");
+        let got = cargo(&old, &new).unwrap();
+        assert_eq!(got.elsewhere, ["p"]);
+        assert!(got.registry.is_empty() && got.moved.is_empty());
+    }
+
+    #[test]
+    fn cargo_in_two_tables_moves_only_for_a_source_the_old_one_lacks() {
+        let git = "p = { git = 'https://example.invalid/p.git' }";
+        let old = format!("[dependencies]\np = {{ path = '../p' }}\n[dev-dependencies]\n{git}\n");
+        assert!(cargo(&old, &old).unwrap().moved.is_empty());
+        let mixed = format!("[dependencies]\np = '1'\n[dev-dependencies]\n{git}\n");
+        let got = cargo(&old, &mixed).unwrap();
+        assert_eq!(got.moved, ["p"]);
+        assert!(got.registry.is_empty() && got.elsewhere.is_empty());
     }
 
     #[test]
