@@ -10,6 +10,8 @@ enum Lang {
     Rust,
     Python,
     Js,
+    Go,
+    Sh,
 }
 
 /// The declarations of `path`, with line numbers and indentation, or an error for the model.
@@ -17,10 +19,12 @@ pub fn outline(root: &Path, path: &str) -> Result<String, String> {
     let lang = match Path::new(path).extension().and_then(|e| e.to_str()) {
         Some("rs") => Lang::Rust,
         Some("py") => Lang::Python,
-        Some("js" | "ts") => Lang::Js,
+        Some("js" | "ts" | "jsx" | "tsx" | "mjs" | "cjs") => Lang::Js,
+        Some("go") => Lang::Go,
+        Some("sh") => Lang::Sh,
         _ => {
             return Err(format!(
-                "{path} is not a .rs, .py, .js or .ts file; use the tool read instead"
+                "{path} is not a .rs, .py, .js, .ts, .jsx, .tsx, .mjs, .cjs, .go or .sh file; use the tool read instead"
             ));
         }
     };
@@ -55,6 +59,8 @@ fn declares(line: &str, lang: Lang) -> bool {
         Lang::Rust => rust_starts(body),
         Lang::Python => python_starts(body),
         Lang::Js => js_starts(body),
+        Lang::Go => body.starts_with("func ") || body.starts_with("type "),
+        Lang::Sh => sh_starts(body),
     }
 }
 
@@ -132,6 +138,19 @@ fn js_starts(mut s: &str) -> bool {
             _ => return false,
         }
     }
+}
+
+fn sh_starts(s: &str) -> bool {
+    if at_word(s, "function") {
+        let (name, _) = word(s["function".len()..].trim_start());
+        return !name.is_empty();
+    }
+    let (name, after) = word(s);
+    after.trim_start().strip_prefix("()").is_some_and(|a| {
+        !name.is_empty()
+            && !matches!(name, "if" | "for" | "while" | "until" | "case")
+            && a.trim_start().starts_with('{')
+    })
 }
 
 #[cfg(test)]
@@ -295,5 +314,44 @@ export default class Main {}
         let (_dir, root) = file("a.rs", text);
         let found = outline(&root, "a.rs").unwrap();
         assert_eq!(found.lines().count(), 3, "{found}");
+    }
+
+    #[test]
+    fn go_functions_methods_and_types() {
+        let text = "// func hidden() {}\ntype User struct {\nfunc New() *User { return nil }\nfunc (u *User) Name() string { return \"\" }\n";
+        let (_dir, root) = file("src/a.go", text);
+        assert_eq!(
+            outline(&root, "src/a.go").unwrap(),
+            "   2 type User struct\n   3 func New() *User\n   4 func (u *User) Name() string"
+        );
+    }
+
+    #[test]
+    fn sh_named_and_function_style() {
+        let text = "# old() {\nsetup() {\nfunction greet() {\n";
+        let (_dir, root) = file("src/a.sh", text);
+        assert_eq!(
+            outline(&root, "src/a.sh").unwrap(),
+            "   2 setup()\n   3 function greet()"
+        );
+    }
+
+    #[test]
+    fn jsx_tsx_mjs_and_cjs_are_outlined_like_js() {
+        let text = "function first() {}\nexport const limit = 2;\n";
+        for name in ["src/a.jsx", "src/a.tsx", "src/a.mjs", "src/a.cjs"] {
+            let (_dir, root) = file(name, text);
+            assert_eq!(
+                outline(&root, name).unwrap(),
+                "   1 function first()\n   2 export const limit = 2;",
+                "{name}"
+            );
+        }
+        let why = outline(Path::new(""), "doc.md").unwrap_err();
+        for ext in [
+            ".rs", ".py", ".js", ".ts", ".jsx", ".tsx", ".mjs", ".cjs", ".go", ".sh",
+        ] {
+            assert!(why.contains(ext), "{why}");
+        }
     }
 }
