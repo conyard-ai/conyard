@@ -169,7 +169,7 @@ The milestones group all work by its part of Conyard:
 | M10 | Home on an always-on machine: all of Conyard runs on one machine that is always on | Planned |
 | M11 | Online account: an account holds the settings and connects the machines | Planned |
 
-M7 to M11 come after the first versions, and they are ordered M10 first, then M9, then M11.
+M7 to M11 come after the first versions. M10 comes before M9, and M9 before M11. When M7 and M8 follow is not decided yet.
 
 Follow it in the [milestones](https://github.com/conyard-ai/conyard/milestones). The design and the reasons behind it are in [docs/PLAN.md](docs/PLAN.md), and what changed so far is in the [changelog](CHANGELOG.md).
 

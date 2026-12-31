@@ -276,7 +276,7 @@ The milestones below group the work by its part of Conyard. What is in none of t
 | M10 | Home on an always-on machine: all of Conyard runs on one machine that is always on | Not decided yet |
 | M11 | Online account: an account holds the settings and connects the machines | Not decided yet |
 
-M7 to M11 come after the first versions, and they are ordered M10 first, then M9, then M11.
+M7 to M11 come after the first versions. M10 comes before M9, and M9 before M11. When M7 and M8 follow is not decided yet.
 
 **After M6:** Conyard works from the board like a team member, taking tasks in priority order and starting small safe ones alone. Each step up in autonomy is a setting the user can switch per project, from "ask before every start" to "run alone and only ask to merge".
 
