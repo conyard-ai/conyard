@@ -23,7 +23,8 @@ fn dir(conyard_home: &Path) -> PathBuf {
     conyard_home.join(DIR)
 }
 
-fn file(conyard_home: &Path, pid: u32) -> PathBuf {
+/// The file of one program. It is written once, when the program starts.
+pub(crate) fn file(conyard_home: &Path, pid: u32) -> PathBuf {
     dir(conyard_home).join(pid.to_string())
 }
 

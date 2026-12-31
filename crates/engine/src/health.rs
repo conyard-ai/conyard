@@ -260,84 +260,34 @@ fn gather_with(conyard_home: &Path, started: impl Fn(u32) -> Option<String>) -> 
     }
 }
 
-/// The running programs remembered in `services.json`, matched to the kinds the rules know.
+/// The running programs that Conyard remembers.
 fn programs(
     conyard_home: &Path,
     now: i64,
     started: &impl Fn(u32) -> Option<String>,
 ) -> Vec<Program> {
-    services::read(conyard_home)
+    services::read(conyard_home, started)
         .into_iter()
-        .filter(|s| services::running(s, started))
         .filter_map(|s| {
-            let (kind, worker) = service_kind(&s.name)?;
+            let kind = match s.kind.as_str() {
+                services::WEB => Kind::Web,
+                services::WORK => Kind::Work,
+                services::REVIEW => Kind::Review,
+                _ => return None,
+            };
+            // Its file was written when it started. The recorded start is text in local time.
+            let since = fs::metadata(services::file(conyard_home, s.pid))
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
+                .map_or(now, |d| d.as_secs() as i64);
             Some(Program {
                 kind,
-                worker: worker.map(String::from),
-                since: lstart(&s.started).unwrap_or(now),
+                worker: s.worker,
+                since,
             })
         })
         .collect()
-}
-
-fn service_kind(name: &str) -> Option<(Kind, Option<&str>)> {
-    match name {
-        "web" => return Some((Kind::Web, None)),
-        "work" => return Some((Kind::Work, None)),
-        "review" => return Some((Kind::Review, None)),
-        _ => {}
-    }
-    let (prefix, rest) = name.split_once([':', '-'])?;
-    let kind = match prefix {
-        "web" => Kind::Web,
-        "work" => Kind::Work,
-        "review" => Kind::Review,
-        _ => return None,
-    };
-    (!rest.is_empty()).then_some((kind, Some(rest)))
-}
-
-/// Unix second of a `ps lstart` text such as `Mon Dec 29 10:00:00 2026`.
-fn lstart(text: &str) -> Option<i64> {
-    let words: Vec<&str> = text.split_whitespace().collect();
-    let [_, month, day, time, year] = words.as_slice() else {
-        return None;
-    };
-    let month = match *month {
-        "Jan" => 1,
-        "Feb" => 2,
-        "Mar" => 3,
-        "Apr" => 4,
-        "May" => 5,
-        "Jun" => 6,
-        "Jul" => 7,
-        "Aug" => 8,
-        "Sep" => 9,
-        "Oct" => 10,
-        "Nov" => 11,
-        "Dec" => 12,
-        _ => return None,
-    };
-    let day: i64 = day.parse().ok()?;
-    let year: i64 = year.parse().ok()?;
-    let clock: Vec<&str> = time.split(':').collect();
-    let [h, m, s] = clock.as_slice() else {
-        return None;
-    };
-    let (h, m, s) = (
-        h.parse::<i64>().ok()?,
-        m.parse::<i64>().ok()?,
-        s.parse::<i64>().ok()?,
-    );
-    // Howard Hinnant's days from civil, the inverse of `day` in `limits.rs`.
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = month as i64 + if month > 2 { -3 } else { 9 };
-    let doy = (153 * mp + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    Some(days * 86_400 + h * 3_600 + m * 60 + s)
 }
 
 /// Settings tell which workers exist, `Queue::all_limits` tells which are off or resting.
@@ -704,7 +654,8 @@ mod tests {
         services::save(
             home.path(),
             services::Service {
-                name: "web".into(),
+                kind: services::WEB.into(),
+                worker: None,
                 pid: std::process::id(),
                 started: "Mon Dec 29 10:00:00 2026".into(),
             },
@@ -764,7 +715,7 @@ mod tests {
         let facts = gather_with(home.path(), |_| Some(started.into()));
         assert_eq!(facts.programs.len(), 1);
         assert_eq!(facts.programs[0].kind, Kind::Web);
-        assert_eq!(facts.programs[0].since, lstart(started).unwrap());
+        assert!((facts.now - facts.programs[0].since).abs() < 60);
         assert_eq!(facts.workers.len(), 1);
         assert!(facts.workers[0].off && !facts.workers[0].resting);
         assert_eq!(facts.tasks.len(), 1);
@@ -808,11 +759,5 @@ mod tests {
             free_bytes("Filesystem 1K-blocks Available\n/dev/sda1 100 50\n"),
             None
         );
-    }
-
-    #[test]
-    fn lstart_reads_ps_time_and_refuses_other_text() {
-        assert_eq!(lstart("Mon Dec 29 10:00:00 2026"), Some(1_798_538_400));
-        assert_eq!(lstart("not a time"), None);
     }
 }
