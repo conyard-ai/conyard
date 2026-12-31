@@ -13,6 +13,15 @@ pub struct Retry {
     pub clock: String,
 }
 
+/// The look of a card in Code review: its dot and the line below its title.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewLook {
+    pub key: &'static str,
+    pub word: &'static str,
+    pub live: bool,
+    pub line: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CardView {
     pub id: i64,
@@ -51,6 +60,8 @@ pub struct CardView {
     pub code_review_line: Option<String>,
     /// True when the code review has not read the newest commit yet, for the amber colour.
     pub code_review_waiting: bool,
+    /// Given by the board to cards in Code review, for their dot and line below the title.
+    pub review_look: Option<ReviewLook>,
     pub checks_label: Option<String>,
     pub took_label: Option<String>,
     /// Full contract and recent history for the hidden hover preview.
@@ -209,7 +220,7 @@ pub fn from_card(card: &overview::Card) -> CardView {
         Proposed => ("suggested", false),
         Queued => ("planned", false),
         NeedsYou => ("asked", false),
-        _ => ("did this", false),
+        _ => ("wrote this", false),
     };
     let pull_request = pr_number(&card.pull_request);
     let took_label = matches!(card.state, Review | Merged)
@@ -253,12 +264,9 @@ pub fn from_card(card: &overview::Card) -> CardView {
     let more_kinds = all_kinds.len().saturating_sub(2);
     let retry = retry(card);
     let code_review = card.code_review;
-    // The page's clock for a card: its last change plus how long it has waited since.
-    let now = card.changed_at + card.waiting.unwrap_or(0) as i64;
-    let code_review_line = code_review_line(card, now);
-    let code_review_waiting = code_review == Some(queue::CodeReview::Waiting)
-        && card.reading.is_none()
-        && code_review_line.is_some();
+    let code_review_line = code_review_line(card);
+    let code_review_waiting =
+        code_review == Some(queue::CodeReview::Waiting) && code_review_line.is_some();
     // A postponed card keeps its own line with the reason and time.
     let waits = (card.state == queue::State::Queued && retry.is_none())
         .then(|| card.waits.as_ref().and_then(waits::words))
@@ -293,6 +301,7 @@ pub fn from_card(card: &overview::Card) -> CardView {
         review_line: review_line(card),
         code_review_line,
         code_review_waiting,
+        review_look: None,
         checks_label: card.checks.map(|n| format!("{n} tests passed")),
         took_label,
         done_when: card.done_when.clone(),
@@ -334,22 +343,13 @@ fn review_line(card: &overview::Card) -> Option<String> {
 }
 
 /// One short line saying whether the code review read the newest commit of the pull request.
-fn code_review_line(card: &overview::Card, now: i64) -> Option<String> {
+fn code_review_line(card: &overview::Card) -> Option<String> {
     if card.state != queue::State::Review {
         return None;
     }
     match card.code_review? {
-        queue::CodeReview::Waiting => {
-            if let Some((name, since)) = &card.reading {
-                let mins = u64::try_from(now.saturating_sub(*since)).unwrap_or(0) / 60;
-                return Some(if mins == 0 {
-                    format!("{name} is reading the code, less than a minute")
-                } else {
-                    format!("{name} is reading the code, {mins} min")
-                });
-            }
-            Some("code not reviewed".into())
-        }
+        // A card in Code review shows its look instead (board.rs), so this line is for the rest.
+        queue::CodeReview::Waiting => Some("code not reviewed".into()),
         queue::CodeReview::Read(None) => Some("code reviewed".into()),
         queue::CodeReview::Read(Some(1)) => Some("code reviewed, 1 finding".into()),
         queue::CodeReview::Read(Some(n)) => Some(format!("code reviewed, {n} findings")),
@@ -599,24 +599,13 @@ mod tests {
     }
 
     #[test]
-    fn a_reading_card_names_the_reader_and_how_long() {
+    fn a_reading_card_keeps_the_plain_line_here() {
+        // Who reads a card in Code review is named by its look on the board (ui_reading.rs).
         let mut c = card(queue::State::Review);
         c.code_review = Some(queue::CodeReview::Waiting);
-        // The page's clock is changed_at + waiting, here 100 + 80 = 180.
         c.reading = Some(("alice".into(), 150));
-        assert_eq!(
-            from_card(&c).code_review_line.as_deref(),
-            Some("alice is reading the code, less than a minute")
-        );
-        c.reading = Some(("alice".into(), 100));
-        assert_eq!(
-            from_card(&c).code_review_line.as_deref(),
-            Some("alice is reading the code, 1 min")
-        );
-        c.reading = None;
-        assert_eq!(
-            from_card(&c).code_review_line.as_deref(),
-            Some("code not reviewed")
-        );
+        let view = from_card(&c);
+        assert_eq!(view.code_review_line.as_deref(), Some("code not reviewed"));
+        assert!(view.code_review_waiting);
     }
 }
