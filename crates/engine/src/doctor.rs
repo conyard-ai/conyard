@@ -17,6 +17,22 @@ use std::{
 
 const PROMPT: &str = "Reply with the single word OK.";
 const FREE_REFUSED: &str = "the free model refused the test call: the call allows no tools, or its limit is used up; a real task will show which";
+/// The thinking counts as part of the answer, so a review needs this much room.
+pub const ROOM_TO_THINK: u32 = 16_000;
+
+/// A warning when a direct worker thinks, but reviews give its answer too little room.
+pub fn thinking_hint(worker: &Worker, answer_tokens: u32) -> Option<String> {
+    let thinks = worker
+        .thinking
+        .as_deref()
+        .is_some_and(|thinking| thinking != "none");
+    (worker.direct && thinks && answer_tokens < ROOM_TO_THINK).then(|| {
+        format!(
+            "{} thinks, and its reviews may end before their answer: answer_tokens in [reviews] is {answer_tokens}, better at least {ROOM_TO_THINK}",
+            worker.name
+        )
+    })
+}
 
 enum Outcome {
     Pass(String),
@@ -78,6 +94,11 @@ pub fn run(offline: bool, only: Option<&str>) -> Result<bool, String> {
             report(&worker.name, outcome);
         }
     });
+    for worker in &workers {
+        if let Some(hint) = thinking_hint(worker, settings.reviews.answer_tokens) {
+            println!("{hint}");
+        }
+    }
     Ok(ok)
 }
 
@@ -353,6 +374,36 @@ mod tests {
     use super::*;
 
     const OPUS: &str = "claude-opus-5-6";
+
+    fn direct_worker(thinking: &str) -> Worker {
+        toml::from_str(&format!(
+            "name='mine'\ncli='opencode'\nmodel='mine/m'\ndirect=true\nthinking='{thinking}'\n"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn thinking_hint_warns_when_reviews_have_little_room() {
+        let hint = thinking_hint(&direct_worker("low"), 4_000).unwrap();
+        assert_eq!(
+            hint,
+            "mine thinks, and its reviews may end before their answer: answer_tokens in [reviews] is 4000, better at least 16000"
+        );
+    }
+
+    #[test]
+    fn thinking_hint_ignores_workers_without_direct_or_thinking() {
+        let mut plain = direct_worker("low");
+        plain.direct = false;
+        assert_eq!(thinking_hint(&plain, 4_000), None);
+        assert_eq!(thinking_hint(&direct_worker("none"), 4_000), None);
+    }
+
+    #[test]
+    fn thinking_hint_is_silent_with_enough_room() {
+        assert_eq!(thinking_hint(&direct_worker("high"), ROOM_TO_THINK), None);
+        assert_eq!(thinking_hint(&direct_worker("high"), 20_000), None);
+    }
     fn answer(json: &str) -> Result<String, String> {
         claude_answer(json, OPUS, |m| m == OPUS || m == "claude-haiku-5-5")
     }

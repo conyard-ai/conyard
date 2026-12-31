@@ -89,11 +89,12 @@ impl State {
     }
 }
 
-/// Name, "local" or "hosted", a mark, and a dot plus a word (docs/UI.md).
+/// Name, "local" or "hosted", the effort word, a mark, and a dot plus a word (docs/UI.md).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Chip<'a> {
     pub name: &'a str,
     pub tier: &'a str,
+    pub effort: &'a str,
     pub word: &'a str,
     pub key: &'a str,
     pub tone: &'static str,
@@ -108,9 +109,22 @@ pub fn chip<'a>(
     reviews_only: bool,
     state: State,
 ) -> Chip<'a> {
+    chip_with_effort(name, local, "default", own_agent, reviews_only, state)
+}
+
+/// Same, with the worker's effort from the overview.
+pub fn chip_with_effort<'a>(
+    name: &'a str,
+    local: bool,
+    effort: &'a str,
+    own_agent: bool,
+    reviews_only: bool,
+    state: State,
+) -> Chip<'a> {
     Chip {
         name,
         tier: if local { LOCAL } else { HOSTED },
+        effort,
         word: state.word(),
         key: state.key(),
         tone: state.tone(),
@@ -135,6 +149,22 @@ pub fn worker<'a>(
 ) -> Worker<'a> {
     Worker {
         chip: chip(name, local, own_agent, reviews_only, state),
+        current,
+    }
+}
+
+/// Same, with the worker's effort from the overview.
+pub fn worker_with_effort<'a>(
+    name: &'a str,
+    local: bool,
+    effort: &'a str,
+    own_agent: bool,
+    reviews_only: bool,
+    state: State,
+    current: &'a str,
+) -> Worker<'a> {
+    Worker {
+        chip: chip_with_effort(name, local, effort, own_agent, reviews_only, state),
         current,
     }
 }

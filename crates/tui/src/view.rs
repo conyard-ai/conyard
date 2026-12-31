@@ -138,7 +138,7 @@ fn draw_column(
     }
 }
 
-/// One line: kind symbol, worker name, local or hosted, state, and current task
+/// One line: kind symbol, worker name, local or hosted, state and current task; the effort of each stands at the end
 /// for each working worker, then the idle and off workers counted by state.
 /// A short key at the end explains the symbols when more than one kind is shown.
 /// While nothing runs or checks, the row below says why no queued task can start: at the
@@ -194,6 +194,11 @@ fn workers(data: &Overview) -> String {
         if shown.len() > 1 {
             s.push_str(&format!(" · {}", shown.join("  ")));
         }
+        // Last of all, because everything before it matters more in a narrow window.
+        let efforts: Vec<String> = (working.iter())
+            .map(|w| format!("{} {}", clean(&w.name), clean(&w.effort)))
+            .collect();
+        s.push_str(&format!("  |  effort: {}", efforts.join(", ")));
     }
     if let Some(line) = idle_line(&data.cards) {
         s.push('\n');
