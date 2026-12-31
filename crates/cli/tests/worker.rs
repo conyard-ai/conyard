@@ -1,11 +1,9 @@
 //! `conyard worker NAME`: shows and sets the switch, end date and budget.
 
+mod own_home;
+
 use conyard_engine::{limits::Limits, queue::Queue};
-use std::{
-    fs,
-    path::PathBuf,
-    process::{Command, Output},
-};
+use std::{fs, path::PathBuf, process::Output};
 
 struct Home(tempfile::TempDir);
 
@@ -31,7 +29,7 @@ impl Home {
     }
 
     fn call(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_conyard"))
+        own_home::conyard(self.0.path())
             .args(args)
             .env("CONYARD_HOME", self.dir())
             .output()

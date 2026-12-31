@@ -1,9 +1,12 @@
 //! Keeps docs/COMMANDS.md in step with `conyard --help`.
 
-use std::{collections::BTreeSet, path::Path, process::Command};
+mod own_home;
+
+use std::{collections::BTreeSet, path::Path};
 
 fn help() -> String {
-    let out = Command::new(env!("CARGO_BIN_EXE_conyard"))
+    let dir = tempfile::tempdir().unwrap();
+    let out = own_home::conyard(dir.path())
         .arg("--help")
         .output()
         .unwrap();
@@ -53,7 +56,7 @@ fn every_command_has_one_heading_and_no_heading_is_stale() {
 #[test]
 fn the_board_refuses_a_pipe_and_names_the_list() {
     let home = tempfile::tempdir().unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_conyard"))
+    let out = own_home::conyard(home.path())
         .arg("board")
         .env("CONYARD_HOME", home.path())
         .stdin(std::process::Stdio::null())
