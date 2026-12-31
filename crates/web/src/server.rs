@@ -93,6 +93,8 @@ pub fn token(home: &Path) -> Result<String, String> {
 
 /// Serves the local web app until somebody asks it to end.
 pub async fn start(home: &Path, port: u16) -> Result<(), String> {
+    // First of all: an end that comes while the board still starts is a wanted one too.
+    let stop = asked_to_end()?;
     let sources = Sources::real();
     let token = auth::token(home, &sources)?;
     let state = AppState::new(home, port, token, sources);
@@ -100,7 +102,6 @@ pub async fn start(home: &Path, port: u16) -> Result<(), String> {
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .map_err(|e| format!("cannot listen on {addr}: {e}"))?;
-    let stop = asked_to_end()?;
     tokio::spawn(watch_pull_requests(home.into()));
     serve(listener, state, stop).await
 }
