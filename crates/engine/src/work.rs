@@ -93,6 +93,9 @@ const MAX_LATER_TRIES: i64 = 8;
 /// forever. The user set the limits, so this never gives up or asks for help.
 const LIMIT_PAUSE: Duration = Duration::from_secs(60);
 
+/// How long a worker rests after its plan is used up.
+const REST_SECS: u64 = 3_600;
+
 fn later_pause(tries: i64) -> Option<Duration> {
     (tries < MAX_LATER_TRIES).then(|| {
         let doubled = 2_u64.saturating_pow(tries.clamp(0, 10) as u32);
@@ -863,21 +866,22 @@ fn end_attempt_with(
         }) => Some(*why),
         _ => None,
     };
+    // The worker of this attempt, even when the task no longer names it.
+    let name = queue
+        .attempts(claim.task.id)
+        .ok()
+        .and_then(|rows| {
+            rows.into_iter()
+                .find(|a| a.id == claim.attempt)
+                .map(|a| a.worker)
+        })
+        .or_else(|| claim.task.worker.clone())
+        .unwrap_or_default();
     let off_claim = off.map(|why| {
-        let name = queue
-            .attempts(claim.task.id)
-            .ok()
-            .and_then(|rows| {
-                rows.into_iter()
-                    .find(|a| a.id == claim.attempt)
-                    .map(|a| a.worker)
-            })
-            .or_else(|| claim.task.worker.clone())
-            .unwrap_or_default();
         // The same text for the worker and its task: the next look at the queue writes the
         // text of the worker over that of the task, and the way out must not get lost.
         let why = format!("{why}; switch it on again with conyard worker {name} --on");
-        (why, name)
+        (why, name.clone())
     });
     // An attempt that somebody else took over meanwhile says nothing about the worker of now.
     if let Some((why, name)) = &off_claim
@@ -895,6 +899,26 @@ fn end_attempt_with(
         }
     }
     let off_reason = off_claim.map(|(why, _)| why);
+    // A used-up plan rests the worker; its task waits and stays queued.
+    let used_up_until = matches!(
+        &result,
+        Ok(run::Done {
+            outcome: Err(Halt::UsedUp),
+            ..
+        })
+    )
+    .then(|| {
+        let until = unix_now().saturating_add(REST_SECS as i64);
+        // As above: only the owner of the attempt may say something about the worker.
+        if queue.renew(claim).is_ok()
+            && let Err(err) = queue.set_rest(&name, until)
+        {
+            println!("Could not rest {name}: {err}");
+        }
+        // The task itself looks again soon, because another worker may be free to do it. The
+        // one that rests is refused at every look until its rest is over.
+        unix_now().saturating_add(LIMIT_PAUSE.as_secs() as i64)
+    });
     // A task that stopped only because of the connection keeps its worker and gets another try.
     let later = match &result {
         Ok(done) => match &done.outcome {
@@ -920,6 +944,7 @@ fn end_attempt_with(
                 Some(&d.progress),
             ),
             Err(Halt::Off(_)) => (State::Queued, off_reason.as_deref(), Some(&d.progress)),
+            Err(Halt::UsedUp) => (State::Queued, Some(run::USED_UP), Some(&d.progress)),
             Err(Halt::Told) => (State::Queued, None, Some(&d.progress)),
         },
         Err(why) => (State::NeedsYou, Some(why.as_str()), None),
@@ -946,6 +971,16 @@ fn end_attempt_with(
                         claim,
                         why,
                         unix_now().saturating_add(LIMIT_PAUSE.as_secs() as i64),
+                        tokens_in,
+                        tokens_out,
+                        session,
+                    );
+                }
+                if let Some(until) = used_up_until {
+                    return queue.postpone(
+                        claim,
+                        run::USED_UP,
+                        until,
                         tokens_in,
                         tokens_out,
                         session,
@@ -987,6 +1022,8 @@ fn end_attempt_with(
     }
     if let (Some((why, _)), Some(pause)) = (later, pause) {
         println!("{}", later_line(claim.task.id, why, pause));
+    } else if used_up_until.is_some() {
+        println!("{}", later_line(claim.task.id, run::USED_UP, LIMIT_PAUSE));
     } else if let Some(ask) = &ask_later {
         println!("\nNEEDS YOU: {ask}");
     }
@@ -2047,6 +2084,53 @@ mod tests {
     }
 
     #[test]
+    fn a_used_up_plan_rests_the_worker_and_the_task_waits() {
+        let mut f = Fixture::new();
+        let id = f.add("used up");
+        let c = f.claim(id);
+        let before = unix_now();
+        let used_up = run::Done {
+            outcome: Err(Halt::UsedUp),
+            progress: runner::Progress::default(),
+        };
+        assert!(!end_attempt(&mut f.queue, &c, Ok(used_up), None).unwrap());
+        let task = f.queue.task(id).unwrap();
+        assert_eq!(task.state, State::Queued);
+        assert_eq!(task.reason.as_deref(), Some(run::USED_UP));
+        assert!(
+            task.not_before
+                .is_some_and(|at| at < before + REST_SECS as i64),
+            "another worker may take it soon"
+        );
+        assert!(
+            f.queue
+                .limits("w")
+                .unwrap()
+                .rests_until
+                .is_some_and(|at| at >= before + REST_SECS as i64),
+            "the worker rests for the whole hour"
+        );
+        assert_eq!(f.queue.postponements(id).unwrap(), 1);
+    }
+
+    #[test]
+    fn an_already_off_worker_stays_off_when_the_plan_is_used_up() {
+        let mut f = Fixture::new();
+        let id = f.add("used up");
+        let c = f.claim(id);
+        f.queue.set_off("w", "paused").unwrap();
+        let used_up = run::Done {
+            outcome: Err(Halt::UsedUp),
+            progress: runner::Progress::default(),
+        };
+        assert!(!end_attempt(&mut f.queue, &c, Ok(used_up), None).unwrap());
+        let limits = f.queue.limits("w").unwrap();
+        assert_eq!(limits.off_why.as_deref(), Some("paused"));
+        assert!(limits.rests_until.is_some());
+        assert_eq!(f.queue.task(id).unwrap().state, State::Queued);
+    }
+
+    #[test]
     fn an_attempt_that_was_taken_over_switches_no_worker_off() {
         let mut f = Fixture::new();
         let id = f.add("off");
@@ -2058,6 +2142,16 @@ mod tests {
         };
         assert!(!end_attempt(&mut f.queue, &c, Ok(off), None).unwrap());
         assert_eq!(f.queue.limits("w").unwrap().off_why, None);
+
+        let id = f.add("used up");
+        let c = f.claim(id);
+        f.queue.decide(id, State::Cancelled, None).unwrap();
+        let used_up = run::Done {
+            outcome: Err(Halt::UsedUp),
+            progress: runner::Progress::default(),
+        };
+        assert!(!end_attempt(&mut f.queue, &c, Ok(used_up), None).unwrap());
+        assert_eq!(f.queue.limits("w").unwrap().rests_until, None);
     }
 
     #[test]
