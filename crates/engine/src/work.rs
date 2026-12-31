@@ -102,17 +102,18 @@ const SHORTEST_REST_SECS: i64 = 300;
 /// for no gain: after seven days Conyard tries again, in case the limit has changed.
 const LONGEST_REST_SECS: i64 = 7 * 24 * 3_600;
 
-/// When a worker whose plan is used up may try again: the reset time of the provider when
-/// it lies in the future, at least five minutes and at most seven days from now, and an hour from now without a time
-/// or with one that is past. Pure: no files, no clock.
+/// When a worker whose plan is used up may try again: the reset time of the provider, at
+/// least five minutes and at most seven days from now, and an hour from now without a time
+/// or with one that is past. A time that passed only just now, while the attempt came to its
+/// end, still counts. Pure: no files, no clock.
 fn rest_until(resets_at: Option<i64>, now: i64) -> i64 {
-    let fallback = now.saturating_add(REST_SECS as i64);
-    resets_at.filter(|at| *at > now).map_or(fallback, |at| {
-        at.clamp(
-            now.saturating_add(SHORTEST_REST_SECS),
-            now.saturating_add(LONGEST_REST_SECS),
-        )
-    })
+    let shortest = now.saturating_add(SHORTEST_REST_SECS);
+    let longest = now.saturating_add(LONGEST_REST_SECS);
+    resets_at
+        .filter(|at| *at > now.saturating_sub(SHORTEST_REST_SECS))
+        .map_or(now.saturating_add(REST_SECS as i64), |at| {
+            at.clamp(shortest, longest)
+        })
 }
 
 /// How long a broken base commit keeps every task of a project waiting.
@@ -2274,6 +2275,8 @@ mod tests {
         );
         // A reset in a moment, named again and again, must not make a fast loop.
         assert_eq!(rest_until(Some(now + 1), now), now + SHORTEST_REST_SECS);
+        // The attempt needed two seconds to end.
+        assert_eq!(rest_until(Some(now - 2), now), now + SHORTEST_REST_SECS);
     }
 
     #[test]
