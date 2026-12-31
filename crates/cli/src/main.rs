@@ -23,7 +23,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -192,6 +192,10 @@ enum Command {
     },
     /// Learn from GitHub which pull requests were merged or closed
     Sync,
+    /// Stop the board, the workers and the reviewer cleanly
+    ///
+    /// A running task goes back into the queue and starts again later.
+    Down,
     /// Show whether the board and the worker run in the background
     Status,
     /// List all tasks
@@ -331,6 +335,7 @@ fn main() -> ExitCode {
             }
         }
         Command::Sync => work::sync().map(|()| true),
+        Command::Down => down(),
         Command::Status => status(),
         Command::Key {
             action: KeyAction::Add { provider, name },
@@ -573,6 +578,17 @@ fn status() -> Result<bool, String> {
         println!("{line}");
     }
     Ok(true)
+}
+
+/// `conyard down`: ends every background program and waits for it.
+fn down() -> Result<bool, String> {
+    let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
+    let conyard_home = settings::conyard_home(Path::new(&home));
+    let (lines, all_ended) = up::down(&conyard_home, process::started, up::interrupt, Instant::now);
+    for line in lines {
+        println!("{line}");
+    }
+    Ok(all_ended)
 }
 
 fn enable(dir: &Path, yes: bool) -> Result<bool, String> {
