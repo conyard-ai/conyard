@@ -3,8 +3,9 @@
 
 use crate::{
     direct::{Endpoint, Failure, Message, Role},
-    meter,
+    meter, process,
     publish::{self, tool},
+    queue::{Queue, Reading, State},
     refusal::{self, Next, Refusal},
     run::{self, Place},
     runner::{self, LocalProvider, OpenCode, Progress, Stop},
@@ -47,6 +48,9 @@ struct PullRequest {
     state: String,
     head_ref_oid: String,
     base_ref_name: String,
+    /// Only for the note in the queue, so a review goes on without it.
+    #[serde(default)]
+    url: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -144,6 +148,53 @@ fn round(
     Ok(())
 }
 
+/// The note in the queue that a worker reads the commit of a task. It goes away with this
+/// value, however the review ends. It is only for people: a missing note stops no review.
+struct Noted {
+    queue: Queue,
+    task: i64,
+    commit: String,
+}
+
+impl Noted {
+    /// None when no task in review has this pull request, or when the note cannot be made.
+    fn start(
+        conyard_home: &Path,
+        url: &str,
+        commit: &str,
+        by: &str,
+        started: impl Fn(u32) -> Option<String>,
+    ) -> Option<Self> {
+        let mut queue = Queue::open(conyard_home).ok()?;
+        let task = (queue.summaries().ok()?.iter())
+            .filter(|task| task.state == State::Review)
+            .find(|task| {
+                let known = queue.publication(task.id).ok().flatten();
+                known.is_some_and(|p| p.url.as_deref() == Some(url))
+            })?
+            .id;
+        let pid = std::process::id();
+        let reading = Reading {
+            by: by.into(),
+            since: unix_now(),
+            pid,
+            started: started(pid)?,
+        };
+        queue.start_reading(task, commit, &reading).ok()?;
+        Some(Noted {
+            queue,
+            task,
+            commit: commit.into(),
+        })
+    }
+}
+
+impl Drop for Noted {
+    fn drop(&mut self) {
+        let _ = self.queue.end_reading(self.task, &self.commit);
+    }
+}
+
 /// The same commit is tried three times, with a pause, because a failure may pass.
 fn may_try(last: Option<(u32, Duration)>) -> bool {
     last.is_none_or(|(tries, ago)| tries < 3 && ago > Duration::from_secs(600))
@@ -237,7 +288,7 @@ fn review(
 ) -> Result<(), String> {
     let start = Instant::now();
     let n = number.to_string();
-    let fields = "number,title,state,headRefOid,baseRefName";
+    let fields = "number,title,state,headRefOid,baseRefName,url";
     let text = tool("gh", &["pr", "view", &n, "--json", fields], root)?;
     let pr: PullRequest =
         serde_json::from_str(&text).map_err(|_| "GitHub's answer is not readable")?;
@@ -320,6 +371,18 @@ fn review(
     if parts.is_empty() {
         return Err("it changes nothing that a model could judge".into());
     }
+    // A dry run posts nothing, so nobody has to wait for it.
+    let _noted = (!dry_run)
+        .then(|| {
+            Noted::start(
+                &place.conyard_home,
+                &pr.url,
+                &commit,
+                &worker.name,
+                process::started,
+            )
+        })
+        .flatten();
     let (mut summaries, mut findings) = (Vec::new(), Vec::new());
     for (i, part) in parts.iter().enumerate() {
         let of = parts.len();
@@ -672,7 +735,10 @@ fn describe(r: &Review) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::queue::Queue;
+    use crate::{
+        intake::Contract,
+        queue::{Ending, New, Owner},
+    };
 
     fn finding(file: &str, line: usize, example: &str) -> Finding {
         Finding {
@@ -681,6 +747,55 @@ mod tests {
             problem: "p".into(),
             example: example.into(),
         }
+    }
+
+    #[test]
+    fn the_queue_knows_who_reads_only_while_it_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut queue = Queue::open(dir.path()).unwrap();
+        let text = "goal='g'\ndone_when='d'\nkind='code'\npaths=['a']\n";
+        let new = New {
+            project: Path::new("/p"),
+            source: "test",
+            source_key: "1",
+            contract: &Contract::parse(text).unwrap(),
+            worker: None,
+            priority: 0,
+        };
+        let (id, _) = queue.add(&new).unwrap();
+        let owner = Owner {
+            pid: 1,
+            started: "x".into(),
+        };
+        let claim = queue
+            .claim(None, &owner, |_| Ok(("w".into(), "sha".into())))
+            .unwrap()
+            .unwrap();
+        queue.step(&claim, State::Checking).unwrap();
+        let end = Ending {
+            state: State::Review,
+            reason: None,
+            session: None,
+            patch: None,
+            tokens_in: 1,
+            tokens_out: 1,
+        };
+        queue.finish(&claim, &end).unwrap();
+        queue.reserve(id, "branch", "commit").unwrap();
+        let url = "https://github.com/o/r/pull/7";
+        queue.record_pull_request(id, url).unwrap();
+
+        let start =
+            |url: &str| Noted::start(dir.path(), url, "commit", "mine", |_| Some("now".into()));
+        let reading = || queue.summaries().unwrap()[0].reading.clone();
+        assert!(start("https://github.com/o/r/pull/70").is_none());
+        assert_eq!(reading(), None);
+        let noted = start(url).unwrap();
+        let shown = reading().unwrap();
+        assert_eq!((shown.by.as_str(), shown.pid), ("mine", std::process::id()));
+        assert_eq!(shown.started, "now");
+        drop(noted);
+        assert_eq!(reading(), None);
     }
 
     #[test]
