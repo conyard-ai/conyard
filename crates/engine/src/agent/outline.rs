@@ -10,6 +10,8 @@ enum Lang {
     Rust,
     Python,
     Js,
+    Go,
+    Sh,
 }
 
 /// The declarations of `path`, with line numbers and indentation, or an error for the model.
@@ -17,18 +19,21 @@ pub fn outline(root: &Path, path: &str) -> Result<String, String> {
     let lang = match Path::new(path).extension().and_then(|e| e.to_str()) {
         Some("rs") => Lang::Rust,
         Some("py") => Lang::Python,
-        Some("js" | "ts") => Lang::Js,
+        Some("js" | "ts" | "jsx" | "tsx" | "mjs" | "cjs") => Lang::Js,
+        Some("go") => Lang::Go,
+        Some("sh") => Lang::Sh,
         _ => {
             return Err(format!(
-                "{path} is not a .rs, .py, .js or .ts file; use the tool read instead"
+                "{path} is not a .rs, .py, .js, .ts, .jsx, .tsx, .mjs, .cjs, .go or .sh file; use the tool read instead"
             ));
         }
     };
     let (_, text) = super::place::text(root, path)?;
-    let mut found = text
-        .lines()
-        .enumerate()
-        .filter(|(_, line)| declares(line, lang));
+    let mut group = GoGroup::default();
+    let mut found = text.lines().enumerate().filter(|(_, line)| match lang {
+        Lang::Go => group.declares(line),
+        _ => declares(line, lang),
+    });
     let mut out: Vec<_> = found
         .by_ref()
         .take(MAX)
@@ -55,6 +60,38 @@ fn declares(line: &str, lang: Lang) -> bool {
         Lang::Rust => rust_starts(body),
         Lang::Python => python_starts(body),
         Lang::Js => js_starts(body),
+        Lang::Go => body.starts_with("func ") || body.starts_with("type "),
+        Lang::Sh => sh_starts(body),
+    }
+}
+
+/// Go may put several types into one group: `type (`, one or more types, `)`.
+#[derive(Default)]
+struct GoGroup {
+    open: bool,
+    /// How far the first type of the group is indented. What stands deeper is part of a type.
+    indent: Option<usize>,
+}
+
+impl GoGroup {
+    fn declares(&mut self, line: &str) -> bool {
+        let body = line.trim();
+        let deep = line.len() - line.trim_start().len();
+        if !self.open {
+            let after = body.strip_prefix("type").unwrap_or_default();
+            if after.split("//").next().unwrap_or_default().trim() == "(" {
+                (self.open, self.indent) = (true, None);
+                return false;
+            }
+            return declares(line, Lang::Go);
+        }
+        // A bracket as deep as the types closes the arguments of one of them.
+        if body.starts_with(')') && self.indent.is_none_or(|types| deep < types) {
+            self.open = false;
+            return false;
+        }
+        body.starts_with(|c: char| c.is_alphabetic() || c == '_')
+            && deep == *self.indent.get_or_insert(deep)
     }
 }
 
@@ -132,6 +169,20 @@ fn js_starts(mut s: &str) -> bool {
             _ => return false,
         }
     }
+}
+
+fn sh_starts(s: &str) -> bool {
+    if at_word(s, "function") {
+        let (name, _) = word(s["function".len()..].trim_start());
+        return !name.is_empty();
+    }
+    let (name, after) = word(s);
+    after.trim_start().strip_prefix("()").is_some_and(|a| {
+        !name.is_empty()
+            && !matches!(name, "if" | "for" | "while" | "until" | "case")
+            // The brace may stand on the next line, and round brackets are allowed too.
+            && (a.trim().is_empty() || a.trim_start().starts_with(['{', '(']))
+    })
 }
 
 #[cfg(test)]
@@ -295,5 +346,73 @@ export default class Main {}
         let (_dir, root) = file("a.rs", text);
         let found = outline(&root, "a.rs").unwrap();
         assert_eq!(found.lines().count(), 3, "{found}");
+    }
+
+    #[test]
+    fn go_functions_methods_and_types() {
+        let text = "// func hidden() {}\ntype User struct {\nfunc New() *User { return nil }\nfunc (u *User) Name() string { return \"\" }\n";
+        let (_dir, root) = file("src/a.go", text);
+        assert_eq!(
+            outline(&root, "src/a.go").unwrap(),
+            "   2 type User struct\n   3 func New() *User\n   4 func (u *User) Name() string"
+        );
+    }
+
+    #[test]
+    fn sh_named_and_function_style() {
+        let text = "# old() {\nsetup() {\nfunction greet() {\n";
+        let (_dir, root) = file("src/a.sh", text);
+        assert_eq!(
+            outline(&root, "src/a.sh").unwrap(),
+            "   2 setup()\n   3 function greet()"
+        );
+    }
+
+    #[test]
+    fn a_group_of_go_types_and_a_shell_brace_on_the_next_line() {
+        let text = "type (\n\t// A comment.\n\tUser struct {\n\t\tName string\n\t}\n\n\tRole string\n)\n\nfunc run() {\n\tUser := 1\n}\n";
+        let (_dir, root) = file("src/a.go", text);
+        assert_eq!(
+            outline(&root, "src/a.go").unwrap(),
+            "   3 \tUser struct\n   7 \tRole string\n  10 func run()"
+        );
+        let text =
+            "func run() {\n\ttype ( // inside\n\t\tA int\n\t)\n}\n\nfunc g() {}\ntype Z int\n";
+        let (_dir, root) = file("src/b.go", text);
+        assert_eq!(
+            outline(&root, "src/b.go").unwrap(),
+            "   1 func run()\n   3 \t\tA int\n   7 func g()\n   8 type Z int"
+        );
+        let text = "\ttype (\n\t\tA func(\n\t\t\tx int,\n\t\t)\n\t\tB int\n)\nfunc g() {}\n";
+        let (_dir, root) = file("src/c.go", text);
+        assert_eq!(
+            outline(&root, "src/c.go").unwrap(),
+            "   2 \t\tA func(\n   5 \t\tB int\n   7 func g()"
+        );
+        let text = "deploy()\n{\n  echo hi\n}\ndeploy now\nclean() (\n  cd /tmp\n)\n";
+        let (_dir, root) = file("src/a.sh", text);
+        assert_eq!(
+            outline(&root, "src/a.sh").unwrap(),
+            "   1 deploy()\n   6 clean() ("
+        );
+    }
+
+    #[test]
+    fn jsx_tsx_mjs_and_cjs_are_outlined_like_js() {
+        let text = "function first() {}\nexport const limit = 2;\n";
+        for name in ["src/a.jsx", "src/a.tsx", "src/a.mjs", "src/a.cjs"] {
+            let (_dir, root) = file(name, text);
+            assert_eq!(
+                outline(&root, name).unwrap(),
+                "   1 function first()\n   2 export const limit = 2;",
+                "{name}"
+            );
+        }
+        let why = outline(Path::new(""), "doc.md").unwrap_err();
+        for ext in [
+            ".rs", ".py", ".js", ".ts", ".jsx", ".tsx", ".mjs", ".cjs", ".go", ".sh",
+        ] {
+            assert!(why.contains(ext), "{why}");
+        }
     }
 }
