@@ -2,18 +2,26 @@
 
 use conyard_engine::{
     overview::{Card, Overview, WorkerInfo},
-    queue::State,
+    queue::{CodeReview, State},
     waits,
 };
-use conyard_tui::view::draw;
-use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, style::Color, text::Span};
+use conyard_tui::{app::App, view::draw};
+use ratatui::{
+    Terminal,
+    backend::TestBackend,
+    buffer::Buffer,
+    crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
+    style::Color,
+    text::Span,
+};
 
-const TITLES: [&str; 6] = [
+const TITLES: [&str; 7] = [
     "Proposed",
     "Queued",
     "In progress",
     "Needs you",
-    "Review",
+    "Code review",
+    "Ready for you",
     "Done",
 ];
 
@@ -508,7 +516,8 @@ fn wide_board_shows_columns_counts_cards_step_and_time() {
         "Queued (0)",
         "In progress (2)",
         "Needs you (1)",
-        "Review (1)",
+        "Code review (0)",
+        "Ready for you (1)",
         "Done (1)",
     ] {
         assert!(text.contains(h), "{h}");
@@ -532,7 +541,7 @@ fn wide_board_shows_columns_counts_cards_step_and_time() {
     }
     assert!(!text.contains("Not wanted") && !text.contains("Stopped"));
     let row = text.lines().position(|l| l.contains("#12 P2")).unwrap();
-    assert!(text.lines().nth(row).unwrap()[52..78].contains("#12 P2"));
+    assert!(text.lines().nth(row).unwrap()[44..66].contains("#12 P2"));
 }
 
 #[test]
@@ -599,7 +608,7 @@ fn queued_cards_say_what_they_wait_for_and_clean_the_file_name() {
         workers: Vec::new(),
         broken: Vec::new(),
     };
-    let text = screen(180, 40, &data, None);
+    let text = screen(210, 40, &data, None);
     for want in [
         "waits for #69 (board.css)",
         "waits for issue #166",
@@ -630,7 +639,7 @@ fn selected_card_is_marked_and_narrow_shows_its_column() {
     for (w, h) in [(160, 40), (80, 24)] {
         let text = screen(w, h, &data, Some(30));
         let shown = TITLES.iter().filter(|t| text.contains(**t)).count();
-        assert_eq!(shown, if w < 100 { 1 } else { 6 });
+        assert_eq!(shown, if w < 100 { 1 } else { 7 });
         assert!(text.contains("Needs you (1)") && text.contains("> ○ #30 P1"));
         assert!(
             text.contains('┌') && text.contains('┐') && text.contains('└') && text.contains('┘')
@@ -685,6 +694,7 @@ fn state_colors_and_dots_follow_ui_md() {
         (3, Color::Yellow),
         (4, Color::Green),
         (5, Color::Green),
+        (6, Color::Green),
     ];
     for (i, color) in titles {
         let (x, y) = cell_at(&b, TITLES[*i]);
@@ -777,4 +787,72 @@ fn broken_main_branch_appears_under_the_worker_line_in_amber() {
     assert!(two.contains("other fails"), "{two}");
     assert!(two.contains("Proposed (0)"), "{two}");
     assert!(two.lines().all(|l| l.chars().all(|c| !c.is_control())));
+}
+
+/// A worker that only reviews, switched on.
+fn reviewer(state: &'static str) -> WorkerInfo {
+    WorkerInfo {
+        reviews_only: true,
+        ..worker_kind("reviewer", true, false, state, None)
+    }
+}
+
+fn waiting_review(id: i64) -> Card {
+    Card {
+        code_review: Some(CodeReview::Waiting),
+        ..card(id, State::Review, "Check the diff")
+    }
+}
+
+#[test]
+fn code_review_column_appears_only_with_a_reviewer() {
+    let with = Overview {
+        cards: vec![waiting_review(20)],
+        workers: vec![reviewer("idle")],
+        broken: Vec::new(),
+    };
+    let text = screen(160, 20, &with, None);
+    assert!(text.contains("Code review (1)") && text.contains("Ready for you (0)"));
+    assert!(text.contains("#20 P0"));
+    let without = Overview {
+        workers: Vec::new(),
+        ..with
+    };
+    let text = screen(160, 20, &without, None);
+    assert!(text.contains("Code review (0)") && text.contains("Ready for you (1)"));
+}
+
+#[test]
+fn a_read_card_moves_to_ready_for_you_and_keeps_selection() {
+    let mut data = Overview {
+        cards: vec![waiting_review(20)],
+        workers: vec![reviewer("idle")],
+        broken: Vec::new(),
+    };
+    let mut app = App::default();
+    app.sync(&data);
+    assert_eq!(app.selected, Some(20));
+    data.cards[0].code_review = Some(CodeReview::Read(None));
+    app.sync(&data);
+    assert_eq!(app.selected, Some(20));
+    let text = screen(160, 20, &data, app.selected);
+    assert!(text.contains("Code review (0)") && text.contains("Ready for you (1)"));
+    assert!(text.contains("> ○ #20 P0"), "{text}");
+}
+
+#[test]
+fn right_from_needs_you_reaches_code_review() {
+    let data = Overview {
+        cards: vec![
+            card(10, State::NeedsYou, "Pick a branch"),
+            waiting_review(20),
+        ],
+        workers: vec![reviewer("idle")],
+        broken: Vec::new(),
+    };
+    let mut app = App::default();
+    app.sync(&data);
+    assert_eq!(app.selected, Some(10));
+    assert!(!app.key(&data, KeyEvent::new(KeyCode::Right, KeyModifiers::NONE)));
+    assert_eq!(app.selected, Some(20));
 }

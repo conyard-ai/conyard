@@ -13,22 +13,24 @@ use ratatui::{
     widgets::{Block, Borders, Clear, Paragraph},
 };
 
-const TITLES: [&str; 6] = [
+const TITLES: [&str; 7] = [
     "Proposed",
     "Queued",
     "In progress",
     "Needs you",
-    "Review",
+    "Code review",
+    "Ready for you",
     "Done",
 ];
 const AMBER: Style = Style::new().fg(Color::Yellow);
 
 /// The states of the columns, in TITLES order.
-const TITLE_STATES: [State; 6] = [
+const TITLE_STATES: [State; 7] = [
     State::Proposed,
     State::Queued,
     State::Running,
     State::NeedsYou,
+    State::Review,
     State::Review,
     State::Merged,
 ];
@@ -331,24 +333,30 @@ fn detail_lines(c: &Card, width: usize) -> Vec<Line<'static>> {
 }
 
 /// Columns in docs/UI.md order: priority then id, Done newest first.
-pub(crate) fn group(data: &Overview) -> [Vec<&Card>; 6] {
-    let mut groups: [Vec<&Card>; 6] = Default::default();
+pub(crate) fn group(data: &Overview) -> [Vec<&Card>; 7] {
+    let mut groups: [Vec<&Card>; 7] = Default::default();
     for c in &data.cards {
         let i = match c.state {
             State::Proposed => 0,
             State::Queued => 1,
             State::Running | State::Checking => 2,
             State::NeedsYou => 3,
-            State::Review => 4,
-            State::Merged => 5,
+            State::Review => {
+                if data.waits_for_code_review(c) {
+                    4
+                } else {
+                    5
+                }
+            }
+            State::Merged => 6,
             State::Rejected | State::Cancelled => continue,
         };
         groups[i].push(c);
     }
-    for g in &mut groups[..5] {
+    for g in &mut groups[..6] {
         g.sort_by_key(|c| (c.priority, c.id));
     }
-    groups[5].sort_by(|a, b| {
+    groups[6].sort_by(|a, b| {
         b.changed_at
             .cmp(&a.changed_at)
             .then_with(|| b.id.cmp(&a.id))
