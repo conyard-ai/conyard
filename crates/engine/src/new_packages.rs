@@ -413,7 +413,8 @@ mod tests {
         let new = "[dependencies]\np = { path = '../p', registry = 'other' }\n";
         assert_eq!(cargo(old, new).unwrap(), Added::default());
         let old = "[dependencies]\np = '1'\n";
-        for usual in USUAL {
+        let index = "https://github.com/rust-lang/crates.io-index";
+        for usual in ["crates-io", index, "sparse+https://index.crates.io/"] {
             for key in ["registry", "registry-index"] {
                 let new = format!("[dependencies]\np = {{ version = '1', {key} = '{usual}' }}\n");
                 assert_eq!(cargo(old, &new).unwrap(), Added::default(), "{new}");
