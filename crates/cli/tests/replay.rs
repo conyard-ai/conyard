@@ -143,3 +143,22 @@ fn names_exclusive_tasks_and_ones_that_could_not_start() {
     assert_eq!(fields(&out, "A")[0..2], ["5", "5"]);
     assert_eq!(fields(&out, "B")[0..2], ["5", "5"]);
 }
+
+#[test]
+fn a_task_with_one_run_that_could_not_start_is_not_named_as_one_that_never_did() {
+    let dir = tempfile::tempdir().unwrap();
+    let lines = [
+        row("A", 1, 1, 10, 100, 2, 'f'),
+        row("B", 1, 1, 10, 100, 2, 'f'),
+        row("B", 1, 2, 0, 0, 0, 'x'),
+        row("B", 2, 1, 0, 0, 0, 'x'),
+    ];
+    write_results(dir.path(), &lines);
+    let folder = dir.path().to_str().unwrap();
+    let out = report(&["report", "--compare", "A", "B", "--results", folder]);
+    assert!(out.contains("Could not start: B 2\n"), "{out}");
+    assert!(
+        out.contains("B: 1 runs of other tasks could not start"),
+        "{out}"
+    );
+}

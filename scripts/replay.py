@@ -225,9 +225,15 @@ def compare(args):
         only = sorted(started[label] - started[other])
         if only:
             print(f"Only {label}: {', '.join(map(str, only))}")
-    broken = sorted({(r["label"], r["task"]) for label in (a, b) for r in by_label[label] if r.get("broken")})
-    if broken:
-        print("Could not start: " + ", ".join(f"{label} {task}" for label, task in broken))
+    for label in (a, b):
+        tasks = [r["task"] for r in by_label[label] if r.get("broken")]
+        never = sorted(set(tasks) - started[label])
+        if never:
+            print(f"Could not start: {label} {', '.join(map(str, never))}")
+        # The task has other runs, and only those count.
+        some = sum(task in started[label] for task in tasks)
+        if some:
+            print(f"{label}: {some} runs of other tasks could not start and are left out")
     if len(common) < 5:
         print("Fewer than five common tasks: these numbers decide nothing.")
 
