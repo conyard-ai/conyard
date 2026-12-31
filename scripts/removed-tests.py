@@ -14,12 +14,33 @@ from collections import Counter
 from pathlib import Path
 
 TEST = re.compile(r"#\[\s*test\s*\]")
-BLANK = re.compile(r"(?:\s+|//[^\n]*)*")
-COMMENT = re.compile(r"/\*.*?\*/", re.S)
+BLANK = re.compile(r"\s*")
 FN = re.compile(
     r"(?:(?:pub(?:\([^)]*\))?|async|const|unsafe|extern(?:\s+\"[^\"]*\")?)\s+)*"
-    r"fn\s+([A-Za-z_]\w*)"
+    r"fn\s+(?:r#)?([^\W\d]\w*)"
 )
+
+
+def without_comments(text):
+    """Blanks comments; block comments may hold others. A `//` inside a text ends its line too."""
+    out, at = [], 0
+    while at < len(text):
+        if text.startswith("//", at):
+            at = text.find("\n", at)
+            if at < 0:
+                break
+        elif text.startswith("/*", at):
+            depth, at = 1, at + 2
+            while at < len(text) and depth:
+                pair = text[at : at + 2]
+                delta = (pair == "/*") - (pair == "*/")
+                depth += delta
+                at += 2 if delta else 1
+            out.append(" ")
+        else:
+            out.append(text[at])
+            at += 1
+    return "".join(out)
 
 
 def after_attributes(text, at):
@@ -41,7 +62,7 @@ def tests(root, files):
     found = []
     for path in files:
         try:
-            text = COMMENT.sub(" ", path.read_text(errors="replace"))
+            text = without_comments(path.read_text(errors="replace"))
         except OSError as error:
             fail(f"Cannot read {path}: {error.strerror}")
         for test in TEST.finditer(text):
