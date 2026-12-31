@@ -18,6 +18,17 @@ Check the tools, the locks and one tiny live call per approved worker.
 conyard doctor
 ```
 
+### conyard health
+
+Show the health of Conyard with one line on top: the problems first, then what
+could not be checked, with the next step in the line below when there is one.
+`--all` also shows what is fine. The exit code is 0 when all is well, 1 when
+there is a problem or something could not be checked.
+```sh
+conyard health
+conyard health --all
+```
+
 ### conyard worker
 
 Show one approved worker from `settings.toml`: whether it is on, its end date and

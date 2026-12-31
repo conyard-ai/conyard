@@ -31,6 +31,8 @@ pub const MAX_SILENCE_S: u64 = 20 * 60;
 pub const MAX_PROVEN_WITHOUT_PR_S: u64 = 30 * 60;
 /// Fewest bytes that may be free on the disk.
 pub const MIN_FREE_BYTES: u64 = 5 * 1024 * 1024 * 1024;
+/// The part that is named when settings or limits cannot be read.
+const WORKERS: &str = "The state of the workers";
 /// One gigabyte, for the words shown to a person.
 const GB: u64 = 1024 * 1024 * 1024;
 
@@ -157,6 +159,10 @@ pub fn lines(facts: &Facts) -> Vec<Line> {
             "Run: conyard web",
         )),
     }
+    // Also when the settings were lost: then nothing can work, and silence would hide it.
+    if facts.workers.is_empty() && !facts.unread.contains(&WORKERS) {
+        out.push(problem("No worker is approved", "Run: conyard setup"));
+    }
     for w in &facts.workers {
         if w.off || w.resting {
             continue;
@@ -257,11 +263,18 @@ fn gather_with(conyard_home: &Path, started: impl Fn(u32) -> Option<String>) -> 
         .unwrap_or(0);
     let mut unread = Vec::new();
     let queue = Queue::open_read_only(conyard_home);
-    let limits = queue.as_ref().ok().and_then(|q| q.all_limits().ok());
+    // Before the first task there is no database yet. That is nothing to worry about.
+    let new = fs::symlink_metadata(conyard_home.join("conyard.db"))
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    let limits = match &queue {
+        _ if new => Some(Vec::new()),
+        Ok(q) => q.all_limits().ok(),
+        Err(_) => None,
+    };
     let workers = match (read_settings(conyard_home), limits) {
         (Some(settings), Some(limits)) => workers(settings, limits, now),
         _ => {
-            unread.push("The state of the workers");
+            unread.push(WORKERS);
             Vec::new()
         }
     };
@@ -269,7 +282,7 @@ fn gather_with(conyard_home: &Path, started: impl Fn(u32) -> Option<String>) -> 
     let readable = queue
         .as_ref()
         .is_ok_and(|q| q.summaries().is_ok() && q.tasks().is_ok());
-    if !readable {
+    if !readable && !new {
         unread.push("The tasks");
     }
     Facts {
@@ -334,8 +347,12 @@ fn workers(settings: Settings, limits: Vec<(String, Limits)>, now: i64) -> Vec<W
 }
 
 fn read_settings(conyard_home: &Path) -> Option<Settings> {
-    let text = fs::read_to_string(conyard_home.join("settings.toml")).ok()?;
-    toml::from_str(&text).ok()
+    match fs::read_to_string(conyard_home.join("settings.toml")) {
+        Ok(text) => toml::from_str(&text).ok(),
+        // Nobody has approved a worker yet.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Settings::default()),
+        Err(_) => None,
+    }
 }
 
 fn tasks(conyard_home: &Path, now: i64) -> Vec<Task> {
@@ -436,7 +453,11 @@ mod tests {
     fn facts() -> Facts {
         Facts {
             programs: vec![program(Kind::Web, None)],
-            workers: vec![],
+            // Switched off, so it needs no program and gets no line.
+            workers: vec![Worker {
+                off: true,
+                ..worker("off")
+            }],
             tasks: vec![],
             free_bytes: Some(MIN_FREE_BYTES),
             github: Some(true),
@@ -489,6 +510,16 @@ mod tests {
         assert!(got.iter().all(|l| l.mark == Mark::Fine));
         assert!(find(&got, "board (web)").unwrap().what.contains("10 s"));
         assert_eq!(top(&got), fine("All is well"));
+    }
+
+    #[test]
+    fn without_an_approved_worker_nothing_can_work() {
+        let mut f = facts();
+        f.workers.clear();
+        let next = Some("Run: conyard setup");
+        check(&lines(&f), "No worker is approved", Mark::Problem, next);
+        f.unread.push(WORKERS);
+        assert!(find(&lines(&f), "No worker is approved").is_none());
     }
 
     #[test]
@@ -781,6 +812,15 @@ mod tests {
         cannot_check(&got, "The tasks");
         cannot_check(&got, "The state of the workers");
         assert_ne!(top(&got).mark, Mark::Fine);
+    }
+
+    #[test]
+    fn a_new_home_has_nothing_that_could_not_be_checked() {
+        let home = tempfile::tempdir().unwrap();
+        let facts = gather_with(home.path(), |_| None);
+        assert!(facts.unread.is_empty(), "{:?}", facts.unread);
+        assert!(facts.workers.is_empty() && facts.tasks.is_empty());
+        assert!(!home.path().join("conyard.db").exists(), "it only reads");
     }
 
     #[test]

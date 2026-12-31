@@ -116,6 +116,7 @@ fn fixture() -> overview::Overview {
                 tasks: Vec::new(),
             },
         ],
+        broken: Vec::new(),
     }
 }
 
@@ -152,6 +153,7 @@ fn done_with_five_tasks_keeps_them_all_visible() {
     let data = overview::Overview {
         cards: (10..15).map(|id| card(id, queue::State::Merged)).collect(),
         workers: Vec::new(),
+        broken: Vec::new(),
     };
     let html = board::page(&data).unwrap();
     let done = column_html(&html, "done");
@@ -170,6 +172,7 @@ fn done_counts_every_merged_task_and_notes_those_in_the_archive() {
     let html = board::page(&overview::Overview {
         cards,
         workers: Vec::new(),
+        broken: Vec::new(),
     })
     .unwrap();
     let done = column_html(&html, "done");
@@ -184,6 +187,7 @@ fn done_counts_every_merged_task_and_notes_those_in_the_archive() {
     let few = overview::Overview {
         cards: (10..13).map(|id| card(id, queue::State::Merged)).collect(),
         workers: Vec::new(),
+        broken: Vec::new(),
     };
     let html = board::page(&few).unwrap();
     let done = column_html(&html, "done");
@@ -198,6 +202,7 @@ fn done_with_six_tasks_folds_the_oldest_away() {
     let data = overview::Overview {
         cards: (10..16).map(|id| card(id, queue::State::Merged)).collect(),
         workers: Vec::new(),
+        broken: Vec::new(),
     };
     let html = board::page(&data).unwrap();
     let done = column_html(&html, "done");
@@ -218,6 +223,7 @@ fn other_columns_keep_every_card_and_no_fold() {
     let data = overview::Overview {
         cards: (20..26).map(|id| card(id, queue::State::Queued)).collect(),
         workers: Vec::new(),
+        broken: Vec::new(),
     };
     let html = board::page(&data).unwrap();
     let queued = column_html(&html, "queued");
@@ -544,6 +550,7 @@ fn cards_show_a_state_dot_beside_their_number() {
     let one = overview::Overview {
         cards: vec![card(312, queue::State::Checking)],
         workers: Vec::new(),
+        broken: Vec::new(),
     };
     let html = board::page(&one).unwrap();
     assert!(html.contains(live), "{html}");
@@ -671,7 +678,7 @@ fn a_postponed_queued_card_shows_why_it_waits_and_when_it_goes_on() {
         .unwrap()
         .unwrap();
     let until = 14 * 3600 + 32 * 60;
-    q.postpone(&claim, "Connection lost", until, None, None, None)
+    q.postpone(&claim, "Connection lost", until, None, None, None, true)
         .unwrap();
     drop(q);
 
@@ -718,6 +725,7 @@ fn queued_cards_say_what_they_wait_for_and_escape_the_file_name() {
     let html = board::page(&overview::Overview {
         cards: vec![held, after, free, running, unsafe_card, postponed],
         workers: Vec::new(),
+        broken: Vec::new(),
     })
     .unwrap();
     assert!(card_html(&html, 71).contains("waits for #70 (board.css)"));
@@ -788,6 +796,7 @@ fn every_card_carries_data_area_even_without_one() {
     let mut data = overview::Overview {
         cards: vec![card(1, queue::State::Queued), card(2, queue::State::Queued)],
         workers: Vec::new(),
+        broken: Vec::new(),
     };
     set_labels(&mut data.cards[0], &["area: web", "P1"]);
     let html = board::page(&data).unwrap();
@@ -1008,6 +1017,7 @@ fn the_strip_groups_workers_by_origin_and_has_no_legend() {
         let data = overview::Overview {
             cards: Vec::new(),
             workers,
+            broken: Vec::new(),
         };
         let html = board::page(&data).unwrap();
         let live = board::live(&data).unwrap();
@@ -1026,6 +1036,7 @@ fn the_strip_groups_workers_by_origin_and_has_no_legend() {
     let only_own = overview::Overview {
         cards: Vec::new(),
         workers: vec![info("own-w", true), info("own-2", true)],
+        broken: Vec::new(),
     };
     let html = board::page(&only_own).unwrap();
     assert_eq!(html.matches(own_heading).count(), 1, "{html}");
@@ -1036,6 +1047,7 @@ fn the_strip_groups_workers_by_origin_and_has_no_legend() {
     let only_other = overview::Overview {
         cards: Vec::new(),
         workers: vec![info("other-w", false)],
+        broken: Vec::new(),
     };
     let html = board::page(&only_other).unwrap();
     assert_eq!(html.matches(other_heading).count(), 1, "{html}");
@@ -1056,6 +1068,7 @@ fn the_quiet_strip_line_says_why_no_worker_is_working() {
     let data = overview::Overview {
         cards: reviews.clone(),
         workers: Vec::new(),
+        broken: Vec::new(),
     };
     let reason =
         "<p class=\"worker-strip__quiet\">No worker is working: 3 results wait for your review</p>";
@@ -1065,6 +1078,7 @@ fn the_quiet_strip_line_says_why_no_worker_is_working() {
     let none = overview::Overview {
         cards: Vec::new(),
         workers: Vec::new(),
+        broken: Vec::new(),
     };
     let empty =
         "<p class=\"worker-strip__quiet\">No worker is working: No task is ready to start</p>";
@@ -1075,6 +1089,7 @@ fn the_quiet_strip_line_says_why_no_worker_is_working() {
     let unknown = overview::Overview {
         cards: reviews.clone(),
         workers: Vec::new(),
+        broken: Vec::new(),
     };
     let bare = "<p class=\"worker-strip__quiet\">No worker is working</p>";
     assert!(quiet(&unknown).contains(bare), "{}", quiet(&unknown));
@@ -1090,6 +1105,7 @@ fn the_quiet_strip_line_says_why_no_worker_is_working() {
             state: "working",
             tasks: vec![310],
         }],
+        broken: Vec::new(),
     };
     let html = quiet(&running);
     assert!(!html.contains("No worker is working"), "{html}");
@@ -1103,6 +1119,7 @@ fn the_quiet_strip_line_says_why_no_worker_is_working() {
 fn the_strip_shows_each_workers_effort_next_to_its_tier() {
     let data = overview::Overview {
         cards: Vec::new(),
+        broken: Vec::new(),
         workers: vec![
             overview::WorkerInfo {
                 name: "thinking-w".into(),
@@ -1150,6 +1167,7 @@ fn an_off_worker_appears_in_the_closed_line_as_off() {
     let data = overview::Overview {
         cards: Vec::new(),
         workers: vec![info("idle-w", "idle"), info("off-w", "off")],
+        broken: Vec::new(),
     };
     let summary =
         "<summary><span class=\"visually-hidden\">Other workers: </span>1 idle, 1 off</summary>";
@@ -1180,6 +1198,7 @@ fn a_resting_worker_appears_in_the_closed_line_as_cooling_down() {
             info("resting-w", "cooling down"),
             info("off-w", "off"),
         ],
+        broken: Vec::new(),
     };
     let summary = "<summary><span class=\"visually-hidden\">Other workers: </span>1 idle, 1 cooling down, 1 off</summary>";
     let html = board::page(&data).unwrap();
@@ -1193,4 +1212,34 @@ fn a_resting_worker_appears_in_the_closed_line_as_cooling_down() {
             "{page}"
         );
     }
+}
+
+#[test]
+fn broken_main_branches_are_shown_above_the_columns_on_page_and_live() {
+    let mut data = fixture();
+    let all = board::page(&data).unwrap();
+    assert!(!all.contains("broken-base"));
+    assert!(all.contains(&board::live(&data).unwrap()));
+
+    data.broken = vec![
+        "The main branch of demo-shop fails its checks at abcdef12: error: test failed".into(),
+    ];
+    let one = board::page(&data).unwrap();
+    assert_eq!(one.matches("The main branch of ").count(), 1, "{one}");
+    assert!(
+        one.contains(
+            "The main branch of demo-shop fails its checks at abcdef12: error: test failed"
+        )
+    );
+    assert!(one.find("broken-base").unwrap() < one.find("data-column=\"proposed\"").unwrap());
+    let live = board::live(&data).unwrap();
+    assert!(live.contains("demo-shop fails its checks") && one.contains(&live));
+
+    data.broken
+        .push("The main branch of <repo> fails its checks at 9999aaaa: cargo test failed".into());
+    let two = board::page(&data).unwrap();
+    assert_eq!(two.matches("The main branch of ").count(), 2, "{two}");
+    assert!(two.contains("&#60;repo&#62;") && !two.contains("<repo>"));
+    let live = board::live(&data).unwrap();
+    assert!(live.contains("&#60;repo&#62; fails its checks") && two.contains(&live));
 }

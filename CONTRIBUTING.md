@@ -81,7 +81,7 @@ Split larger work into tasks that build on each other. Name every file, and say 
 | Label | Meaning | When |
 |---|---|---|
 | `P0` | A wrong verdict, a security hole, lost data, or something that blocks everything else | Now, before other work |
-| `P1` | Needed before the current milestone is usable | Next |
+| `P1` | Needed before the current version keeps its promise | Next |
 | `P2` | Planned, blocks nothing | After P1 |
 | `P3` | A good idea without a date | Later |
 
@@ -105,5 +105,5 @@ Every issue has exactly one of these. `idea` marks something not decided yet, an
 To sort a new issue:
 
 1. Pick exactly one priority label.
-2. Pick one `area:` label and one milestone.
+2. Pick one `area:` label and one milestone. The versions `0.1` and `0.2` are milestones too: an issue goes there only when the promise of that version fails without it, and the owner agrees. Everything else gets one of `M2` to `M11`, by its part of Conyard. The promises and `M2` to `M6` are in [section 13 of the plan](docs/PLAN.md#13-versions-and-milestones), `M7` to `M11` on the [milestones page](https://github.com/conyard-ai/conyard/milestones).
 3. If the work needs more than one pull request, split it into issues first.

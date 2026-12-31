@@ -12,6 +12,7 @@ use crate::{
     refusal::Refusal,
     runner::{Progress, Stop, is_over},
     secrets::Secrets,
+    usage,
 };
 use serde_json::{Value, json};
 use std::{
@@ -144,7 +145,13 @@ impl Own<'_> {
             if is_over(start.elapsed(), waited() - waited_before, self.time_limit) {
                 return Ok(out_of_time(passed));
             }
-            shorten(&mut self.talk.borrow_mut(), self.room);
+            if let Some(short) = shorten(&mut self.talk.borrow_mut(), self.room) {
+                self.log(
+                    "shortened",
+                    json!({"replaced": short.replaced, "before": short.before, "after": short.after}),
+                    progress,
+                )?;
+            }
             let body = talk::request(&self.model, &self.talk.borrow(), &tools, self.answer_tokens);
             let answer = match self.ask_patiently(&body, &left, progress)? {
                 Ok(answer) => answer,
@@ -255,6 +262,14 @@ impl Own<'_> {
             let pause = pause.filter(|p| again && *p < most);
             let Some(pause) = pause else {
                 progress.refusal = Some(failure.refusal);
+                progress.resets_at = if failure.refusal == Refusal::UsedUp {
+                    let now = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs() as i64);
+                    usage::left(&failure.headers, now).resets_at
+                } else {
+                    None
+                };
                 return Ok(Err(Stop::Crash(self.secrets.hide(&failure.why))));
             };
             let start = Instant::now();
@@ -503,16 +518,27 @@ fn size(m: &Message) -> usize {
     }
 }
 
+/// What was replaced when a conversation was shortened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Shortened {
+    replaced: usize,
+    before: usize,
+    after: usize,
+}
+
 /// Makes room once the conversation is longer than `room`: until half of it is free, because the
 /// provider has to read everything again after each change. First goes old thinking, then what
 /// was searched, and only then what was read of files, always the oldest first. The newest result
 /// of a check stays whatever its age, so what is known of the checks is never lost; older ones go
-/// like searches. A note says what stood there, so the agent knows what it has seen.
-fn shorten(talk: &mut [Message], room: usize) {
+/// like searches. A note says what stood there, so the agent knows what it has seen. Returns how
+/// many answers were replaced and the length of the conversation before and after.
+fn shorten(talk: &mut [Message], room: usize) -> Option<Shortened> {
     let mut total: usize = talk.iter().map(size).sum();
+    let before = total;
     if total <= room {
-        return;
+        return None;
     }
+    let mut replaced = 0;
     let old = talk.len().saturating_sub(FRESH);
     // The call of each result. The newest call with that id counts, as ids may come again.
     let mut asked: Vec<Option<(String, String)>> = vec![None; talk.len()];
@@ -532,15 +558,19 @@ fn shorten(talk: &mut [Message], room: usize) {
             _ => {}
         }
     }
-    for round in ["thinking", "searched", "read"] {
+    'rounds: for round in ["thinking", "searched", "read"] {
         for (at, (message, call)) in talk[..old].iter_mut().zip(&asked).enumerate() {
             if total <= room / 2 {
-                return;
+                break 'rounds;
             }
             let before = size(message);
             let is_read = call.as_ref().is_some_and(|(name, _)| name == "read");
             match message {
-                Message::Assistant { thinking, .. } if round == "thinking" => *thinking = None,
+                Message::Assistant { thinking, .. } if round == "thinking" => {
+                    if thinking.take().is_some() {
+                        replaced += 1;
+                    }
+                }
                 Message::Tool { result, .. }
                     if round != "thinking"
                         && Some(at) != last_check
@@ -558,12 +588,18 @@ fn shorten(talk: &mut [Message], room: usize) {
                     *result = format!(
                         "[{name} {given}: left out to save room; ask again only if you need it]{tail}"
                     );
+                    replaced += 1;
                 }
                 _ => {}
             }
             total = total - before + size(message);
         }
     }
+    (replaced > 0).then_some(Shortened {
+        replaced,
+        before,
+        after: total,
+    })
 }
 
 #[cfg(test)]
@@ -816,10 +852,56 @@ mod tests {
             panic!("{stop:?}")
         };
         assert!(!why.contains("made-up-key"), "{why}");
-        // After the last pause the reason is kept, so that the task can wait for later.
+        // After the last pause the reason and any reset time are kept, so that the task can wait for later.
         let (stop, progress, ..) = run((0..3).map(|_| fails(Refusal::TooFast)).collect());
         assert!(matches!(stop, Stop::Crash(_)));
         assert_eq!(progress.refusal, Some(Refusal::TooFast));
+    }
+
+    #[test]
+    fn a_used_up_plan_with_retry_after_says_when_it_works_again() {
+        let now = || {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_secs() as i64
+        };
+        let before = now();
+        let used = Err(Failure {
+            refusal: Refusal::UsedUp,
+            why: "plan used up".into(),
+            headers: vec![("retry-after".into(), "60".into())],
+        });
+        let (stop, progress, ..) = run(vec![used]);
+        let after = now();
+        assert!(matches!(stop, Stop::Crash(_)));
+        assert_eq!(progress.refusal, Some(Refusal::UsedUp));
+        assert!(
+            (before + 60..=after + 60).contains(&progress.resets_at.unwrap()),
+            "{:?}",
+            progress.resets_at
+        );
+    }
+
+    #[test]
+    fn a_used_up_plan_without_a_header_has_no_reset_time() {
+        let (stop, progress, ..) = run(vec![fails(Refusal::UsedUp)]);
+        assert!(matches!(stop, Stop::Crash(_)));
+        assert_eq!(progress.refusal, Some(Refusal::UsedUp));
+        assert_eq!(progress.resets_at, None);
+    }
+
+    #[test]
+    fn another_refusal_with_retry_after_keeps_no_reset_time() {
+        let wrong = Err(Failure {
+            refusal: Refusal::WrongKey,
+            why: "refused with made-up-key".into(),
+            headers: vec![("retry-after".into(), "60".into())],
+        });
+        let (stop, progress, ..) = run(vec![wrong]);
+        assert!(matches!(stop, Stop::Crash(_)));
+        assert_eq!(progress.refusal, Some(Refusal::WrongKey));
+        assert_eq!(progress.resets_at, None);
     }
 
     #[test]
@@ -887,7 +969,7 @@ mod tests {
         (names[6], names[7]) = ("outline", "search");
         let mut talk = long_talk(&names);
         let before = talk.clone();
-        shorten(&mut talk, 13_000);
+        let _ = shorten(&mut talk, 13_000);
         assert!(talk == before, "something was left out too early");
         let left_out = |talk: &[Message]| -> Vec<usize> {
             let old = |m: &Message| matches!(m, Message::Tool { result, .. } if result.contains("left out"));
@@ -899,17 +981,58 @@ mod tests {
                 .collect()
         };
         // Down to half: what was searched first, then the oldest files. File 5 may stay.
-        shorten(&mut talk, 12_000);
+        let _ = shorten(&mut talk, 12_000);
         assert_eq!(left_out(&talk), [0, 1, 2, 3, 4, 6, 7]);
         assert!(matches!(&talk[3], Message::Tool { result, .. }
             if result.starts_with("[read {\"n\":0}: left out")));
         // The newest messages stay, also when there is no room at all.
         let mut talk = long_talk(&["read"; 6]);
-        shorten(&mut talk, 10);
+        let _ = shorten(&mut talk, 10);
         assert_eq!(left_out(&talk), [0, 1]);
         let once = talk.clone();
-        shorten(&mut talk, 10);
+        let _ = shorten(&mut talk, 10);
         assert_eq!(talk, once);
+    }
+
+    #[test]
+    fn a_shortening_reports_the_numbers() {
+        let mut talk = long_talk(&["read"; 12]);
+        let before: usize = talk.iter().map(size).sum();
+        let short = shorten(&mut talk, 12_000).unwrap();
+        assert_eq!(short.replaced, 7);
+        assert_eq!(short.before, before);
+        assert_eq!(short.after, talk.iter().map(size).sum::<usize>());
+        assert!(short.after < short.before);
+    }
+
+    #[test]
+    fn a_short_conversation_is_not_shortened() {
+        let mut talk = long_talk(&["read"; 3]);
+        assert_eq!(shorten(&mut talk, 100_000), None);
+    }
+
+    #[test]
+    fn a_shortening_is_logged_once_without_the_conversation() {
+        let mut first = calls("read", json!({"path": "a"})).unwrap();
+        first["choices"][0]["message"]["reasoning_content"] = json!("t".repeat(100_100));
+        let mut answers: Vec<Result<Value, Failure>> = vec![Ok(first)];
+        answers.extend((1..5).map(|i| calls("read", json!({"path": format!("f{i}")}))));
+        answers.push(says("done"));
+        let (stop, progress, _, log) = run(answers);
+        assert_eq!(progress.unknown_events, 0);
+        assert_eq!(stop, Stop::Finished);
+        let lines: Vec<Value> = log
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let short: Vec<&Value> = lines.iter().filter(|e| e["type"] == "shortened").collect();
+        assert_eq!(short.len(), 1, "{log}");
+        assert_eq!(
+            short[0]["part"],
+            json!({"replaced": 1, "before": 100_573, "after": 473})
+        );
+        assert_eq!(short[0]["part"].as_object().unwrap().len(), 3);
+        assert!(!short[0].to_string().contains(&"t".repeat(100)));
     }
 
     fn left_out(talk: &[Message]) -> Vec<usize> {
@@ -930,11 +1053,11 @@ mod tests {
         names[0] = CHECK;
         let mut talk = long_talk(&names);
         let full = format!("{:0>1000}", 0);
-        shorten(&mut talk, 12_000);
+        let _ = shorten(&mut talk, 12_000);
         assert_eq!(left_out(&talk), [1, 2, 3, 4, 5, 6, 7]);
         assert!(matches!(&talk[3], Message::Tool { result, .. } if result == &full));
         assert_eq!(known(&talk).last, Some((false, full.clone())));
-        shorten(&mut talk, 10);
+        let _ = shorten(&mut talk, 10);
         assert!(matches!(&talk[3], Message::Tool { result, .. } if result == &full));
         assert_eq!(known(&talk).last, Some((false, full)));
     }
@@ -946,7 +1069,7 @@ mod tests {
         names[2] = CHECK;
         let mut talk = long_talk(&names);
         let newest = format!("{:0>1000}", 2);
-        shorten(&mut talk, 5_000);
+        let _ = shorten(&mut talk, 5_000);
         assert_eq!(left_out(&talk), [0, 1, 3]);
         assert!(matches!(&talk[3], Message::Tool { result, .. }
             if result.starts_with("[check {\"n\":0}: left out")));
@@ -959,7 +1082,7 @@ mod tests {
         let mut names = ["read"; 8];
         (names[0], names[7]) = (CHECK, CHECK);
         let mut talk = long_talk(&names);
-        shorten(&mut talk, 10);
+        let _ = shorten(&mut talk, 10);
         assert_eq!(left_out(&talk), [0, 1, 2, 3]);
         assert_eq!(known(&talk).last, Some((false, format!("{:0>1000}", 7))));
     }
@@ -978,7 +1101,7 @@ mod tests {
             "read",
         ];
         let mut talk = long_talk(&names);
-        shorten(&mut talk, 5_000);
+        let _ = shorten(&mut talk, 5_000);
         assert_eq!(left_out(&talk), [0, 1, 2, 3]);
         let cut = "n".repeat(NOTE_NAME);
         let note =
@@ -1241,7 +1364,7 @@ mod tests {
             thinking: reply.thinking,
         });
         talk.extend((0..FRESH).map(|_| Message::User("u".into())));
-        shorten(&mut talk, 600);
+        let _ = shorten(&mut talk, 600);
         assert!(matches!(
             &talk[1],
             Message::Assistant {
@@ -1249,7 +1372,7 @@ mod tests {
                 ..
             }
         ));
-        shorten(&mut talk, 400);
+        let _ = shorten(&mut talk, 400);
         assert!(matches!(&talk[1], Message::Assistant { thinking: None, text, .. } if text == "x"));
     }
 

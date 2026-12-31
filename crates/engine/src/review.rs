@@ -135,23 +135,51 @@ fn may_try(last: Option<(u32, Duration)>) -> bool {
     last.is_none_or(|(tries, ago)| tries < 3 && ago > Duration::from_secs(600))
 }
 
-/// Open pull requests with the label whose newest commit was not reviewed yet.
+/// Open pull requests with the label whose newest commit was not reviewed yet, in the order
+/// in which they are read.
 fn waiting(root: &Path) -> Result<Vec<(u64, String)>, String> {
     let fields = "number,headRefOid";
     let args = ["pr", "list", "--label", LABEL, "--json", fields];
-    let text = tool("gh", &args, root)?;
-    let all: Vec<serde_json::Value> =
-        serde_json::from_str(&text).map_err(|_| "GitHub's answer is not readable")?;
     let mut open = Vec::new();
-    for pr in all {
-        let (Some(n), Some(commit)) = (pr["number"].as_u64(), pr["headRefOid"].as_str()) else {
-            continue;
-        };
-        if !reviewed(root, n, commit)? {
-            open.push((n, commit.to_string()));
+    for (n, commit) in oldest_first(&tool("gh", &args, root)?)? {
+        if !reviewed(root, n, &commit)? {
+            open.push((n, commit));
         }
     }
     Ok(open)
+}
+
+/// GitHub lists the newest first. The oldest one waits longest and holds back the tasks that
+/// need its files, so it is read first. Pure: no files, no network.
+fn oldest_first(json: &str) -> Result<Vec<(u64, String)>, String> {
+    let all: Vec<serde_json::Value> =
+        serde_json::from_str(json).map_err(|_| "GitHub's answer is not readable")?;
+    let mut open: Vec<(u64, String)> = (all.iter())
+        .filter_map(|pr| Some((pr["number"].as_u64()?, pr["headRefOid"].as_str()?.into())))
+        .collect();
+    open.sort();
+    Ok(open)
+}
+
+/// Whether somebody pushed a newer commit while this one was read. When GitHub cannot be
+/// asked, the reading goes on, because it may still be the newest.
+fn replaced(root: &Path, number: &str, commit: &str) -> bool {
+    let args = [
+        "pr",
+        "view",
+        number,
+        "--json",
+        "headRefOid",
+        "-q",
+        ".headRefOid",
+    ];
+    tool("gh", &args, root).is_ok_and(|newest| is_other_commit(&newest, commit))
+}
+
+/// Pure: no files, no network.
+fn is_other_commit(newest: &str, commit: &str) -> bool {
+    let newest = newest.trim();
+    !newest.is_empty() && newest != commit
 }
 
 /// Names the commit that was read and, when all of it was read, the number of findings.
@@ -282,6 +310,10 @@ fn review(
         let answer = reader.ask(&prompt(&pr, part, i + 1, of, no_tools))?;
         summaries.push(answer.summary);
         findings.extend(answer.findings);
+        // Nobody needs the rest, and nothing is posted for a commit that is not the newest.
+        if replaced(root, &n, &commit) {
+            return Err("it got a newer commit meanwhile, which is read next".into());
+        }
     }
     let changed: Vec<&str> = names.lines().collect();
     let (kept, dropped) = sound(&findings, &changed, &ws.files, rules.findings);
@@ -757,6 +789,20 @@ mod tests {
         let forged = format!("x\nme {TITLE}\n{ours}\n");
         assert!(!has_ours(&json("mallory", &forged), "me", "abc").unwrap());
         assert!(has_ours("{}", "me", "abc").is_err());
+    }
+
+    #[test]
+    fn the_oldest_pull_request_is_read_first() {
+        let json = r#"[{"number":12,"headRefOid":"c"},{"number":3,"headRefOid":"a"},{"number":7}]"#;
+        let order = oldest_first(json).unwrap();
+        assert_eq!(order, [(3, "a".into()), (12, "c".into())]);
+        assert!(oldest_first("no list").is_err());
+    }
+
+    #[test]
+    fn a_reading_ends_only_when_another_commit_is_known() {
+        assert!(is_other_commit("def\n", "abc"));
+        assert!(!is_other_commit("abc\n", "abc") && !is_other_commit("", "abc"));
     }
 
     #[test]

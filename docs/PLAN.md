@@ -6,7 +6,7 @@ Conyard takes a coding task, gives it to the cheapest model likely to finish it,
 
 ## 1. What success means
 
-Measured on 20 real tasks from the user's own projects, against plain Claude Code with subagents:
+Measured on 20 real tasks from real projects, against plain Claude Code with subagents:
 
 | Measure | Target |
 |---|---|
@@ -23,7 +23,7 @@ Expect the saving to come from cheaper workers and lean launches, not from escal
 
 ## 2. Shape
 
-One Rust binary, one SQLite file, one home folder (`~/.conyard`) for this Mac, and one `.conyard/` folder inside each project (section 5). No Docker, Postgres, Redis or Node build.
+One Rust binary, one SQLite file, one home folder (`~/.conyard`) for this computer, and one `.conyard/` folder inside each project (section 5). No Docker, Postgres, Redis or Node build.
 
 ```text
  CLI  ─┐                         ┌─ claude   (small and strong hosted)
@@ -97,7 +97,7 @@ A user may add keys of model providers for temporary workers (#212).
 
 ## 5. Project folder
 
-Every project carries its own `.conyard/` folder in its git, so the project can move to another machine or be imported later and any agent has what it needs. Nothing in it may depend on this Mac: no absolute paths, logins or secrets.
+Every project carries its own `.conyard/` folder in its git, so the project can move to another machine or be imported later and any agent has what it needs. Nothing in it may depend on this computer: no absolute paths, logins or secrets.
 
 | Part | Holds |
 |---|---|
@@ -126,7 +126,7 @@ keep_builds = ["target"]           # optional: stays between the checks an agent
 
 - **`conyard init`** detects languages, tests and checks without AI. Then one approved cheap model drafts `map.md` and `strategy.md`, and the user approves the result: **planned** (#50), no part of it drafts these files today.
 - **Importing:** a folder that comes with a project is untrusted, since its checks are commands and its notes go into prompts. Conyard shows the checks and privacy setting and does nothing until the user enables the project. A changed `project.toml` needs approval again (`conyard enable`).
-- **Approved models and usage limits live in `~/.conyard/settings.toml`**, on this Mac. A project may narrow them, never widen them.
+- **Approved models and usage limits live in `~/.conyard/settings.toml`**, on this computer. A project may narrow them, never widen them.
 - **Task package:** each task gets only the parts that match its `paths` and `kind`, with a size limit, never the whole folder.
 - **Learning:** an agent may only suggest a finding, in its final answer. Conyard scans it for secrets, checks that the named files exist, and adds it as a suggestion. It counts only once the user accepts it.
 - **Stale:** each finding stores the hashes of the files it rests on. When they change, it is marked stale and left out of task packages until checked.
@@ -157,10 +157,10 @@ When the limits leave no worker, `can_wait` tasks wait for the window to reset. 
 
 - Two tasks in one project run together only if their `paths` do not overlap. A result that waits for review holds its files too, because a second change would start from old code. `conyard work --watch --publish` asks GitHub every minute and goes on after a merge.
 - Escalate only on hard signals: failed check, empty diff, timeout, loop. Never on model opinion or step count.
-- A model the CLI lists may still refuse: DeepSeek V4 Pro was listed but blocked by the account's region setting. So each approved worker must pass a tiny live test before it gets work.
-- Claude reports its 5-hour and weekly use in every run (`rate_limit_event`), so rule 4 uses real numbers. The hosted plan reported a cost of 0 in our runs, so its percentage is an estimate: tokens we count against an allowance set in `settings.toml`, corrected when a limit error arrives.
+- A provider can list a model and still refuse it, for example because of an account's region setting. So each approved worker must pass a tiny live test before it gets work.
+- Claude reports its 5-hour and weekly use in every run (`rate_limit_event`), so rule 4 uses real numbers. A provider that reports no usage gets an estimate from counted tokens and an allowance set in `settings.toml`, corrected when a limit error arrives.
 - Until the router exists (M3), the first OpenCode worker in `settings.toml` does the work, and a local one that does not answer is skipped. Its address and login go into the CLI's private folder, never between the project's files.
-- The local machine counts as busy while it does other heavy work. Conyard never starts the local model server by itself. The local machine only serves the model; the agent, the files and the checks stay on the Mac, so no Linux sandbox is needed.
+- The local machine counts as busy while it does other heavy work. Conyard never starts the local model server by itself. The local machine only serves the model; the agent and the checks run in a lock on the computer that runs Conyard, with sandbox-exec on macOS and bubblewrap on Linux (`crates/engine/src/locks/macos.rs` and `linux.rs`).
 - Each worker gets a tier in `settings.toml` (local, cheap or strong), so these rules also work for people with other models.
 - Missing usage numbers count as unknown, not as zero: fall back to our own counts.
 - Rule 7 is a starting guess. The benchmark in M3 tests it, and `tuning.toml` keeps it honest per kind of task.
@@ -170,10 +170,10 @@ When the limits leave no worker, `can_wait` tasks wait for the window to reset. 
 1. **Baseline first.** Run the checks on the untouched base. If they fail, stop with `needs_you` before spending anything.
 2. Give the agent a plain copy of the files in `~/.conyard/work/<task>/<n>/files`. **Git's data stays outside, in a separate folder only Conyard uses**, made with `--no-hardlinks`. Tested: an agent that can edit its copy's git settings can make a plain `git diff` run any program, outside every lock. With separate git data, Conyard collects changes safely, new files included.
 3. Launch lean, in its own process group:
-   - Claude Code: `claude -p --output-format stream-json --verbose --restricted --tools "Read,Edit,Write,Grep,Glob" --permission-mode dontAsk --strict-mcp-config`, with the check as its one other tool (`conyard-check --mcp`). So its model has no shell and can start nothing. Hooks are off: in our test a project's own hook ran a command on launch. The unmodified program signs in by itself, from a settings folder that belongs only to this worker. Conyard never reads, copies or stores that sign-in, and no variable with an API key reaches the program. A trial, on macOS so far: only tasks that name this worker get it
+   - Claude Code: `claude -p --output-format stream-json --verbose --restricted --tools "Read,Edit,Write,Grep,Glob" --permission-mode dontAsk --strict-mcp-config`, with the check as its one other tool (`conyard-check --mcp`). So its model has no shell and can start nothing. Hooks are off: in testing a project's own hook ran a command on launch. The unmodified program signs in by itself, from a settings folder that belongs only to this worker. Conyard never reads, copies or stores that sign-in, and no variable with an API key reaches the program. A trial, on macOS so far: only tasks that name this worker get it
    - `opencode run --standalone --format json -m M` with a permission file that denies everything not listed
    - The project's own `opencode.json`, `.opencode` and `.claude` are taken out of the agent's copy and put back before the changes are collected, so they cannot load plugins or widen permissions
-   - Conyard puts the project's rules (`AGENTS.md`, `CLAUDE.md`) and the task package into the prompt itself; with these options Claude ignored `CLAUDE.md` in our test
+   - Conyard puts the project's rules (`AGENTS.md`, `CLAUDE.md`) and the task package into the prompt itself; with these options Claude ignored `CLAUDE.md` in testing
    - Never with permission checks switched off. Leaving out user settings also stops the user's own "delegate to agents" rule from starting agents inside agents.
 4. **Lock the agent process too** with its own profile: it sees only its files, its own CLI's login and the network. Tested: the small hosted model and the hosted model both finish an edit inside it, while other projects and SSH keys stay unreadable. Pass a clean environment. The agent reaches nothing in `~/.claude`, has private folders for config, state, cache and data, and cannot change its own permissions or programs.
    - **One login, lent:** OpenCode keeps every login and every old session in one database, so the agent never sees it. Conyard copies the one login the model needs into a new database for this attempt, with OpenCode's own `auth export` and `auth import`, through pipes only. The copy has no refresh token, because a copy that renews itself would sign the user out. It is deleted with the attempt.
@@ -201,7 +201,7 @@ A new kind of check starts as such a flag. It may reject work only after real re
 
 **Load:** all checks on one computer share a few places, held as locked files, so a crash frees them. The usual number is a quarter of the processors. Waiting for a place counts neither as time of the check nor of the agent.
 
-**Sandbox:** macOS `sandbox-exec`. Tested here with `crates/engine/src/locks/check.sb`: writing outside, reading logins and other projects, internet and LAN were all blocked. Checks also reach no system service except user and group names, temporary folders and logging, so code under test cannot read the clipboard, and an agent program cannot read it either. The text of a pull request holds only what Conyard recorded: the commands, how they ended and how many tests passed, never their output. A Python app's 103 tests passed at the same speed, and a Rust project built and passed its 6. Apple marks the tool as deprecated, so it sits behind one small interface and a startup self-test, and every system brings its own lock: `crates/engine/src/locks/macos.rs`, and `crates/engine/src/locks/linux.rs` with bubblewrap; if the self-test fails, Conyard refuses to run checks.
+**Sandbox:** macOS `sandbox-exec`. Tested with `crates/engine/src/locks/check.sb`: writing outside, reading logins and other projects, internet and LAN were all blocked. Checks also reach no system service except user and group names, temporary folders and logging, so code under test cannot read the clipboard, and an agent program cannot read it either. The text of a pull request holds only what Conyard recorded: the commands, how they ended and how many tests passed, never their output. A Python app's 103 tests passed at the same speed, and a Rust project built and passed its 6. Apple marks the tool as deprecated, so it sits behind one small interface and a startup self-test, and every system brings its own lock: `crates/engine/src/locks/macos.rs`, and `crates/engine/src/locks/linux.rs` with bubblewrap; if the self-test fails, Conyard refuses to run checks.
 
 What this cannot catch: code that passes and is still wrong. That is why the user reviews every pull request, and why `done_when` should be a test.
 
@@ -224,11 +224,11 @@ What this cannot catch: code that passes and is still wrong. That is why the use
 
 ## 10. Restart and sleep
 
-Ctrl-C stops the agent and puts the task back in the queue. On start: mark unfinished attempts `interrupted` when their Conyard is gone, kill any surviving process group even if its leader is gone (checking start times, since ids are reused), save the diff of any leftover work folder next to its log, then delete the folder and requeue. Publishing is repeatable: look for the branch and pull request first, then continue from there. An interruption does not count as a failure, but three on one task means `needs_you`. While work runs, keep the Mac awake with `caffeinate`. Back up the database before every migration.
+Ctrl-C stops the agent and puts the task back in the queue. On start: mark unfinished attempts `interrupted` when their Conyard is gone, kill any surviving process group even if its leader is gone (checking start times, since ids are reused), save the diff of any leftover work folder next to its log, then delete the folder and requeue. Publishing is repeatable: look for the branch and pull request first, then continue from there. An interruption does not count as a failure, but three on one task means `needs_you`. While work runs on macOS, keep the computer awake with `caffeinate`. Back up the database before every migration.
 
 ## 11. Dashboard
 
-The first screen answers three questions: what is running, what needs me, what did it cost. Then the board: tasks in columns by state, ordered by priority, where the user approves, reorders or drops proposed work, **planned**: the board has no such request yet, only retry and cancel. Then a live step view for each run (as `dell` shows now), the diff with check results, and usage per worker. Listens on 127.0.0.1 with a login token and an origin check. The portal gets a card later. Command & Conquer flavour in words only: missions, units, credits.
+The first screen answers three questions: what is running, what needs me, what did it cost. Then the board: tasks in columns by state, ordered by priority, where the user approves, reorders or drops proposed work, **planned**: the board has no such request yet, only retry and cancel. Then a live step view for each run, the diff with check results, and usage per worker. Listens on 127.0.0.1 with a login token and an origin check.
 
 The full design is in [UI.md](UI.md), with a clickable [mockup](ui/mockup.html). Steps 1 to 3 (a board to look at, live updates, the task panel) come before the M3 decision, because they change nothing in how tasks run and the overview is needed now.
 
@@ -237,7 +237,7 @@ The full design is in [UI.md](UI.md), with a clickable [mockup](ui/mockup.html).
 - `conyard` (stable, port 7700, `~/.conyard`) does daily work. `conyard-dev` (7701, `~/.conyard-dev`) is under development. Separate databases and work folders.
 - `conyard promote` installs a build only if CI passed, the self-test passes and one small real task succeeds on dev. It keeps the last 3 binaries and the database backup. `conyard rollback` restores them.
 - **Conyard checks itself** with `conyard check`. A lock cannot start inside a lock, so tests that start one are in modules named `needs_lock`: skipped there, run in CI. The files they guard are protected in `.conyard/project.toml`.
-- **Live test:** `scripts/live-test.sh` installs the built program in an empty home, sets up a new project and runs whole tasks with the fake agent. CI does this on a fresh Linux machine for every change, and on a Mac after a merge, before anything is released.
+- **Live test:** `scripts/live-test.sh` installs the built program in an empty home, sets up a new project and runs whole tasks with the fake agent. CI does this on a fresh Linux machine for every change, and on macOS after a merge, before anything is released.
 - Conyard may open pull requests on itself. Changes to `verify`, `router`, the sandbox or CI are always `hard` and flagged.
 
 ### Testing only what changed
@@ -248,13 +248,22 @@ The full design is in [UI.md](UI.md), with a clickable [mockup](ui/mockup.html).
 - For code, all tests run. They take well under a minute, and a wrong guess about which tests matter would let a bug through. When that gets slow, split the crate, and test the changed parts and everything that depends on them.
 - The same idea belongs in Conyard: while an agent works, `conyard-check` may run only the affected checks, but the final verdict always comes from all of them on a clean copy.
 
-## 13. Milestones
+## 13. Versions and milestones
 
-Each ends with something usable and a check that proves it.
+Two versions come first. Each makes one promise, and an issue belongs to it only when the promise fails without it.
+
+| Version | Promise |
+|---|---|
+| 0.1 | On one computer, Conyard takes a task from an issue to a reviewed pull request, and tells you when something is wrong. |
+| 0.2 | Twenty real tasks show in numbers whether Conyard is worth it: **go or stop**, see section 1. |
+
+Linux and Claude as a worker are on trial in 0.1: both work, but the promise does not include them yet.
+
+The milestones below group the work by its part of Conyard. What is in none of the two versions stays there. Each ends with something usable and a check that proves it.
 
 | | Builds | Done when |
 |---|---|---|
-| M0 | Repo, CI (fmt, clippy, tests), self-test for sandbox and CLIs | CI is green; self-test passes on this Mac |
+| M0 | Repo, CI (fmt, clippy, tests), self-test for sandbox and CLIs | CI is green; self-test passes on this computer |
 | M1 | `project.toml`, `conyard init` without AI, `conyard run`: one task, the hosted model, isolated copy, locked checks, diff | Fixes the planted bug in a Python app; a cheating fake agent is rejected |
 | M2 | Conyard checks itself, issue to pull request (a first version, moved here from M4 so Conyard can develop itself), database, queue, attempts, recovery, Claude and local machine workers, project map and task packages | Killing Conyard mid-run loses nothing and leaves no processes |
 | M3 | Router, usage tracking, 20-task benchmark from the command line | Numbers for section 1: **go or stop** |

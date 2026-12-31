@@ -26,6 +26,7 @@ fn page_and_live_update_carry_the_same_short_build() {
     let data = overview::Overview {
         cards: Vec::new(),
         workers: Vec::new(),
+        broken: Vec::new(),
     };
     let page = board::page(&data).unwrap();
     let live = board::live(&data).unwrap();

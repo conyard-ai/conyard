@@ -24,6 +24,7 @@ fn board(cards: Vec<Card>) -> Overview {
     Overview {
         cards,
         workers: Vec::new(),
+        broken: Vec::new(),
     }
 }
 

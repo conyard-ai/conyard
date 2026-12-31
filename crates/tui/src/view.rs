@@ -60,12 +60,27 @@ pub fn draw(frame: &mut Frame, data: &Overview, selected: Option<i64>) {
     if area.area() == 0 {
         return;
     }
-    frame.render_widget(Paragraph::new(workers(data)), area);
+    let mut header: Vec<Line<'static>> = Vec::new();
+    let head = workers(data);
+    let mut worker_lines = head.lines();
+    header.push(Line::raw(
+        worker_lines.next().unwrap_or_default().to_string(),
+    ));
+    let broken: Vec<Line<'static>> = data
+        .broken
+        .iter()
+        .flat_map(|line| fit(line, area.width as usize, 1))
+        .map(|line| Line::styled(line, AMBER))
+        .collect();
+    let extra = broken.len() as u16;
+    header.extend(broken);
+    header.extend(worker_lines.map(|line| Line::raw(line.to_string())));
+    frame.render_widget(Paragraph::new(header), area);
     let body = Rect::new(
         area.x,
-        area.y.saturating_add(2),
+        area.y.saturating_add(2 + extra),
         area.width,
-        area.height.saturating_sub(2),
+        area.height.saturating_sub(2 + extra),
     );
     let groups = group(data);
     let narrow = area.width < 100;
@@ -118,23 +133,53 @@ fn draw_column(
         .collect();
     let sel_pos = items.iter().position(|(s, _)| *s);
     let sel_h = sel_pos.map(|p| items[p].1.len() as u16 + 2);
-    let mut y = body.y.saturating_add(2);
-    for (pos, (is_sel, lines)) in items.into_iter().enumerate() {
-        let h = lines.len() as u16 + 2 * u16::from(is_sel);
-        if pos > 0 && y < body.bottom() {
-            y += 1;
+    // The place of each card that fits above this line, as its number and its row.
+    let place = |bottom: u16| {
+        let mut placed = Vec::new();
+        let mut y = body.y.saturating_add(2);
+        for (pos, (is_sel, lines)) in items.iter().enumerate() {
+            let h = lines.len() as u16 + 2 * u16::from(*is_sel);
+            if pos > 0 && y < bottom {
+                y += 1;
+            }
+            if y + h > bottom
+                || (sel_pos.is_some_and(|p| pos < p) && y + h + 1 + sel_h.unwrap_or(0) > bottom)
+            {
+                continue;
+            }
+            placed.push((pos, y));
+            y += h;
         }
-        if y + h > body.bottom()
-            || (sel_pos.is_some_and(|p| pos < p) && y + h + 1 + sel_h.unwrap_or(0) > body.bottom())
-        {
-            continue;
+        placed
+    };
+    let shows_selected = |placed: &[(usize, u16)]| placed.iter().any(|(pos, _)| items[*pos].0);
+    let mut placed = place(body.bottom());
+    // The count of the hidden cards stands on the last line, but it never costs the selected
+    // card its place: the title says how many cards there are.
+    let footer_y = body.bottom().saturating_sub(1);
+    let mut counted = false;
+    if placed.len() < items.len() && body.height > 2 {
+        let above = place(footer_y);
+        if shows_selected(&above) || !shows_selected(&placed) {
+            placed = above;
+            counted = true;
         }
-        let mut p = Paragraph::new(lines);
-        if is_sel {
+    }
+    let hidden = items.len() - placed.len();
+    for (pos, y) in placed {
+        let (is_sel, lines) = &items[pos];
+        let mut p = Paragraph::new(lines.clone());
+        if *is_sel {
             p = p.block(Block::default().borders(Borders::ALL).border_style(AMBER));
         }
+        let h = lines.len() as u16 + 2 * u16::from(*is_sel);
         frame.render_widget(p, Rect::new(x, y, w, h));
-        y += h;
+    }
+    if counted {
+        frame.render_widget(
+            Paragraph::new(Line::raw(format!("+{hidden} more"))),
+            Rect::new(x, footer_y, w, 1),
+        );
     }
 }
 

@@ -1,14 +1,15 @@
 //! `conyard status` sees every running board, worker and reviewer of this computer.
 
+mod own_home;
+
 use std::{
     path::Path,
-    process::Command,
     thread,
     time::{Duration, Instant},
 };
 
 fn conyard(home: &Path, args: &[&str]) -> String {
-    let out = Command::new(env!("CARGO_BIN_EXE_conyard"))
+    let out = own_home::conyard(home)
         .args(args)
         .env("CONYARD_HOME", home)
         .output()
@@ -20,12 +21,13 @@ fn conyard(home: &Path, args: &[&str]) -> String {
 /// Locks cannot start inside a lock, so Conyard skips these when it checks itself.
 mod needs_lock {
     use super::*;
+    use std::process::Command;
 
     #[test]
     fn a_running_worker_is_seen_and_then_gone() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
-        let mut child = Command::new(env!("CARGO_BIN_EXE_conyard"))
+        let mut child = own_home::conyard(&home)
             .args(["work", "--watch"])
             .env("CONYARD_HOME", &home)
             .stdout(std::process::Stdio::null())
