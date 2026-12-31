@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Prints a map of the Rust modules: purpose, what they use and what uses them."""
+"""Prints a map of the Rust modules: purpose, what they use and what uses them.
+
+It reads the text and does not compile it. Known limits: a name that came in by `use a::*` or
+by `as`, a path that starts with `::`, and test files of their own are not told apart.
+"""
 
 import argparse
 import json
@@ -134,6 +138,8 @@ def parse_use(toks, pos, prefix, out):
             pos = parse_use(toks, pos, prefix, out)
             pos += toks[pos : pos + 1] == [","]
         return pos + (pos < len(toks))
+    if toks[pos] == "*":
+        out.append(prefix)
     if not IDENT.fullmatch(toks[pos]):
         return pos + 1
     word = toks[pos]
@@ -145,7 +151,7 @@ def parse_use(toks, pos, prefix, out):
             return pos + 2
         return parse_use(toks, pos + 1, cur, out)
     out.append(cur)
-    return pos
+    return pos + 2 if toks[pos : pos + 1] == ["as"] else pos
 
 
 def use_end(code, j):
@@ -153,7 +159,7 @@ def use_end(code, j):
     while k < len(code) and (code[k] != ";" or depth):
         depth += (code[k] in "({[") - (code[k] in ")}]")
         k += 1
-    return k + 1
+    return min(k + 1, len(code))
 
 
 def candidates(code, source, crates, children):

@@ -68,7 +68,11 @@ mod tests {
 }
 "##,
     );
-    write(dir.path(), "crates/engine/src/real.rs", "//! Real.\n");
+    write(
+        dir.path(),
+        "crates/engine/src/real.rs",
+        "//! Real.\nuse super::*;\nuse crate::{b as unused, queue};\nmacro_rules! m { () => { use crate::a } }",
+    );
     write(
         dir.path(),
         "crates/cli/src/main.rs",
@@ -122,7 +126,7 @@ fn a_small_project_maps_modules_and_ignores_comments_strings_and_tests() {
     );
     assert_eq!(
         field(&data, "engine::queue", "used_by"),
-        ["cli", "engine::work"]
+        ["cli", "engine::real", "engine::work"]
     );
     // A parent names its own child without any root, and `mod.rs` is the folder itself.
     assert_eq!(field(&data, "cli::up", "used_by"), ["cli"]);
@@ -132,6 +136,10 @@ fn a_small_project_maps_modules_and_ignores_comments_strings_and_tests() {
         ["cli", "engine::work"]
     );
     assert!(field(&data, "engine::unused", "used_by").is_empty());
+    assert_eq!(
+        field(&data, "engine::real", "uses"),
+        ["engine", "engine::a", "engine::b", "engine::queue"]
+    );
     assert_eq!(purpose(&data, "engine::unused"), "Never used.");
     assert_eq!(
         list(&data, "  \"unused\": ["),
@@ -156,7 +164,7 @@ fn a_small_project_maps_modules_and_ignores_comments_strings_and_tests() {
     let nothing = text.find("## Used by nothing").unwrap();
     assert!(cli < engine && engine < nothing);
     assert!(text[nothing..].contains("- `engine::work`"));
-    assert!(text[engine..nothing].contains("used by: `cli`, `engine::work`"));
+    assert!(text[engine..nothing].contains("used by: `cli`, `engine::real`, `engine::work`"));
 }
 
 #[test]
