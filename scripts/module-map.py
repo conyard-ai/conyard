@@ -8,7 +8,23 @@ by `as`, a path that starts with `::`, and test files of their own are not told 
 import argparse
 import json
 import re
+import sys
 from pathlib import Path
+
+# Modules that nothing uses yet, and why they stay: name -> reason, with an issue where there is one.
+ALLOWED = {
+    "engine::health": "unconnected (#806)",
+    "engine::leaks": "unconnected (#806)",
+    "engine::lint": "unconnected (#806)",
+    "engine::overview::tail": "unconnected (#806)",
+    "engine::plan_use": "unconnected (#806)",
+    "web::view::ideas": "unconnected (#806)",
+    "web::view::steps": "unconnected (#806)",
+    "web::view::theme": "unconnected (#806)",
+    "web::view::tray": "unconnected (#806)",
+    "engine::locks::linux": "lock.rs includes it by its path",
+    "engine::locks::macos": "lock.rs includes it by its path",
+}
 
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 TOKEN = re.compile(r"::|\{|\}|,|\*|[A-Za-z_][A-Za-z0-9_]*")
@@ -293,12 +309,37 @@ def markdown(data):
     return "\n".join(lines).rstrip() + "\n"
 
 
+def check(data, allowed):
+    """Names each module that nothing uses, and each stale allowance."""
+    modules, unused = data["modules"], set(data["unused"])
+    lines = [n for n in data["unused"] if n not in allowed]
+    for n, reason in sorted(allowed.items()):
+        if n not in modules:
+            lines.append(f"{n}: {reason} — does not exist")
+        elif n not in unused:
+            lines.append(f"{n}: {reason} — used by now")
+    if lines:
+        print("\n".join(lines))
+        print("Connect the module, remove it, or add it to ALLOWED with its issue.")
+        return 1
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("folder", nargs="?", default=Path(__file__).resolve().parent.parent)
+    ap.add_argument("folder", nargs="?", help="folder to map (default: this project)")
     ap.add_argument("--json", action="store_true", help="print one JSON object")
+    ap.add_argument("--check", action="store_true", help="name each module that nothing uses")
+    ap.add_argument("--allow", action="append", metavar="NAME",
+                    help="allow NAME in --check (repeatable; replaces ALLOWED)")
     args = ap.parse_args()
-    data = build(Path(args.folder))
+    own = Path(__file__).resolve().parent.parent
+    folder = Path(args.folder) if args.folder else own
+    data = build(folder)
+    if args.check:
+        allowed = ({n: "allowed by --allow" for n in args.allow} if args.allow is not None
+                   else ALLOWED if folder.resolve() == own else {})
+        sys.exit(check(data, allowed))
     print(json.dumps(data, indent=2, sort_keys=True) if args.json else markdown(data), end="")
 
 
