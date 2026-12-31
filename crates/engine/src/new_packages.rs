@@ -42,8 +42,49 @@ fn entries(root: &Table) -> Vec<(&str, &Value)> {
         .collect()
 }
 
-/// What tells an entry apart: nothing for the registry, its `path`, or its `git` address with
-/// `branch`, `tag` and `rev`.
+/// Every entry of `[patch]`, which holds one table for each source, and of `[replace]`. That
+/// source and the whole key of `[replace]` belong to what tells an entry apart: with another
+/// one, it no longer replaces the same package. A package of the same name counts as moved
+/// also when only its namesake from another source is replaced: better one look too many.
+fn patched(root: &Table) -> Vec<(String, bool, String)> {
+    let replaced = root.get("replace").and_then(Value::as_table);
+    let replaced = (replaced.into_iter().flatten()).filter_map(|(key, v)| {
+        let (name, outside, from) = detail(name_of_key(key), v)?;
+        Some((name, outside, format!("replace {key} {from}")))
+    });
+    let tables = root.get("patch").and_then(Value::as_table);
+    (tables.into_iter().flatten())
+        .filter_map(|(of, t)| Some((of, t.as_table()?)))
+        .flat_map(|(of, t)| t.iter().filter_map(move |(k, v)| Some((of, detail(k, v)?))))
+        .map(|(of, (name, outside, from))| (name, outside, format!("patch {of} {from}")))
+        .chain(replaced)
+        .collect()
+}
+
+/// Other ways to write the usual registry.
+const USUAL: [&str; 3] = [
+    "crates-io",
+    "https://github.com/rust-lang/crates.io-index",
+    "sparse+https://index.crates.io/",
+];
+
+/// The name in `name:version`, `name@version` or `address#name:version`. In
+/// `address#version` it is the last part of the address.
+fn name_of_key(key: &str) -> &str {
+    let spec = match key.rsplit_once('#') {
+        Some((address, version)) if version.starts_with(|c: char| c.is_ascii_digit()) => {
+            let address = address.split('?').next().unwrap_or(address);
+            let address = address.trim_end_matches('/');
+            return address.rsplit('/').next().unwrap_or(address);
+        }
+        Some((_, spec)) => spec,
+        None => key,
+    };
+    spec.split_once([':', '@']).map_or(spec, |(name, _)| name)
+}
+
+/// What tells an entry apart: nothing for the registry, its `path`, its `git` address with
+/// `branch`, `tag` and `rev`, or a `registry` and `registry-index` that send it elsewhere.
 fn source(t: &Table) -> String {
     let mut parts: Vec<String> = Vec::new();
     if let Some(git) = t.get("git").and_then(Value::as_str) {
@@ -56,6 +97,16 @@ fn source(t: &Table) -> String {
     }
     if let Some(path) = t.get("path").and_then(Value::as_str) {
         parts.push(format!("path {path}"));
+    }
+    // Beside a `path` or `git` a registry only counts when the package is published.
+    if parts.is_empty() {
+        for key in ["registry", "registry-index"] {
+            if let Some(v) = t.get(key).and_then(Value::as_str)
+                && !USUAL.contains(&v)
+            {
+                parts.push(format!("{key} {v}"));
+            }
+        }
     }
     parts.join(" ")
 }
@@ -77,7 +128,8 @@ fn detail(key: &str, spec: &Value) -> Option<(String, bool, String)> {
             if t.get("workspace").and_then(Value::as_bool) == Some(true) {
                 return None;
             }
-            Some((name, false, String::new()))
+            let src = source(t);
+            Some((name, !src.is_empty(), src))
         }
         _ => None,
     }
@@ -91,6 +143,7 @@ pub fn cargo(old: &str, new: &str) -> Result<Added, String> {
         entries(root)
             .into_iter()
             .filter_map(|(k, v)| detail(k, v))
+            .chain(patched(root))
             .collect()
     };
     // An entry that takes its source from the workspace is known by name, so a source of its
@@ -355,6 +408,65 @@ mod tests {
         let got = cargo(&old, &mixed).unwrap();
         assert_eq!(got.moved, ["p"]);
         assert!(got.registry.is_empty() && got.elsewhere.is_empty());
+    }
+
+    #[test]
+    fn cargo_reports_a_registry_that_sends_elsewhere() {
+        let old = "[dependencies]\np = '1'\n";
+        let new = "[dependencies]\n\
+                   p = { registry = 'https://example.invalid', version = '1' }\n\
+                   q = { registry-index = 'https://example.invalid' }\n";
+        let got = cargo(old, new).unwrap();
+        assert_eq!(got.moved, ["p"]);
+        assert_eq!(got.elsewhere, ["q"]);
+        assert!(got.registry.is_empty());
+        let old = "[dependencies]\np = { path = '../p' }\n";
+        let new = "[dependencies]\np = { path = '../p', registry = 'other' }\n";
+        assert_eq!(cargo(old, new).unwrap(), Added::default());
+        let old = "[dependencies]\np = '1'\n";
+        let index = "https://github.com/rust-lang/crates.io-index";
+        for usual in ["crates-io", index, "sparse+https://index.crates.io/"] {
+            for key in ["registry", "registry-index"] {
+                let new = format!("[dependencies]\np = {{ version = '1', {key} = '{usual}' }}\n");
+                assert_eq!(cargo(old, &new).unwrap(), Added::default(), "{new}");
+            }
+        }
+    }
+
+    #[test]
+    fn cargo_reads_every_patch_table() {
+        let old = "[dependencies]\np = '1'\n";
+        let new = "[dependencies]\np = '1'\n\
+                   [patch.crates-io]\np = { git = 'https://example.invalid/p.git' }\n\
+                   q = { package = 'renamed', git = 'https://example.invalid/q.git' }\n\
+                   [patch.\"https://example.invalid/index\"]\nr = { path = '../r' }\n";
+        let got = cargo(old, new).unwrap();
+        assert_eq!(got.moved, ["p"]);
+        assert_eq!(got.elsewhere, ["r", "renamed"]);
+        assert!(got.registry.is_empty());
+        // Below another source it no longer replaces the package of the first one.
+        let other = new.replace("[patch.crates-io]", "[patch.'https://example.invalid/two']");
+        assert_eq!(cargo(new, &other).unwrap().moved, ["p", "renamed"]);
+        assert_eq!(cargo(new, new).unwrap(), Added::default());
+    }
+
+    #[test]
+    fn cargo_reads_a_replace_key_without_its_version() {
+        let old = "[dependencies]\np = '1'\n";
+        let address = "https://example.invalid/index#p:1.0.0";
+        let nameless = "https://example.invalid/p#1.0.0";
+        let asked = "https://example.invalid/p/?rev=a/b#1.0.0";
+        for key in ["p", "p:1.0.0", "p@1.0.0", address, nameless, asked] {
+            let new = format!(
+                "{old}[replace]\n\"{key}\" = {{ git = 'https://example.invalid/p.git' }}\n"
+            );
+            let got = cargo(old, &new).unwrap();
+            assert_eq!(got.moved, ["p"], "{key}");
+            assert!(got.registry.is_empty() && got.elsewhere.is_empty(), "{key}");
+            let other = new.replace("1.0.0", "2.0.0");
+            let moved = cargo(&new, &other).unwrap().moved;
+            assert_eq!(moved.is_empty(), new == other, "{key}");
+        }
     }
 
     #[test]
