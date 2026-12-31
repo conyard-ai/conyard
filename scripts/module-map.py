@@ -9,6 +9,7 @@ from pathlib import Path
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 TOKEN = re.compile(r"::|\{|\}|,|\*|[A-Za-z_][A-Za-z0-9_]*")
 ROOT = re.compile(r"(?<![A-Za-z0-9_:])(crate|super|conyard_[A-Za-z_][A-Za-z0-9_]*)(?=\s*::)")
+SHORT = re.compile(r"(?<![A-Za-z0-9_:.])([a-z_][A-Za-z0-9_]*)((?:\s*::\s*[A-Za-z_][A-Za-z0-9_]*)+)")
 CHAIN = re.compile(r"\s*::\s*([A-Za-z_][A-Za-z0-9_]*)")
 USE = re.compile(r"\buse\b")
 CFG_TEST = re.compile(r"#\[cfg\([^]]*\btest\b[^]]*\)\]")
@@ -153,7 +154,7 @@ def use_end(code, j):
     return k + 1
 
 
-def candidates(code, source, crates):
+def candidates(code, source, crates, children):
     """Module paths named by use trees and by ordinary paths."""
     found, rest = [], list(code)
     for m in USE.finditer(code):
@@ -170,6 +171,13 @@ def candidates(code, source, crates):
                 parse_use(toks, 2, base, found)
             blank(rest, code, m.start(), k)
     rest = "".join(rest)
+    # A name brought in by `use`, and a child module, start a path without any root:
+    # `view::board::page()` after `use crate::view`, or `up::status()` after `mod up`.
+    short = {cand[-1]: cand for cand in found if cand}
+    short.update({child: source + (child,) for child in children})
+    for m in SHORT.finditer(rest):
+        if m.group(1) in short:
+            found.append(short[m.group(1)] + tuple(IDENT.findall(m.group(2))))
     for m in ROOT.finditer(rest):
         base = root(m.group(1), source, crates)
         if not base:
@@ -200,18 +208,18 @@ def build(folder):
             parts = list(path.relative_to(src).with_suffix("").parts)
             if parts in (["lib"], ["main"]):
                 parts = []
+            elif parts[-1] == "mod":
+                parts.pop()
             modules["::".join([crate] + parts)] = {
                 "crate": crate,
+                "path": path,
                 "purpose": purpose_of(path.read_text()),
             }
     uses = {name: set() for name in modules}
     for name, m in modules.items():
-        src = srcs[m["crate"]]
-        rel = name.split("::")[1:]
-        path = src / ("lib.rs" if not rel and (src / "lib.rs").exists()
-                      else "main.rs" if not rel else Path(*rel).with_suffix(".rs"))
-        code = without_tests(plain(path.read_text()))
-        for cand in candidates(code, tuple(name.split("::")), crates):
+        code = without_tests(plain(m.pop("path").read_text()))
+        children = [n.rsplit("::", 1)[1] for n in modules if "::" in n and n.rsplit("::", 1)[0] == name]
+        for cand in candidates(code, tuple(name.split("::")), crates, children):
             for k in range(len(cand), 0, -1):
                 target = "::".join(cand[:k])
                 if target in modules:

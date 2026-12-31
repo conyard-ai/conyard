@@ -65,8 +65,9 @@ mod tests {
     write(
         dir.path(),
         "crates/cli/src/main.rs",
-        "//! The command.\nuse conyard_engine::queue;\n",
+        "//! The command.\nmod up;\nuse conyard_engine::{b, queue};\nfn main() { up::status(); b::c::go() }\n",
     );
+    write(dir.path(), "crates/cli/src/up/mod.rs", "//! Starts it.\n");
     dir
 }
 
@@ -108,6 +109,13 @@ fn a_small_project_maps_modules_and_ignores_comments_strings_and_tests() {
     );
     assert_eq!(
         field(&data, "engine::queue", "used_by"),
+        ["cli", "engine::work"]
+    );
+    // A parent names its own child without any root, and `mod.rs` is the folder itself.
+    assert_eq!(field(&data, "cli::up", "used_by"), ["cli"]);
+    // A name that `use` brought in starts a path too.
+    assert_eq!(
+        field(&data, "engine::b::c", "used_by"),
         ["cli", "engine::work"]
     );
     assert!(field(&data, "engine::unused", "used_by").is_empty());
