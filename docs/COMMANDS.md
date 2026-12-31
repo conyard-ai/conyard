@@ -195,6 +195,16 @@ Serve the local board on 127.0.0.1.
 conyard web --port 7700
 ```
 
+### conyard down
+
+End the board, the workers and the reviewer cleanly. Each running program gets one
+interrupt, and `conyard down` waits up to 30 seconds for all of them together, then
+prints one line for each. A task that was running goes
+back into the queue when the next worker starts. The exit code is 0 only when all ended.
+```sh
+conyard down
+```
+
 ### conyard status
 
 Show whether the board and the worker run in the background.

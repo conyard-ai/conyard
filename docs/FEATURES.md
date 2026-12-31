@@ -99,9 +99,9 @@ Other pages in `docs`:
   Command/page: [`conyard health`](COMMANDS.md#conyard-health).
   Limits: default shows problems and what could not be checked; `--all` shows what is fine too; exit code is 0 only when all is well.
 
-- **Background status** — See whether the board, the worker and the review watcher run in the background.
+- **Background status** — See whether the board, the worker and the review watcher run in the background, and end them with [`conyard down`](COMMANDS.md#conyard-down).
   Command/page: [`conyard status`](COMMANDS.md#conyard-status).
-  Limits: reads the remembered service record and checks the process; it starts or stops nothing.
+  Limits: reads the remembered service record and checks the process; `down` sends one interrupt and waits up to 30 seconds.
 
 - **Not built yet** — [What does not work yet](GUIDE.md#what-does-not-work-yet).
 
