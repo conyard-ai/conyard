@@ -128,6 +128,11 @@ pub fn note_ended(conyard_home: &Path, service: &Service) -> Result<(), String> 
     fs::rename(&path, &ended).map_err(|e| format!("cannot note ended {}: {e}", ended.display()))
 }
 
+/// Forgets the running program itself, for an end that leaves no time for more.
+pub(crate) fn forget_self(conyard_home: &Path) {
+    let _ = fs::remove_file(file(conyard_home, std::process::id()));
+}
+
 /// Forgets one service, leaving a file of a reused process id alone.
 pub fn forget(conyard_home: &Path, service: &Service) -> Result<(), String> {
     // Its own note goes in any case, also when its process id belongs to another program now.
