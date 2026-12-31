@@ -1,7 +1,7 @@
 //! Which background programs of Conyard are running, one file per program in
 //! `services/` of the Conyard home, named by its process id (PLAN section 10).
 //! The start time is kept because process ids are reused. A program that is gone
-//! is renamed to `PID.ended` to remember an end nobody wanted; `forget` removes
+//! is renamed to `PID-START.ended` to remember an end nobody wanted; `forget` removes
 //! the file for an end somebody asked for.
 
 use serde::{Deserialize, Serialize};
@@ -30,9 +30,13 @@ pub(crate) fn file(conyard_home: &Path, pid: u32) -> PathBuf {
     dir(conyard_home).join(pid.to_string())
 }
 
-/// The file of a program that ended without anybody asking for it.
-fn ended_file(conyard_home: &Path, pid: u32) -> PathBuf {
-    dir(conyard_home).join(format!("{pid}.ended"))
+/// The file of a program that ended without anybody asking for it. The start time is part of
+/// the name, so a reused process id never replaces the note of an older program.
+fn ended_file(conyard_home: &Path, service: &Service) -> PathBuf {
+    let started: String = (service.started.chars())
+        .filter(char::is_ascii_alphanumeric)
+        .collect();
+    dir(conyard_home).join(format!("{}-{started}.ended", service.pid))
 }
 
 /// All readable records of programs that ended on their own.
@@ -42,12 +46,7 @@ fn ended_services(conyard_home: &Path) -> Vec<Service> {
     };
     entries
         .flatten()
-        .filter(|e| {
-            e.file_name().to_str().is_some_and(|name| {
-                name.strip_suffix(".ended")
-                    .is_some_and(|pid| pid.parse::<u32>().is_ok())
-            })
-        })
+        .filter(|e| (e.file_name().to_str()).is_some_and(|name| name.ends_with(".ended")))
         .filter_map(|e| fs::read_to_string(e.path()).ok())
         .filter_map(|text| serde_json::from_str::<Service>(&text).ok())
         .collect()
@@ -63,7 +62,7 @@ pub fn ended(conyard_home: &Path) -> Vec<Service> {
 }
 
 /// All running services, sorted by kind and worker. Files of programs that
-/// are gone are renamed to `PID.ended`; a broken file is skipped.
+/// are gone are renamed to `PID-START.ended`; a broken file is skipped.
 pub fn read(conyard_home: &Path, started: impl Fn(u32) -> Option<String>) -> Vec<Service> {
     let Ok(entries) = fs::read_dir(dir(conyard_home)) else {
         return vec![];
@@ -84,7 +83,7 @@ pub fn read(conyard_home: &Path, started: impl Fn(u32) -> Option<String>) -> Vec
         if running(&service, &started) {
             all.push(service);
         } else {
-            let _ = fs::rename(&path, ended_file(conyard_home, service.pid));
+            let _ = fs::rename(&path, ended_file(conyard_home, &service));
         }
     }
     all.sort_by(|a, b| (&a.kind, &a.worker, a.pid).cmp(&(&b.kind, &b.worker, b.pid)));
@@ -106,7 +105,7 @@ pub fn save(conyard_home: &Path, service: Service) -> Result<(), String> {
         })?;
     for s in ended_services(conyard_home) {
         if s.kind == service.kind && s.worker == service.worker {
-            let _ = fs::remove_file(ended_file(conyard_home, s.pid));
+            let _ = fs::remove_file(ended_file(conyard_home, &s));
         }
     }
     Ok(())
@@ -125,7 +124,7 @@ pub fn note_ended(conyard_home: &Path, service: &Service) -> Result<(), String> 
     {
         return Ok(());
     }
-    let ended = ended_file(conyard_home, service.pid);
+    let ended = ended_file(conyard_home, service);
     fs::rename(&path, &ended).map_err(|e| format!("cannot note ended {}: {e}", ended.display()))
 }
 
@@ -146,7 +145,7 @@ pub fn forget(conyard_home: &Path, service: &Service) -> Result<(), String> {
     {
         return Err(format!("cannot forget {}: {e}", path.display()));
     }
-    let _ = fs::remove_file(ended_file(conyard_home, service.pid));
+    let _ = fs::remove_file(ended_file(conyard_home, service));
     Ok(())
 }
 
@@ -261,9 +260,9 @@ mod tests {
         save(path, s.clone()).unwrap();
         assert_eq!(read(path, now(&[(11, "start one")])), vec![s.clone()]);
         assert!(read(path, |_| None).is_empty());
-        fs::write(ended_file(path, 99), "{not json").unwrap();
+        fs::write(dir(path).join("99-x.ended"), "{not json").unwrap();
         assert_eq!(ended(path), vec![s.clone()]);
-        assert!(!file(path, 11).exists() && ended_file(path, 11).exists());
+        assert!(!file(path, 11).exists() && ended_file(path, &s).exists());
     }
 
     #[test]
@@ -293,6 +292,21 @@ mod tests {
         forget(path, &s).unwrap();
         assert!(ended(path).is_empty());
         assert_eq!(fs::read_dir(dir(path)).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_reused_process_id_keeps_the_note_of_the_older_program() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path();
+        let old = service(WEB, None, 11, "start one");
+        let new = service(WORK, None, 11, "start two");
+        save(path, old.clone()).unwrap();
+        note_ended(path, &old).unwrap();
+        save(path, new.clone()).unwrap();
+        assert!(read(path, |_| None).is_empty());
+        assert_eq!(ended(path), vec![old.clone(), new.clone()]);
+        forget(path, &new).unwrap();
+        assert_eq!(ended(path), vec![old]);
     }
 
     #[test]
