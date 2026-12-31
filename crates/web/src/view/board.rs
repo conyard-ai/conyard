@@ -298,6 +298,38 @@ fn task_line(tasks: &[i64], areas: &HashMap<i64, String>) -> String {
         .join(", ")
 }
 
+/// What a reviews-only worker reads now: the card read for the longest time (#991).
+fn reading_line(data: &overview::Overview, w: &overview::WorkerInfo) -> Option<String> {
+    if !w.reviews_only {
+        return None;
+    }
+    let reads: Vec<(&overview::Card, i64)> = data
+        .cards
+        .iter()
+        .filter_map(|c| match &c.reading {
+            Some((by, since)) if *by == w.name => Some((c, *since)),
+            _ => None,
+        })
+        .collect();
+    let &(card, since) = reads.iter().min_by_key(|(_, since)| *since)?;
+    // The same clock as the card: its last change plus its waiting time.
+    let now = card.changed_at + card.waiting.unwrap_or(0) as i64;
+    let mins = u64::try_from(now.saturating_sub(since)).unwrap_or(0) / 60;
+    let what = match card::pr_number(&card.pull_request) {
+        Some(pr) => format!("PR #{pr}"),
+        None => format!("task {}", card.id),
+    };
+    let time = match mins {
+        0 => "less than a minute".to_string(),
+        m => format!("{m} min"),
+    };
+    let more = match reads.len() - 1 {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    Some(format!("reads {what}, {time}{more}"))
+}
+
 /// What each worker does now, in the order of the settings.
 fn current(data: &overview::Overview) -> Vec<String> {
     let areas: HashMap<i64, String> = data
@@ -307,12 +339,14 @@ fn current(data: &overview::Overview) -> Vec<String> {
         .collect();
     data.workers
         .iter()
-        .map(|w| task_line(&w.tasks, &areas))
+        .map(|w| reading_line(data, w).unwrap_or_else(|| task_line(&w.tasks, &areas)))
         .collect()
 }
 
 fn strip_of<'a>(data: &'a overview::Overview, current: &'a [String]) -> Strip<'a> {
     let state = |w: &overview::WorkerInfo| match w.state {
+        // A reviewer that reads a card is really working, even when it is off.
+        _ if reading_line(data, w).is_some() => worker::State::Working,
         "working" => worker::State::Working,
         "off" => worker::State::Off,
         "cooling down" => worker::State::CoolingDown,
