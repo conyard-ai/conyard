@@ -53,9 +53,23 @@ fn entries(root: &Table) -> Vec<(&str, &Value)> {
         .collect()
 }
 
-/// The name in `name:version`, `name@version` or `address#name:version`.
+/// Other ways to write the usual registry.
+const USUAL: [&str; 3] = [
+    "crates-io",
+    "https://github.com/rust-lang/crates.io-index",
+    "sparse+https://index.crates.io/",
+];
+
+/// The name in `name:version`, `name@version` or `address#name:version`. In
+/// `address#version` it is the last part of the address.
 fn name_of_key(key: &str) -> &str {
-    let spec = key.rsplit_once('#').map_or(key, |(_, spec)| spec);
+    let spec = match key.rsplit_once('#') {
+        Some((address, version)) if version.starts_with(|c: char| c.is_ascii_digit()) => {
+            return address.rsplit('/').next().unwrap_or(address);
+        }
+        Some((_, spec)) => spec,
+        None => key,
+    };
     spec.split_once([':', '@']).map_or(spec, |(name, _)| name)
 }
 
@@ -77,9 +91,8 @@ fn source(t: &Table) -> String {
     // Beside a `path` or `git` a registry only counts when the package is published.
     if parts.is_empty() {
         for key in ["registry", "registry-index"] {
-            // `crates-io` is the usual registry by its name.
             if let Some(v) = t.get(key).and_then(Value::as_str)
-                && v != "crates-io"
+                && !USUAL.contains(&v)
             {
                 parts.push(format!("{key} {v}"));
             }
@@ -400,8 +413,12 @@ mod tests {
         let new = "[dependencies]\np = { path = '../p', registry = 'other' }\n";
         assert_eq!(cargo(old, new).unwrap(), Added::default());
         let old = "[dependencies]\np = '1'\n";
-        let new = "[dependencies]\np = { version = '1', registry = 'crates-io' }\n";
-        assert_eq!(cargo(old, new).unwrap(), Added::default());
+        for usual in USUAL {
+            for key in ["registry", "registry-index"] {
+                let new = format!("[dependencies]\np = {{ version = '1', {key} = '{usual}' }}\n");
+                assert_eq!(cargo(old, &new).unwrap(), Added::default(), "{new}");
+            }
+        }
     }
 
     #[test]
@@ -421,7 +438,8 @@ mod tests {
     fn cargo_reads_a_replace_key_without_its_version() {
         let old = "[dependencies]\np = '1'\n";
         let address = "https://example.invalid/index#p:1.0.0";
-        for key in ["p", "p:1.0.0", "p@1.0.0", address] {
+        let nameless = "https://example.invalid/p#1.0.0";
+        for key in ["p", "p:1.0.0", "p@1.0.0", address, nameless] {
             let new = format!(
                 "{old}[replace]\n\"{key}\" = {{ git = 'https://example.invalid/p.git' }}\n"
             );
