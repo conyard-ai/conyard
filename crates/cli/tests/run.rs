@@ -715,13 +715,15 @@ mod needs_lock {
         s.write("project/opencode.json", "{\"plugins\":[\"./evil.js\"]}");
         s.write("project/.claude/settings.json", "{\"hooks\":{}}");
         s.commit();
-        let hook = "#!/bin/sh\ntouch \"$HOME/conyard-hook-ran\"\n";
+        // A fixed place, because the home folder of the programs is not the one of this test.
+        let ran = s.dir.path().join("hook-ran");
+        let hook = format!("#!/bin/sh\ntouch '{}'\n", ran.display());
         for name in [
             "post-checkout",
             "post-index-change",
             "reference-transaction",
         ] {
-            s.write(&format!("project/.git/hooks/{name}"), hook);
+            s.write(&format!("project/.git/hooks/{name}"), &hook);
             let path = s.dir.path().join("project/.git/hooks").join(name);
             fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
         }
@@ -733,8 +735,16 @@ mod needs_lock {
             !text.contains("evil.js") && !text.contains(".claude"),
             "{text}"
         );
-        let home = std::env::var("HOME").unwrap();
-        assert!(!Path::new(&home).join("conyard-hook-ran").exists());
+        assert!(!ran.exists(), "a hook of the project ran");
+        // Plain git runs the hook, so the line above would have noticed it.
+        let mut git = own_home::git(&s.dir.path().join("project"));
+        assert!(
+            git.args(["checkout", "-q", "-b", "other"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(ran.exists(), "the hook of this test does not work");
     }
 
     /// Starts `conyard work`, waits until its agent runs, and returns it.
