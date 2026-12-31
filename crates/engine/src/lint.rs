@@ -2,7 +2,7 @@
 //! into findings. Pure: no files, no programs, no clock.
 
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// One finding on one line of one file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,6 +95,45 @@ pub fn ruff(
         });
     }
     Ok(found)
+}
+
+/// The findings of `after` that are not already in `before`.
+///
+/// Two findings are the same when rule, file and trimmed text are the same, and equal ones are
+/// counted. For each such key, the findings of `after` beyond their number in `before` are new,
+/// the last ones by line. A finding whose file does not occur in `after` at all may match one with
+/// the same rule and trimmed text in a file that does not occur in `before`, so a renamed file
+/// gives nothing new. The result is sorted by file, line and rule.
+pub fn new_ones(before: &[Finding], after: &[Finding]) -> Vec<Finding> {
+    let before_files: HashSet<&str> = before.iter().map(|f| f.file.as_str()).collect();
+    let after_files: HashSet<&str> = after.iter().map(|f| f.file.as_str()).collect();
+
+    // A file on both sides keeps its name in the key. A vanished file and a newly appeared file
+    // share the file-less key, so moving a finding to a renamed file does not make it new.
+    fn key<'a>(f: &'a Finding, other: &HashSet<&str>) -> (&'a str, Option<&'a str>, &'a str) {
+        let file = other.contains(f.file.as_str()).then_some(f.file.as_str());
+        (f.rule.as_str(), file, f.text.trim())
+    }
+
+    let mut counts: HashMap<(&str, Option<&str>, &str), usize> = HashMap::new();
+    for f in before {
+        *counts.entry(key(f, &after_files)).or_default() += 1;
+    }
+
+    let mut grouped: HashMap<(&str, Option<&str>, &str), Vec<&Finding>> = HashMap::new();
+    for f in after {
+        grouped.entry(key(f, &before_files)).or_default().push(f);
+    }
+
+    let mut new = Vec::new();
+    for (k, mut findings) in grouped {
+        let known = counts.get(&k).copied().unwrap_or(0);
+        findings.sort_by_key(|f| f.line);
+        new.extend(findings.into_iter().skip(known).cloned());
+    }
+    // The rule too, because two findings of one line come out of the map in any order.
+    new.sort_by(|a, b| (&a.file, a.line, &a.rule).cmp(&(&b.file, b.line, &b.rule)));
+    new
 }
 
 #[cfg(test)]
@@ -233,5 +272,86 @@ mod tests {
         assert!(ruff("[{\"code\":\"E501\"", &missing).is_err());
         assert!(ruff("{\"code\":\"E501\"}", &missing).is_err());
         assert_eq!(ruff("[]", &missing).unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn new_ones_ignores_lines_added_above_and_trimmed_text() {
+        let before = vec![
+            finding("clippy::y", "src/a.rs", 4, "one"),
+            finding("clippy::z", "src/a.rs", 9, "two"),
+        ];
+        let after = vec![
+            finding("clippy::y", "src/a.rs", 6, "  one\n"),
+            finding("clippy::z", "src/a.rs", 11, "two  "),
+        ];
+        assert_eq!(new_ones(&before, &after), Vec::new());
+    }
+
+    #[test]
+    fn new_ones_reports_one_removed_and_one_added() {
+        let before = vec![finding("clippy::y", "src/a.rs", 4, "one")];
+        let after = vec![finding("clippy::z", "src/a.rs", 4, "two")];
+        assert_eq!(new_ones(&before, &after), vec![after[0].clone()]);
+    }
+
+    #[test]
+    fn new_ones_keeps_only_the_extra_of_a_second_identical_line() {
+        let before = vec![finding("clippy::y", "src/a.rs", 4, "  one")];
+        let after = vec![
+            finding("clippy::y", "src/a.rs", 4, "one  "),
+            finding("clippy::y", "src/a.rs", 8, "one"),
+        ];
+        assert_eq!(new_ones(&before, &after), vec![after[1].clone()]);
+        // A copy added above still leaves the last one by line counted as new.
+        let after_above = vec![
+            finding("clippy::y", "src/a.rs", 2, "one"),
+            finding("clippy::y", "src/a.rs", 4, "one"),
+        ];
+        assert_eq!(
+            new_ones(&before, &after_above),
+            vec![after_above[1].clone()]
+        );
+    }
+
+    #[test]
+    fn new_ones_of_one_line_always_come_in_the_same_order() {
+        let after: Vec<_> = (0..20)
+            .map(|n| finding(&format!("rule-{n:02}"), "src/a.rs", 4, "one"))
+            .collect();
+        assert_eq!(new_ones(&[], &after), after);
+    }
+
+    #[test]
+    fn new_ones_matches_a_renamed_file_by_rule_and_text() {
+        let before = vec![
+            finding("clippy::y", "src/old.rs", 4, "one"),
+            finding("clippy::z", "src/old.rs", 9, "two"),
+        ];
+        let after = vec![
+            finding("clippy::y", "src/new.rs", 5, "  one"),
+            finding("clippy::z", "src/new.rs", 10, "  two"),
+        ];
+        assert_eq!(new_ones(&before, &after), Vec::new());
+        let extra = finding("clippy::z", "src/new.rs", 12, "two");
+        let mut after = after;
+        after.push(extra.clone());
+        assert_eq!(new_ones(&before, &after), vec![extra]);
+    }
+
+    #[test]
+    fn new_ones_reports_a_finding_on_an_untouched_line_and_sorts() {
+        let before = vec![
+            finding("clippy::y", "src/a.rs", 4, "one"),
+            finding("clippy::z", "src/b.rs", 2, "two"),
+        ];
+        let new_a = finding("clippy::x", "src/a.rs", 9, "four");
+        let new_b = finding("clippy::w", "src/b.rs", 7, "three");
+        let after = vec![
+            new_b.clone(),
+            before[1].clone(),
+            new_a.clone(),
+            before[0].clone(),
+        ];
+        assert_eq!(new_ones(&before, &after), vec![new_a, new_b]);
     }
 }
