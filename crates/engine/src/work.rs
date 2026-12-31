@@ -855,6 +855,46 @@ fn end_attempt_with(
     wait: impl FnMut(&mut Queue, Duration),
 ) -> Result<bool, Blocked> {
     let updated = result.is_err() && queue.from_newer().map_err(Blocked::Ask)?;
+    // A refused key or an empty account switches the worker off; its task only waits.
+    let off = match &result {
+        Ok(run::Done {
+            outcome: Err(Halt::Off(why)),
+            ..
+        }) => Some(*why),
+        _ => None,
+    };
+    let off_claim = off.map(|why| {
+        let name = queue
+            .attempts(claim.task.id)
+            .ok()
+            .and_then(|rows| {
+                rows.into_iter()
+                    .find(|a| a.id == claim.attempt)
+                    .map(|a| a.worker)
+            })
+            .or_else(|| claim.task.worker.clone())
+            .unwrap_or_default();
+        // The same text for the worker and its task: the next look at the queue writes the
+        // text of the worker over that of the task, and the way out must not get lost.
+        let why = format!("{why}; switch it on again with conyard worker {name} --on");
+        (why, name)
+    });
+    // An attempt that somebody else took over meanwhile says nothing about the worker of now.
+    if let Some((why, name)) = &off_claim
+        && queue.renew(claim).is_ok()
+    {
+        let already = queue
+            .limits(name)
+            .ok()
+            .is_some_and(|limits| limits.off_why.is_some());
+        if !already {
+            match queue.set_off(name, why) {
+                Ok(()) => println!("\n{name} is switched off: {why}"),
+                Err(err) => println!("Could not switch {name} off: {err}"),
+            }
+        }
+    }
+    let off_reason = off_claim.map(|(why, _)| why);
     // A task that stopped only because of the connection keeps its worker and gets another try.
     let later = match &result {
         Ok(done) => match &done.outcome {
@@ -879,6 +919,7 @@ fn end_attempt_with(
                 ask_later.as_deref().or_else(|| later.map(|(why, _)| why)),
                 Some(&d.progress),
             ),
+            Err(Halt::Off(_)) => (State::Queued, off_reason.as_deref(), Some(&d.progress)),
             Err(Halt::Told) => (State::Queued, None, Some(&d.progress)),
         },
         Err(why) => (State::NeedsYou, Some(why.as_str()), None),
@@ -895,6 +936,16 @@ fn end_attempt_with(
                         claim,
                         UPDATED,
                         unix_now(),
+                        tokens_in,
+                        tokens_out,
+                        session,
+                    );
+                }
+                if let Some(why) = &off_reason {
+                    return queue.postpone(
+                        claim,
+                        why,
+                        unix_now().saturating_add(LIMIT_PAUSE.as_secs() as i64),
                         tokens_in,
                         tokens_out,
                         session,
@@ -1962,6 +2013,76 @@ mod tests {
         assert_eq!(task.state, State::Queued);
         assert!(task.not_before.is_some_and(|at| at >= before + 60));
         assert_eq!(f.queue.postponements(id).unwrap(), 1);
+    }
+
+    #[test]
+    fn a_refused_key_switches_the_worker_off_and_the_task_waits() {
+        let mut f = Fixture::new();
+        let id = f.add("off");
+        let c = f.claim(id);
+        let before = unix_now();
+        let off = run::Done {
+            outcome: Err(Halt::Off("the provider refused its key or login")),
+            progress: runner::Progress::default(),
+        };
+        assert!(!end_attempt(&mut f.queue, &c, Ok(off), None).unwrap());
+        let task = f.queue.task(id).unwrap();
+        assert_eq!(task.state, State::Queued);
+        assert_eq!(
+            task.reason.as_deref(),
+            Some(
+                "the provider refused its key or login; switch it on again with conyard worker w --on"
+            )
+        );
+        assert!(
+            task.not_before
+                .is_some_and(|at| at >= before + LIMIT_PAUSE.as_secs() as i64)
+        );
+        assert_eq!(
+            f.queue.limits("w").unwrap().off_why.as_deref(),
+            task.reason.as_deref(),
+            "the way back stays visible when the queue shows the text of the worker"
+        );
+        assert_eq!(f.queue.postponements(id).unwrap(), 1);
+    }
+
+    #[test]
+    fn an_attempt_that_was_taken_over_switches_no_worker_off() {
+        let mut f = Fixture::new();
+        let id = f.add("off");
+        let c = f.claim(id);
+        f.queue.decide(id, State::Cancelled, None).unwrap();
+        let off = run::Done {
+            outcome: Err(Halt::Off("the provider refused its key or login")),
+            progress: runner::Progress::default(),
+        };
+        assert!(!end_attempt(&mut f.queue, &c, Ok(off), None).unwrap());
+        assert_eq!(f.queue.limits("w").unwrap().off_why, None);
+    }
+
+    #[test]
+    fn an_already_off_worker_keeps_its_text_when_the_key_is_refused() {
+        let mut f = Fixture::new();
+        let id = f.add("off");
+        let c = f.claim(id);
+        f.queue.set_off("w", "paused").unwrap();
+        let off = run::Done {
+            outcome: Err(Halt::Off("the provider says there is no money left")),
+            progress: runner::Progress::default(),
+        };
+        assert!(!end_attempt(&mut f.queue, &c, Ok(off), None).unwrap());
+        let task = f.queue.task(id).unwrap();
+        assert_eq!(task.state, State::Queued);
+        assert_eq!(
+            task.reason.as_deref(),
+            Some(
+                "the provider says there is no money left; switch it on again with conyard worker w --on"
+            )
+        );
+        assert_eq!(
+            f.queue.limits("w").unwrap().off_why.as_deref(),
+            Some("paused")
+        );
     }
 
     #[test]

@@ -112,7 +112,9 @@ fn classify(kind: &str, message: &str, status: Option<i64>) -> Refusal {
     {
         return Refusal::ProviderDown;
     }
-    if any(&words, &["credit", "balance", "billing"])
+    // A load balancer is a machine, not an account.
+    let account = words.replace("balancer", "");
+    if any(&account, &["credit", "balance", "billing"])
         || any(&kind, &["credit", "billing", "payment"])
     {
         return Refusal::NoMoney;
