@@ -910,7 +910,7 @@ fn chip_tags_never_wrap_and_a_long_worker_name_is_cut_with_an_ellipsis() {
         "{name}"
     );
     // The subtitle names the two colours the board really uses.
-    assert!(html.contains("Blue is working, amber needs you."), "{html}");
+    assert!(html.contains("Blue is working, amber waits."), "{html}");
 }
 
 #[test]
