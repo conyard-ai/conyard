@@ -1652,5 +1652,56 @@ mod tests {
             assert_ne!(objects(&r.root), before, "no commit was made with room");
             assert!(q.publication(sixth).unwrap().is_some());
         }
+
+        /// `tool` uses the settings of the person on purpose, and a lock does not show them.
+        #[test]
+        fn no_hook_of_the_project_runs_while_publishing() {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = tempfile::tempdir().unwrap();
+            let (root, bare) = (dir.path().join("project"), dir.path().join("origin.git"));
+            let (bare_text, ran) = (bare.to_str().unwrap(), dir.path().join("hook-ran"));
+            let git = |args: &[&str], at: &Path| tool("git", args, at).unwrap();
+            git(&["init", "-q", "--bare", bare_text], dir.path());
+            git(&["init", "-q", root.to_str().unwrap()], dir.path());
+            git(&["remote", "add", "origin", bare_text], &root);
+            let person = ["-c", "user.name=t", "-c", "user.email=t@localhost"];
+            let commit = [
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "--allow-empty",
+            ];
+            git(&[&person[..], &commit, &["-m", "x"]].concat(), &root);
+            for name in ["pre-push", "reference-transaction"] {
+                let hook = root.join(".git/hooks").join(name);
+                fs::create_dir_all(hook.parent().unwrap()).unwrap();
+                fs::write(
+                    &hook,
+                    format!("#!/bin/sh\necho {name} >> '{}'\n", ran.display()),
+                )
+                .unwrap();
+                fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+
+            // The two commands of publishing that work in the project itself.
+            git(&["push", "-q", "origin", "HEAD:refs/heads/ours"], &root);
+            let head = git(&["rev-parse", "HEAD"], &root);
+            git(&["update-ref", "refs/heads/theirs", &head], &bare);
+            fetch_origin(&root).unwrap();
+            assert_eq!(git(&["rev-parse", "origin/theirs"], &root), head);
+            assert!(!ran.exists(), "ran: {}", fs::read_to_string(&ran).unwrap());
+
+            // Plain git runs both, so the line above would have noticed each of them.
+            let plain = std::process::Command::new("git")
+                .args(["push", "-q", "origin", "HEAD:refs/heads/plain"])
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .current_dir(&root)
+                .status()
+                .unwrap();
+            let seen = fs::read_to_string(&ran).unwrap();
+            assert!(plain.success() && seen.contains("pre-push"), "{seen}");
+            assert!(seen.contains("reference-transaction"), "{seen}");
+        }
     }
 }
