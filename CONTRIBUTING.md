@@ -20,6 +20,8 @@ If a lock cannot start on your machine, add `--quick` to skip the tests that nee
 bash scripts/check.sh --quick
 ```
 
+The scripts of the board are parsed with [Node.js](https://nodejs.org) when it is installed; `scripts/check-js.sh` does only that. On GitHub it always runs.
+
 The tests use a fake agent and cost nothing. `scripts/live-test.sh` tries the whole program in a throwaway home. Tests that start a lock belong in a module named `needs_lock`. A bug fix needs a test that fails on the old code.
 
 CI runs on Linux. The same tests run on a Mac after a merge, because GitHub's Macs can be busy for long. If you change `crates/engine/src/locks/macos.rs` or a `.sb` file, run the tests on a Mac first.
