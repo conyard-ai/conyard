@@ -1,7 +1,9 @@
 //! `conyard idea` and `conyard ideas`.
 
+mod own_home;
+
 use conyard_engine::{ideas::IdeaState, queue::Queue};
-use std::process::{Command, Output};
+use std::process::Output;
 
 struct Home(tempfile::TempDir);
 
@@ -15,7 +17,7 @@ impl Home {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_conyard"))
+        own_home::conyard(self.0.path())
             .args(args)
             .env("CONYARD_HOME", self.0.path().join("conyard"))
             .output()
@@ -27,6 +29,17 @@ impl Home {
         assert!(out.status.success(), "{args:?}: {:?}", out.status);
         String::from_utf8_lossy(&out.stdout).into_owned()
     }
+}
+
+#[test]
+fn the_command_uses_its_own_home() {
+    let home = Home::new();
+    let cmd = own_home::conyard(home.0.path());
+    let got = cmd
+        .get_envs()
+        .find_map(|(key, value)| (key == "HOME").then_some(value));
+    assert_eq!(got, Some(Some(home.0.path().join("home").as_os_str())));
+    assert_ne!(got, Some(std::env::var_os("HOME").as_deref()));
 }
 
 #[test]

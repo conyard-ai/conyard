@@ -37,6 +37,8 @@ pub struct Board {
     pub active: usize,
     pub needs_you: usize,
     pub review: usize,
+    /// Amber notices for main branches that fail their checks.
+    pub broken: Vec<String>,
 }
 
 /// Seven columns in the order of docs/UI.md.
@@ -201,6 +203,7 @@ pub fn board(data: &overview::Overview) -> Board {
         active: active.len(),
         needs_you: needs_you.len(),
         review: review.len(),
+        broken: data.broken.clone(),
     }
 }
 
@@ -259,7 +262,15 @@ fn strip_of<'a>(data: &'a overview::Overview, current: &'a [String]) -> Strip<'a
     let mut strip = worker::strip(
         tiles
             .map(|(w, now)| {
-                worker::worker(&w.name, w.local, w.own_agent, w.reviews_only, state(w), now)
+                worker::worker_with_effort(
+                    &w.name,
+                    w.local,
+                    &w.effort,
+                    w.own_agent,
+                    w.reviews_only,
+                    state(w),
+                    now,
+                )
             })
             .collect(),
     );
@@ -335,6 +346,7 @@ mod tests {
         let view = board(&overview::Overview {
             cards: Vec::new(),
             workers: Vec::new(),
+            broken: Vec::new(),
         });
         let keys: Vec<_> = view.columns.iter().map(|c| c.key).collect();
         assert_eq!(
@@ -363,6 +375,7 @@ mod tests {
         let view = board(&overview::Overview {
             cards,
             workers: Vec::new(),
+            broken: Vec::new(),
         });
         let ids = |key: &str, older: bool| {
             let col = view.columns.iter().find(|c| c.key == key).unwrap();
@@ -406,6 +419,7 @@ mod tests {
         let view = board(&overview::Overview {
             cards: vec![ok, changes],
             workers: Vec::new(),
+            broken: Vec::new(),
         });
         let column = |key: &str| {
             view.columns
@@ -451,11 +465,13 @@ mod tests {
             workers: vec![overview::WorkerInfo {
                 name: "w".into(),
                 local: false,
+                effort: "default".into(),
                 own_agent: false,
                 reviews_only: false,
                 state: "cooling down",
                 tasks: Vec::new(),
             }],
+            broken: Vec::new(),
         };
         let current = current(&data);
         let strip = strip_of(&data, &current);

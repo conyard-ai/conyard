@@ -1,5 +1,6 @@
 //! The `conyard` command: reads the arguments and calls the engine.
 
+mod health;
 mod up;
 mod usage;
 mod worker;
@@ -7,7 +8,7 @@ mod worker;
 use clap::{Parser, Subcommand};
 use conyard_engine::{
     agent::desk,
-    breaks, check, doctor,
+    breaks, check, doctor, health as engine_health,
     ideas::IdeaState,
     keycmd, process, project,
     queue::{Queue, State},
@@ -59,6 +60,12 @@ enum Command {
         /// Call only this worker, by its name or model
         #[arg(long)]
         worker: Option<String>,
+    },
+    /// Show the health of Conyard
+    Health {
+        /// Also show what is fine
+        #[arg(long)]
+        all: bool,
     },
     /// Your own keys of model providers
     Key {
@@ -262,6 +269,7 @@ fn main() -> ExitCode {
     }
     let result = match Cli::parse().command {
         Command::Doctor { offline, worker } => doctor::run(offline, worker.as_deref()),
+        Command::Health { all } => health_cmd(all),
         Command::Setup { model } => setup::run(&model).map(|()| true),
         Command::Worker {
             name,
@@ -535,6 +543,14 @@ fn ideas(all: bool) -> Result<bool, String> {
 fn first_line(text: &str) -> String {
     let line = text.lines().next().unwrap_or("").trim();
     line.chars().filter(|c| !c.is_control()).collect()
+}
+
+fn health_cmd(all: bool) -> Result<bool, String> {
+    let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
+    let conyard_home = settings::conyard_home(Path::new(&home));
+    let lines = engine_health::lines(&engine_health::gather(&conyard_home));
+    println!("{}", health::text(&lines, all));
+    Ok(health::ok(&lines))
 }
 
 fn status() -> Result<bool, String> {

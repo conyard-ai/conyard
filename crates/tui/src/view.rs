@@ -60,12 +60,27 @@ pub fn draw(frame: &mut Frame, data: &Overview, selected: Option<i64>) {
     if area.area() == 0 {
         return;
     }
-    frame.render_widget(Paragraph::new(workers(data)), area);
+    let mut header: Vec<Line<'static>> = Vec::new();
+    let head = workers(data);
+    let mut worker_lines = head.lines();
+    header.push(Line::raw(
+        worker_lines.next().unwrap_or_default().to_string(),
+    ));
+    let broken: Vec<Line<'static>> = data
+        .broken
+        .iter()
+        .flat_map(|line| fit(line, area.width as usize, 1))
+        .map(|line| Line::styled(line, AMBER))
+        .collect();
+    let extra = broken.len() as u16;
+    header.extend(broken);
+    header.extend(worker_lines.map(|line| Line::raw(line.to_string())));
+    frame.render_widget(Paragraph::new(header), area);
     let body = Rect::new(
         area.x,
-        area.y.saturating_add(2),
+        area.y.saturating_add(2 + extra),
         area.width,
-        area.height.saturating_sub(2),
+        area.height.saturating_sub(2 + extra),
     );
     let groups = group(data);
     let narrow = area.width < 100;
@@ -138,7 +153,7 @@ fn draw_column(
     }
 }
 
-/// One line: kind symbol, worker name, local or hosted, state, and current task
+/// One line: kind symbol, worker name, local or hosted, state and current task; the effort of each stands at the end
 /// for each working worker, then the idle and off workers counted by state.
 /// A short key at the end explains the symbols when more than one kind is shown.
 /// While nothing runs or checks, the row below says why no queued task can start: at the
@@ -194,6 +209,11 @@ fn workers(data: &Overview) -> String {
         if shown.len() > 1 {
             s.push_str(&format!(" · {}", shown.join("  ")));
         }
+        // Last of all, because everything before it matters more in a narrow window.
+        let efforts: Vec<String> = (working.iter())
+            .map(|w| format!("{} {}", clean(&w.name), clean(&w.effort)))
+            .collect();
+        s.push_str(&format!("  |  effort: {}", efforts.join(", ")));
     }
     if let Some(line) = idle_line(&data.cards) {
         s.push('\n');

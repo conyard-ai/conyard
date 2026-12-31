@@ -26,6 +26,7 @@ fn data(active: usize, needs_you: usize, review: usize) -> overview::Overview {
     overview::Overview {
         cards,
         workers: Vec::new(),
+        broken: Vec::new(),
     }
 }
 

@@ -1,17 +1,20 @@
 //! A closed pipe must end quietly, without a panic report on stderr.
 
+mod own_home;
+
 use std::{
     fs::File,
     os::{fd::OwnedFd, unix::net::UnixStream},
     path::Path,
-    process::{Command, Stdio},
+    process::Stdio,
 };
 
 /// Runs the built program with a stdout whose reader is already gone.
 fn stderr_with_closed_stdout(args: &[&str], home: Option<&Path>) -> String {
     let (reader, writer) = UnixStream::pair().unwrap();
     drop(reader);
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_conyard"));
+    let dir = tempfile::tempdir().unwrap();
+    let mut cmd = own_home::conyard(dir.path());
     cmd.args(args)
         .stdout(Stdio::from(File::from(OwnedFd::from(writer))))
         .stderr(Stdio::piped());

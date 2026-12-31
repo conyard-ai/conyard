@@ -10,7 +10,7 @@ use crate::{
 };
 use serde_json::Value;
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     ffi::OsStr,
     fs,
     path::{Path, PathBuf},
@@ -611,6 +611,16 @@ fn look_at(url: &str, root: &Path, me: &str) -> Result<(PrView, Option<State>), 
     Ok((view, to))
 }
 
+/// Gets the newest code. A project without `origin` starts its tasks from its own main
+/// branch, so there is nothing to get.
+fn fetch_origin(root: &Path) -> Result<(), String> {
+    let remotes = tool("git", &["remote"], root)?;
+    if !remotes.lines().any(|name| name.trim() == "origin") {
+        return Ok(());
+    }
+    tool("git", &["fetch", "-q", "origin"], root).map(|_| ())
+}
+
 /// Reads one `gh issue view NUMBER --json state,stateReason` answer.
 /// Only an issue closed as completed is done; an open issue and other closures are not.
 fn issue_is_done(json: &str) -> Result<bool, String> {
@@ -726,22 +736,35 @@ pub fn sync_changes(queue: &mut Queue) -> Result<SyncChanges, String> {
         found.errors.push(why);
         Vec::new()
     });
+    let mut done: BTreeMap<String, Vec<i64>> = BTreeMap::new();
     for (project, number) in awaited {
         match look_at_issue(&project, number) {
-            Ok(true) => match queue.record_done_issue(&project, number) {
-                Ok(()) => found.done_issues.push(number),
-                // An error of our own database ends it, as with the tasks above.
-                Err(why) => {
-                    found
-                        .errors
-                        .push(format!("Issue {number} could not be read: {why}"));
-                    break;
-                }
-            },
+            Ok(true) => done.entry(project).or_default().push(number),
             Ok(false) => {}
             Err(why) => found
                 .errors
                 .push(format!("Issue {number} could not be read: {why}")),
+        }
+    }
+    'projects: for (project, numbers) in done {
+        // The next task must start from the code that closed the issues. So it is fetched after
+        // all of them were asked about, once for each project.
+        if let Err(why) = fetch_origin(Path::new(&project)) {
+            for number in numbers {
+                let why = format!("Issue {number} is done, but its code is not here yet: {why}");
+                found.errors.push(why);
+            }
+            continue;
+        }
+        for number in numbers {
+            if let Err(why) = queue.record_done_issue(&project, number) {
+                // An error of our own database ends it, as with the tasks above.
+                found
+                    .errors
+                    .push(format!("Issue {number} could not be read: {why}"));
+                break 'projects;
+            }
+            found.done_issues.push(number);
         }
     }
     Ok(found)

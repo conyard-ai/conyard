@@ -8,7 +8,7 @@ use crate::{
     check,
     limits::Limits,
     queue::{self, Queue},
-    settings::Settings,
+    settings::{self, Settings},
     waits, work,
 };
 use serde_json::Value;
@@ -68,6 +68,9 @@ pub struct Card {
 pub struct WorkerInfo {
     pub name: String,
     pub local: bool,
+    /// How much the model thinks: `thinking` from the settings, the word after `#`
+    /// in the model name, or `default`.
+    pub effort: String,
     /// Conyard's own agent runs this worker.
     pub own_agent: bool,
     /// A direct model runs this worker and it only reviews; it never changes files.
@@ -82,6 +85,8 @@ pub struct WorkerInfo {
 pub struct Overview {
     pub cards: Vec<Card>,
     pub workers: Vec<WorkerInfo>,
+    /// One line for each project whose main branch fails its checks (docs/BOARD.md).
+    pub broken: Vec<String>,
 }
 
 /// Reads what the board shows, without changing any file or task state.
@@ -112,7 +117,39 @@ pub fn read(conyard_home: &Path) -> Result<Overview, String> {
         .collect();
     let mut workers = workers(&settings, &cards);
     mark_off(&mut workers, &limits, now);
-    Ok(Overview { cards, workers })
+    let broken = queue
+        .as_ref()
+        .and_then(|q| q.all_broken().ok())
+        .unwrap_or_default()
+        .iter()
+        .map(broken_line)
+        .collect();
+    Ok(Overview {
+        cards,
+        workers,
+        broken,
+    })
+}
+
+/// One short line for a project whose main branch fails its checks. Pure: no files, no clock.
+fn broken_line(broken: &queue::Broken) -> String {
+    let name = broken.project.rsplit('/').next().unwrap_or(&broken.project);
+    let commit: String = broken.commit.chars().take(8).collect();
+    // The output of a check may hold colours and signs that turn a line around.
+    let turns = |c: &char| matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let last: String = (broken.why.lines().rev())
+        .map(|line| {
+            let line: String = (crate::story::plain(line).chars())
+                .filter(|c| !turns(c))
+                .collect();
+            line.trim().to_string()
+        })
+        .find(|line| !line.is_empty())
+        .unwrap_or_default()
+        .chars()
+        .take(160)
+        .collect();
+    format!("The main branch of {name} fails its checks at {commit}: {last}")
 }
 
 /// Source keys of merged github issues, grouped by their project path.
@@ -290,6 +327,7 @@ fn workers(settings: &Settings, cards: &[Card]) -> Vec<WorkerInfo> {
             WorkerInfo {
                 name: w.name.clone(),
                 local: w.local,
+                effort: effort(w),
                 own_agent: w.own_agent,
                 reviews_only: w.direct,
                 state: if tasks.is_empty() { "idle" } else { "working" },
@@ -297,6 +335,22 @@ fn workers(settings: &Settings, cards: &[Card]) -> Vec<WorkerInfo> {
             }
         })
         .collect()
+}
+
+/// Thinking from the settings first, then the word after `#` in the model name.
+/// Never guesses what a provider uses when neither is given.
+fn effort(w: &settings::Worker) -> String {
+    w.thinking
+        .as_deref()
+        .filter(|t| !t.is_empty())
+        .or_else(|| {
+            w.model
+                .rsplit_once('#')
+                .map(|(_, e)| e)
+                .filter(|e| !e.is_empty())
+        })
+        .unwrap_or("default")
+        .to_string()
 }
 
 /// An idle worker that is switched off or past its end date shows as "off",
@@ -612,6 +666,30 @@ mod tests {
                 ("own-w", true, false),
                 ("direct-w", false, true),
                 ("other-w", false, false)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_worker_carries_its_effort_from_thinking_model_or_default() {
+        let home = tempfile::tempdir().unwrap();
+        let settings = "[[workers]]\nname='thinking-w'\ncli='claude'\nmodel='c/d#low'\nthinking='high'\n\
+                        [[workers]]\nname='model-w'\ncli='claude'\nmodel='c/d#high'\n\
+                        [[workers]]\nname='plain-w'\ncli='claude'\nmodel='c/d'\n";
+        fs::write(home.path().join("settings.toml"), settings).unwrap();
+
+        let view = read(home.path()).unwrap();
+        let efforts: Vec<_> = view
+            .workers
+            .iter()
+            .map(|w| (w.name.as_str(), w.effort.as_str()))
+            .collect();
+        assert_eq!(
+            efforts,
+            [
+                ("thinking-w", "high"),
+                ("model-w", "high"),
+                ("plain-w", "default")
             ]
         );
     }
@@ -1131,6 +1209,50 @@ mod tests {
         assert_eq!(
             idle_line(&[review, held]),
             Some("1 result waits for your review".into())
+        );
+    }
+
+    #[test]
+    fn broken_lines_name_each_project_commit_and_last_error() {
+        let home = tempfile::tempdir().unwrap();
+        assert!(read(home.path()).unwrap().broken.is_empty());
+
+        let q = Queue::open(home.path()).unwrap();
+        q.set_broken(
+            "/projects/demo-shop",
+            "abcdef1234567890",
+            "checking...\nerror[E0425]: cannot find value\n\nwarning: 1 warning\nerror: test failed\n   \n\u{202e}\n",
+        )
+        .unwrap();
+        assert_eq!(
+            read(home.path()).unwrap().broken,
+            ["The main branch of demo-shop fails its checks at abcdef12: error: test failed"]
+        );
+
+        q.set_broken(
+            "/projects/other/repo",
+            "9999aaaa2222bbbb",
+            "first\nlast line\n",
+        )
+        .unwrap();
+        let two = read(home.path()).unwrap().broken;
+        assert_eq!(two.len(), 2);
+        assert!(two[0].contains("demo-shop"), "{two:?}");
+        assert_eq!(
+            two[1],
+            "The main branch of repo fails its checks at 9999aaaa: last line"
+        );
+
+        q.set_broken(
+            "/projects/demo-shop",
+            "abcdef1234567890",
+            &format!("head\n\u{1b}[31m\u{202e}{}\u{1b}[0m", "x".repeat(300)),
+        )
+        .unwrap();
+        let long = &read(home.path()).unwrap().broken[0];
+        assert!(
+            long.ends_with(&format!("abcdef12: {}", "x".repeat(160))),
+            "{long}"
         );
     }
 }

@@ -17,6 +17,22 @@ use std::{
 
 const PROMPT: &str = "Reply with the single word OK.";
 const FREE_REFUSED: &str = "the free model refused the test call: the call allows no tools, or its limit is used up; a real task will show which";
+/// The thinking counts as part of the answer, so a review needs this much room.
+pub const ROOM_TO_THINK: u32 = 16_000;
+
+/// A warning when a direct worker thinks, but reviews give its answer too little room.
+pub fn thinking_hint(worker: &Worker, answer_tokens: u32) -> Option<String> {
+    let thinks = worker
+        .thinking
+        .as_deref()
+        .is_some_and(|thinking| thinking != "none");
+    (worker.direct && thinks && answer_tokens < ROOM_TO_THINK).then(|| {
+        format!(
+            "{} thinks, and its reviews may end before their answer: answer_tokens in [reviews] is {answer_tokens}, better at least {ROOM_TO_THINK}",
+            worker.name
+        )
+    })
+}
 
 enum Outcome {
     Pass(String),
@@ -33,7 +49,6 @@ pub fn run(offline: bool, only: Option<&str>) -> Result<bool, String> {
     // Refuse before anything runs.
     let workers: Vec<&Worker> = match only {
         Some(name) => vec![settings.approved(name)?],
-        None if offline => vec![],
         None => settings.workers.iter().collect(),
     };
     let scratch = Scratch::new(&conyard_home)?;
@@ -54,7 +69,7 @@ pub fn run(offline: bool, only: Option<&str>) -> Result<bool, String> {
     };
 
     for tool in ["git", "gh", "claude", "opencode"] {
-        report(tool, version(tool, &scratch.0));
+        report(tool, version(tool, &scratch.0, needed(tool, &workers)));
     }
     for kind in [lock::Kind::Agent, lock::Kind::Check] {
         let dir = scratch.dir(kind.name())?;
@@ -63,6 +78,9 @@ pub fn run(offline: bool, only: Option<&str>) -> Result<bool, String> {
             Err(wrong) => Fail(wrong.join("; ")),
         };
         report(kind.name(), outcome);
+    }
+    if offline {
+        return Ok(ok);
     }
     let dirs: Vec<PathBuf> = (0..workers.len())
         .map(|i| scratch.dir(&format!("worker-{i}")))
@@ -78,6 +96,11 @@ pub fn run(offline: bool, only: Option<&str>) -> Result<bool, String> {
             report(&worker.name, outcome);
         }
     });
+    for worker in &workers {
+        if let Some(hint) = thinking_hint(worker, settings.reviews.answer_tokens) {
+            println!("{hint}");
+        }
+    }
     Ok(ok)
 }
 
@@ -116,7 +139,30 @@ impl Drop for Scratch {
     }
 }
 
-fn version(tool: &str, dir: &Path) -> Outcome {
+/// Whether the PATH program is used by the selected workers.
+fn needed(tool: &str, workers: &[&Worker]) -> bool {
+    if tool == "git" || tool == "gh" {
+        return true;
+    }
+    let cli = match tool {
+        "claude" => Cli::Claude,
+        "opencode" => Cli::Opencode,
+        _ => return false,
+    };
+    workers
+        .iter()
+        .any(|w| w.cli == cli && !w.direct && w.program.is_none())
+}
+
+fn version(tool: &str, dir: &Path, needed: bool) -> Outcome {
+    match asked_version(tool, dir) {
+        // Missing or broken: that hinders nobody here.
+        Fail(_) if !needed => Skip("no worker that is looked at uses it".into()),
+        outcome => outcome,
+    }
+}
+
+fn asked_version(tool: &str, dir: &Path) -> Outcome {
     match process::run(tool, &["--version"], dir, Duration::from_secs(20)) {
         Ok(out) if out.code == Some(0) => Pass(first_line(&out.stdout)),
         Ok(out) => Fail(format!("--version failed: {}", first_line(&out.stderr))),
@@ -353,6 +399,67 @@ mod tests {
     use super::*;
 
     const OPUS: &str = "claude-opus-5-6";
+
+    fn direct_worker(thinking: &str) -> Worker {
+        toml::from_str(&format!(
+            "name='mine'\ncli='opencode'\nmodel='mine/m'\ndirect=true\nthinking='{thinking}'\n"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn thinking_hint_warns_when_reviews_have_little_room() {
+        let hint = thinking_hint(&direct_worker("low"), 4_000).unwrap();
+        assert_eq!(
+            hint,
+            "mine thinks, and its reviews may end before their answer: answer_tokens in [reviews] is 4000, better at least 16000"
+        );
+    }
+
+    #[test]
+    fn thinking_hint_ignores_workers_without_direct_or_thinking() {
+        let mut plain = direct_worker("low");
+        plain.direct = false;
+        assert_eq!(thinking_hint(&plain, 4_000), None);
+        assert_eq!(thinking_hint(&direct_worker("none"), 4_000), None);
+    }
+
+    #[test]
+    fn thinking_hint_is_silent_with_enough_room() {
+        assert_eq!(thinking_hint(&direct_worker("high"), ROOM_TO_THINK), None);
+        assert_eq!(thinking_hint(&direct_worker("high"), 20_000), None);
+    }
+
+    fn cli_worker(cli: Cli, direct: bool, program: Option<&str>) -> Worker {
+        let mut worker = direct_worker("none");
+        worker.cli = cli;
+        worker.direct = direct;
+        worker.program = program.map(PathBuf::from);
+        worker
+    }
+
+    #[test]
+    fn git_and_gh_are_always_needed() {
+        assert!(needed("git", &[]));
+        assert!(needed("gh", &[]));
+    }
+
+    #[test]
+    fn a_cli_is_needed_only_by_its_non_direct_workers() {
+        let own = cli_worker(Cli::Opencode, false, None);
+        assert!(needed("opencode", &[&own]));
+        assert!(!needed("claude", &[&own]));
+        assert!(needed("claude", &[&cli_worker(Cli::Claude, false, None)]));
+        assert!(!needed("opencode", &[&direct_worker("none")]));
+    }
+
+    #[test]
+    fn a_worker_with_its_own_program_does_not_need_the_path_cli() {
+        let own = cli_worker(Cli::Opencode, false, Some("/usr/local/bin/opencode"));
+        assert!(!needed("opencode", &[&own]));
+        assert!(!needed("claude", &[&own]));
+    }
+
     fn answer(json: &str) -> Result<String, String> {
         claude_answer(json, OPUS, |m| m == OPUS || m == "claude-haiku-5-5")
     }

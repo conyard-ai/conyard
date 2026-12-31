@@ -172,7 +172,7 @@ fn first_break(line: &str) -> Option<String> {
         ("&&", "||"),
         ("||", "&&"),
     ];
-    let code = code_only(line);
+    let code = code_only(line, '_');
     let swap = |at: usize, old: &str, new: &str| {
         Some(format!("{}{new}{}", &line[..at], &line[at + old.len()..]))
     };
@@ -186,11 +186,38 @@ fn first_break(line: &str) -> Option<String> {
             return swap(at, old, new);
         }
     }
+    // Blank quotes with a non-value character so text in quotes is never broken.
+    let code = code_only(line, '#');
+    let bound = code.split_once(": ").is_some_and(|(_, after)| {
+        after.split_once(" + ").is_some_and(|(before, _)| {
+            before
+                .trim_start_matches('&')
+                .starts_with(char::is_uppercase)
+        })
+    });
+    if code.contains("where ")
+        || code.contains("impl")
+        || code.contains("->")
+        || code.contains("=>")
+        || bound
+    {
+        return None;
+    }
+    for (old, new) in [
+        (" < ", " <= "),
+        (" > ", " >= "),
+        (" + ", " - "),
+        (" - ", " + "),
+    ] {
+        if let Some(at) = find_between(&code, old) {
+            return swap(at, old, new);
+        }
+    }
     None
 }
 
 /// The line with texts and comments blanked out at the same length, so positions stay valid.
-fn code_only(line: &str) -> String {
+fn code_only(line: &str, blank: char) -> String {
     let mut out = String::with_capacity(line.len());
     let mut in_text = false;
     let mut chars = line.char_indices().peekable();
@@ -199,17 +226,17 @@ fn code_only(line: &str) -> String {
             break;
         }
         if !in_text && line[at..].starts_with("'\"'") {
-            out.push_str("___");
+            out.push_str(&blank.to_string().repeat(3));
             chars.next();
             chars.next();
             continue;
         }
-        let blank = in_text || c == '"';
+        let blanked = in_text || c == '"';
         if c == '"' {
             in_text = !in_text;
         }
-        out.push_str(&if blank {
-            "_".repeat(c.len_utf8())
+        out.push_str(&if blanked {
+            blank.to_string().repeat(c.len_utf8())
         } else {
             c.into()
         });
@@ -217,7 +244,7 @@ fn code_only(line: &str) -> String {
             && c == '\\'
             && let Some((_, next)) = chars.next()
         {
-            out.push_str(&"_".repeat(next.len_utf8()));
+            out.push_str(&blank.to_string().repeat(next.len_utf8()));
         }
     }
     out
@@ -226,18 +253,30 @@ fn code_only(line: &str) -> String {
 /// An operator between two values. A closure without arguments also begins with `||`, and
 /// swapping that would only fail to compile.
 fn find_operator(code: &str, operator: &str) -> Option<usize> {
+    let padded = operator.starts_with(' ') || operator.ends_with(' ');
     code.match_indices(operator).map(|(at, _)| at).find(|&at| {
         let before = &code[..at];
-        let spaced = before.is_empty() || before.ends_with(' ');
+        let spaced = padded || before.is_empty() || before.ends_with(' ');
         let left = before.trim_end();
         let value = left.ends_with(|c: char| c.is_alphanumeric() || "_)]}?".contains(c))
             && !["move", "return", "else", "in"]
                 .iter()
                 .any(|w| left.split(|c: char| !c.is_alphanumeric()).next_back() == Some(w));
         spaced
-            && code[at + operator.len()..].starts_with(' ')
+            && (padded || code[at + operator.len()..].starts_with(' '))
             && (value || (left.is_empty() && operator != "||"))
     })
+}
+
+/// A spaced operator between two values: letter, digit, `_`, `)` or `]` on the left,
+/// and letter, digit, `_`, `(` or `&` on the right.
+fn find_between(code: &str, operator: &str) -> Option<usize> {
+    let at = find_operator(code, operator)?;
+    let left = code[..at].trim_end();
+    let after = &code[at + operator.len()..];
+    (left.ends_with(|c: char| c.is_alphanumeric() || "_)]".contains(c))
+        && after.starts_with(|c: char| c.is_alphanumeric() || "_(&".contains(c)))
+    .then_some(at)
 }
 
 fn find_word(line: &str, word: &str) -> Option<usize> {
@@ -399,6 +438,55 @@ mod tests {
             ("f(x)? >= 2", "f(x)? > 2"),
         ] {
             assert_eq!(first_break(line).as_deref(), Some(broken), "{line}");
+        }
+    }
+
+    #[test]
+    fn new_operators_get_one_break() {
+        let cases = [
+            ("if a < b { }", "if a <= b { }"),
+            ("if a > b { }", "if a >= b { }"),
+            ("let x = a + b;", "let x = a - b;"),
+            ("let x = a - b;", "let x = a + b;"),
+        ];
+        for (old, broken) in cases {
+            let p = patch("src/a.rs", "@@ -0,0 +1,1 @@\n+");
+            let got = derive(&format!("{p}{old}\n"), 5);
+            assert_eq!(got.len(), 1, "{old}");
+            assert_eq!(got[0].broken_line, broken, "{old}");
+        }
+    }
+
+    #[test]
+    fn bounds_and_quotes_are_left_alone() {
+        for line in [
+            "fn f<T>(x: T) where T: Clone + Debug { }",
+            "impl Foo + Send for Bar { }",
+            "fn f<T: Clone + Debug>(x: T) { }",
+            "let s = \"a + b < c\";",
+        ] {
+            let p = patch("src/a.rs", "@@ -0,0 +1,1 @@\n+");
+            assert!(derive(&format!("{p}{line}\n"), 5).is_empty(), "{line}");
+        }
+    }
+
+    #[test]
+    fn generic_types_are_left_alone() {
+        for line in [
+            "let v: Vec<u8> = Vec::new();",
+            "let m: HashMap<String, Vec<i32>> = HashMap::new();",
+            "fn f<T>(x: T) { let y = x; }",
+        ] {
+            let p = patch("src/a.rs", "@@ -0,0 +1,1 @@\n+");
+            assert!(derive(&format!("{p}{line}\n"), 5).is_empty(), "{line}");
+        }
+    }
+
+    #[test]
+    fn negative_numbers_are_left_alone() {
+        for line in ["let x = -1;", "let x = a - -1;", "let x = a + -1;"] {
+            let p = patch("src/a.rs", "@@ -0,0 +1,1 @@\n+");
+            assert!(derive(&format!("{p}{line}\n"), 5).is_empty(), "{line}");
         }
     }
 

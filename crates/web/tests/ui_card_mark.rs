@@ -40,6 +40,7 @@ fn info(name: &str, own_agent: bool) -> overview::WorkerInfo {
     overview::WorkerInfo {
         name: name.into(),
         local: true,
+        effort: "default".into(),
         own_agent,
         reviews_only: false,
         state: "working",
@@ -77,6 +78,7 @@ fn an_own_harness_card_marks_the_worker_and_names_the_harness() {
     let data = overview::Overview {
         cards: vec![card(1, Some("own-w"))],
         workers: vec![info("own-w", true), info("other-w", false)],
+        broken: Vec::new(),
     };
     let own = mark_html(worker::mark(true, false));
     let badge = "<span class=\"tag own-harness\">own harness</span>";
@@ -94,6 +96,7 @@ fn another_program_shows_its_symbol_without_the_own_badge() {
     let data = overview::Overview {
         cards: vec![card(2, Some("other-w"))],
         workers: vec![info("own-w", true), info("other-w", false)],
+        broken: Vec::new(),
     };
     let html = board::page(&data).unwrap();
     let one = card_html(&html, 2);
@@ -115,6 +118,7 @@ fn a_reviews_only_card_shows_the_reviewer_mark_without_the_own_badge() {
     let data = overview::Overview {
         cards: vec![card(5, Some("review-w"))],
         workers: vec![reviewer],
+        broken: Vec::new(),
     };
     let html = board::page(&data).unwrap();
     let one = card_html(&html, 5);
@@ -132,6 +136,7 @@ fn an_unknown_worker_keeps_its_name_but_has_no_mark() {
     let data = overview::Overview {
         cards: vec![card(3, Some("gone-w"))],
         workers: vec![info("own-w", true), info("other-w", false)],
+        broken: Vec::new(),
     };
     let html = board::page(&data).unwrap();
     let one = card_html(&html, 3);
@@ -145,6 +150,7 @@ fn a_card_without_a_worker_has_no_chip_or_mark() {
     let data = overview::Overview {
         cards: vec![card(4, None)],
         workers: vec![info("own-w", true)],
+        broken: Vec::new(),
     };
     let html = board::page(&data).unwrap();
     let one = card_html(&html, 4);

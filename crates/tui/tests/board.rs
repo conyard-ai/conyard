@@ -58,6 +58,7 @@ fn worker_kind(
         local,
         own_agent,
         reviews_only: false,
+        effort: "default".into(),
         state,
         tasks: task.into_iter().collect(),
     }
@@ -100,6 +101,7 @@ fn empty_board_shows_headers_and_counts() {
     let empty = Overview {
         cards: Vec::new(),
         workers: Vec::new(),
+        broken: Vec::new(),
     };
     let all = screen(160, 40, &empty, None);
     assert!(all.contains("Workers: none"));
@@ -119,6 +121,7 @@ fn worker_line_shows_name_tier_state_and_task() {
             worker("local-w", true, "working", Some(42)),
             worker("host-w", false, "idle", None),
         ],
+        broken: Vec::new(),
     };
     for (w, h) in [(160, 40), (80, 24)] {
         let strip = screen(w, h, &data, None);
@@ -133,6 +136,7 @@ fn worker_line_marks_its_kind_before_the_name() {
     let own_only = Overview {
         cards: Vec::new(),
         workers: vec![worker_kind("own-w", true, true, "working", Some(7))],
+        broken: Vec::new(),
     };
     let text = screen(160, 40, &own_only, None);
     assert!(text.contains("◆ own-w local working #7"), "{text}");
@@ -141,6 +145,7 @@ fn worker_line_marks_its_kind_before_the_name() {
     let other_only = Overview {
         cards: Vec::new(),
         workers: vec![worker("host-w", false, "idle", None)],
+        broken: Vec::new(),
     };
     let text = screen(160, 40, &other_only, None);
     assert!(text.contains("Workers: 1 idle"), "{text}");
@@ -156,6 +161,7 @@ fn worker_line_ends_with_a_legend_when_both_kinds_run() {
             worker_kind("own-w", true, true, "working", Some(7)),
             worker("host-w", false, "working", Some(8)),
         ],
+        broken: Vec::new(),
     };
     let text = screen(200, 40, &data, None);
     assert!(text.contains("◆ own-w local working #7"), "{text}");
@@ -172,6 +178,7 @@ fn a_reviews_only_worker_has_its_own_symbol_and_legend() {
     let only = Overview {
         cards: Vec::new(),
         workers: vec![reviewer()],
+        broken: Vec::new(),
     };
     let text = screen(160, 40, &only, None);
     assert!(text.contains("◇ review-w hosted working #11"), "{text}");
@@ -183,6 +190,7 @@ fn a_reviews_only_worker_has_its_own_symbol_and_legend() {
             worker_kind("own-w", true, true, "working", Some(7)),
             reviewer(),
         ],
+        broken: Vec::new(),
     };
     let text = screen(200, 40, &with_own, None);
     assert!(text.contains("◇ review-w hosted working #11"), "{text}");
@@ -194,6 +202,7 @@ fn a_reviews_only_worker_has_its_own_symbol_and_legend() {
             worker("host-w", false, "working", Some(8)),
             reviewer(),
         ],
+        broken: Vec::new(),
     };
     let text = screen(240, 40, &all, None);
     assert!(text.contains("↗ host-w hosted working #8"), "{text}");
@@ -221,6 +230,7 @@ fn while_nobody_works_the_row_below_the_workers_says_why() {
             worker_kind("own-w", true, true, "idle", None),
             worker("host-w", false, "idle", None),
         ],
+        broken: Vec::new(),
     };
     // Also in a narrow window, where the row of the workers is cut off.
     for width in [240, 80, 40] {
@@ -236,6 +246,7 @@ fn while_nobody_works_the_row_below_the_workers_says_why() {
     let empty = Overview {
         cards: Vec::new(),
         workers: vec![worker("local-w", true, "idle", None)],
+        broken: Vec::new(),
     };
     let text = screen(160, 40, &empty, None);
     assert!(
@@ -250,6 +261,7 @@ fn running_or_checking_card_leaves_the_worker_line_as_before() {
         let data = Overview {
             cards: vec![card(12, state, "Replace queries")],
             workers: vec![worker("local-w", true, "working", Some(12))],
+            broken: Vec::new(),
         };
         let text = screen(160, 40, &data, None);
         assert!(
@@ -269,6 +281,7 @@ fn worker_line_keeps_its_marks_in_a_narrow_window() {
             worker_kind("own-w", true, true, "working", Some(7)),
             worker("host-w", false, "working", Some(8)),
         ],
+        broken: Vec::new(),
     };
     let text = screen(40, 6, &data, None);
     assert!(text.contains('◆') && text.contains('↗'), "{text}");
@@ -292,12 +305,13 @@ fn worker_line_lists_only_working_workers_and_counts_the_others() {
     let data = Overview {
         cards: Vec::new(),
         workers,
+        broken: Vec::new(),
     };
     let text = screen(240, 40, &data, None);
     let first = text.lines().next().unwrap().trim_end();
     assert_eq!(
         first,
-        "Workers: ◆ own-w local working #7  |  ↗ host-w hosted working #8  |  ◇ review-w hosted working #11  |  9 idle · ◆ own agent  ↗ other program  ◇ only reviews"
+        "Workers: ◆ own-w local working #7  |  ↗ host-w hosted working #8  |  ◇ review-w hosted working #11  |  9 idle · ◆ own agent  ↗ other program  ◇ only reviews  |  effort: own-w default, host-w default, review-w default"
     );
     assert!(!first.contains("w1 "), "{first}");
 }
@@ -309,6 +323,7 @@ fn all_idle_workers_count_without_a_legend() {
         workers: (1..=11)
             .map(|i| worker(&format!("w{i}"), true, "idle", None))
             .collect(),
+        broken: Vec::new(),
     };
     let text = screen(160, 40, &data, None);
     assert_eq!(text.lines().next().unwrap().trim_end(), "Workers: 11 idle");
@@ -323,11 +338,12 @@ fn all_working_workers_are_listed_without_a_count() {
             worker("a-w", true, "working", Some(1)),
             worker_kind("b-w", false, true, "working", Some(2)),
         ],
+        broken: Vec::new(),
     };
     let text = screen(160, 40, &data, None);
     assert_eq!(
         text.lines().next().unwrap().trim_end(),
-        "Workers: ↗ a-w local working #1  |  ◆ b-w hosted working #2 · ◆ own agent  ↗ other program"
+        "Workers: ↗ a-w local working #1  |  ◆ b-w hosted working #2 · ◆ own agent  ↗ other program  |  effort: a-w default, b-w default"
     );
     assert!(!text.contains("idle"), "{text}");
 }
@@ -341,11 +357,12 @@ fn working_worker_at_the_end_of_twelve_fits_in_a_narrow_window() {
     let data = Overview {
         cards: Vec::new(),
         workers,
+        broken: Vec::new(),
     };
     let text = screen(80, 24, &data, None);
     assert_eq!(
         text.lines().next().unwrap().trim_end(),
-        "Workers: ↗ last-w hosted working #99  |  11 idle"
+        "Workers: ↗ last-w hosted working #99  |  11 idle  |  effort: last-w default"
     );
 }
 
@@ -373,6 +390,7 @@ fn idle_and_off_are_counted_separately_without_a_working_worker() {
             held,
         ],
         workers,
+        broken: Vec::new(),
     };
     let text = screen(160, 40, &data, None);
     let mut rows = text.lines();
@@ -395,11 +413,12 @@ fn idle_and_off_are_counted_separately_after_working_workers() {
     let data = Overview {
         cards: Vec::new(),
         workers,
+        broken: Vec::new(),
     };
     let text = screen(200, 40, &data, None);
     assert_eq!(
         text.lines().next().unwrap().trim_end(),
-        "Workers: ◆ own-w local working #7  |  ↗ host-w hosted working #8  |  3 idle, 2 off · ◆ own agent  ↗ other program"
+        "Workers: ◆ own-w local working #7  |  ↗ host-w hosted working #8  |  3 idle, 2 off · ◆ own agent  ↗ other program  |  effort: own-w default, host-w default"
     );
     assert_eq!(
         text.lines().nth(1).unwrap().trim_end(),
@@ -418,10 +437,11 @@ fn only_off_is_counted_without_idle() {
         let data = Overview {
             cards: Vec::new(),
             workers,
+            broken: Vec::new(),
         };
         let text = screen(160, 40, &data, None);
         let expected = if working {
-            "Workers: ↗ work-w hosted working #12  |  2 off"
+            "Workers: ↗ work-w hosted working #12  |  2 off  |  effort: work-w default"
         } else {
             "Workers: 2 off"
         };
@@ -440,10 +460,11 @@ fn only_idle_is_counted_without_off() {
         let data = Overview {
             cards: Vec::new(),
             workers,
+            broken: Vec::new(),
         };
         let text = screen(160, 40, &data, None);
         let expected = if working {
-            "Workers: ↗ work-w hosted working #12  |  3 idle"
+            "Workers: ↗ work-w hosted working #12  |  3 idle  |  effort: work-w default"
         } else {
             "Workers: 3 idle"
         };
@@ -479,6 +500,7 @@ fn wide_board_shows_columns_counts_cards_step_and_time() {
             card(71, State::Cancelled, "Stopped"),
         ],
         workers: vec![worker("local-w", true, "working", Some(12))],
+        broken: Vec::new(),
     };
     let text = screen(160, 40, &data, None);
     for h in [
@@ -524,6 +546,7 @@ fn long_goals_take_at_most_two_lines_at_both_sizes() {
     let data = Overview {
         cards: vec![c],
         workers: Vec::new(),
+        broken: Vec::new(),
     };
     for (w, h) in [(160, 40), (80, 24)] {
         let text = screen(w, h, &data, Some(7));
@@ -546,6 +569,7 @@ fn control_characters_in_goals_and_steps_are_removed() {
     let data = Overview {
         cards: vec![c],
         workers: vec![worker("local-w", true, "working", Some(9))],
+        broken: Vec::new(),
     };
     let text = screen(80, 24, &data, Some(9));
     assert!(text.contains("Fix [31mroundingbug"));
@@ -573,6 +597,7 @@ fn queued_cards_say_what_they_wait_for_and_clean_the_file_name() {
     let data = Overview {
         cards: vec![held, after, free, running, unsafe_card, postponed],
         workers: Vec::new(),
+        broken: Vec::new(),
     };
     let text = screen(180, 40, &data, None);
     for want in [
@@ -600,6 +625,7 @@ fn selected_card_is_marked_and_narrow_shows_its_column() {
             card(5, State::Merged, "Already done"),
         ],
         workers: Vec::new(),
+        broken: Vec::new(),
     };
     for (w, h) in [(160, 40), (80, 24)] {
         let text = screen(w, h, &data, Some(30));
@@ -628,6 +654,7 @@ fn state_colors_and_dots_follow_ui_md() {
             card(17, State::Merged, "Fix tax rounding"),
         ],
         workers: Vec::new(),
+        broken: Vec::new(),
     };
     let b = buffer(160, 40, &data, None);
     let expected: &[(i64, Color, &str)] = &[
@@ -671,6 +698,7 @@ fn board_ends_at_widths_one_two_three_and_ten() {
     let data = Overview {
         cards: vec![card(7, State::Queued, long)],
         workers: Vec::new(),
+        broken: Vec::new(),
     };
     for w in [1, 2, 3, 10] {
         let text = screen(w, 5, &data, Some(7));
@@ -691,6 +719,7 @@ fn wide_goal_text_stays_inside_its_column() {
             "中文测试 中文测试 中文测试 中文测试",
         )],
         workers: Vec::new(),
+        broken: Vec::new(),
     };
     let mut t = Terminal::new(TestBackend::new(160, 12)).unwrap();
     t.draw(|f| draw(f, &data, Some(7))).unwrap();
@@ -717,4 +746,35 @@ fn wide_goal_text_stays_inside_its_column() {
             );
         }
     }
+}
+
+#[test]
+fn broken_main_branch_appears_under_the_worker_line_in_amber() {
+    let mut data = Overview {
+        cards: Vec::new(),
+        workers: Vec::new(),
+        broken: Vec::new(),
+    };
+    let plain = screen(160, 12, &data, None);
+    assert!(!plain.contains("The main branch of"), "{plain}");
+
+    let line = "The main branch of demo-shop fails its checks at abcdef12: error: test failed";
+    data.broken = vec![line.into()];
+    let b = buffer(160, 12, &data, None);
+    let text = screen(160, 12, &data, None);
+    assert_eq!(text.lines().next().unwrap().trim_end(), "Workers: none");
+    assert_eq!(text.lines().nth(1).unwrap().trim_end(), line);
+    let (x, y) = cell_at(&b, "The main branch");
+    assert_eq!(y, 1);
+    assert_eq!(b[(x, y)].fg, Color::Yellow);
+    assert_eq!(text.lines().nth(2).unwrap().trim(), "");
+    assert!(text.lines().nth(3).unwrap().contains("Proposed (0)"));
+
+    data.broken
+        .push("The main branch of other fails its checks at 9999aaaa: cargo test failed".into());
+    let two = screen(160, 12, &data, None);
+    assert!(two.contains("demo-shop"), "{two}");
+    assert!(two.contains("other fails"), "{two}");
+    assert!(two.contains("Proposed (0)"), "{two}");
+    assert!(two.lines().all(|l| l.chars().all(|c| !c.is_control())));
 }

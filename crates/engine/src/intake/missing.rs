@@ -281,6 +281,100 @@ fn in_tests(path: &str) -> bool {
         .is_some_and(|(dir, _)| dir.split('/').any(|part| part == "tests"))
 }
 
+/// A capital name from the contract and the files outside `paths` that build it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Built {
+    pub name: String,
+    pub files: Vec<String>,
+    pub more: usize,
+}
+
+/// Files outside `paths` that build a struct named in `goal` or `done_when`.
+pub fn builders(
+    goal: &str,
+    done_when: &str,
+    paths: &[String],
+    files: &[(String, String)],
+) -> Vec<Built> {
+    let Ok(allowed) = crate::project::globs(paths) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = Vec::new();
+    for text in [goal, done_when] {
+        for word in words(text) {
+            if word.starts_with(|c: char| c.is_ascii_uppercase())
+                && !names.iter().any(|n| n == word)
+                && files
+                    .iter()
+                    .any(|(_, text)| contains_word(text, &format!("struct {word}")))
+            {
+                names.push(word.to_owned());
+            }
+        }
+    }
+    let mut out: Vec<Built> = names
+        .iter()
+        .map(|name| Built {
+            name: name.clone(),
+            files: Vec::new(),
+            more: 0,
+        })
+        .collect();
+    for (path, text) in files {
+        if allowed.is_match(path) {
+            continue;
+        }
+        for built in &mut out {
+            if text.lines().any(|line| builds(line, &built.name)) {
+                built.files.push(path.clone());
+            }
+        }
+    }
+    for built in &mut out {
+        built.files.sort_by_key(|p| std::cmp::Reverse(in_tests(p)));
+        built.more = built.files.len().saturating_sub(12);
+        built.files.truncate(12);
+    }
+    out.retain(|b| !b.files.is_empty());
+    out
+}
+
+/// Whether one line builds `name`, or takes it apart, which a new field breaks as well. Each
+/// place where the name stands before a brace is looked at on its own.
+fn builds(line: &str, name: &str) -> bool {
+    let trimmed = line.trim_start();
+    if trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with("* ") {
+        return false;
+    }
+    line.match_indices(name).any(|(at, _)| {
+        let before = &line[..at];
+        let mut after = &line[at + name.len()..];
+        // `Name::<u8> { .. }` builds it too.
+        if let Some((_, rest)) = after.strip_prefix("::<").and_then(|t| t.split_once('>')) {
+            after = rest;
+        }
+        let after = after.trim_start_matches([' ', '\t']);
+        // An odd number of quotes before a place: it stands in a text.
+        let in_text = |at: usize| before[..at].matches('"').count() % 2 == 1;
+        let in_comment = ["//", "/*"]
+            .iter()
+            .any(|sign| before.match_indices(sign).any(|(at, _)| !in_text(at)));
+        let is_code = !in_comment && !in_text(before.len());
+        let ends = before.trim_end();
+        // Its definition, the block of an `impl`, and the type that a function returns.
+        let defines = ends.ends_with("->")
+            || ends
+                .rsplit(|c: char| !is_word(c))
+                .next()
+                .is_some_and(|word| matches!(word, "struct" | "for" | "impl"))
+            || (trimmed.starts_with("impl") && !before.contains('{'));
+        after.starts_with('{')
+            && is_code
+            && !before.chars().next_back().is_some_and(is_word)
+            && !defines
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -510,5 +604,118 @@ mod tests {
         let eight = files(8);
         let iter = eight.iter().map(|(p, t)| (p.as_str(), t.as_str()));
         assert_eq!(find("Use LOOK.", "", &["allowed"], iter).len(), 5);
+    }
+
+    fn built(goal: &str, done: &str, paths: &[&str], files: &[(&str, &str)]) -> Vec<Built> {
+        let paths: Vec<String> = paths.iter().map(|s| s.to_string()).collect();
+        let files: Vec<(String, String)> = files
+            .iter()
+            .map(|(p, t)| (p.to_string(), t.to_string()))
+            .collect();
+        builders(goal, done, &paths, &files)
+    }
+
+    fn want_built(name: &str, files: &[&str], more: usize) -> Built {
+        Built {
+            name: name.to_string(),
+            files: files.iter().map(|s| s.to_string()).collect(),
+            more,
+        }
+    }
+
+    #[test]
+    fn builders_find_only_struct_constructions() {
+        let got = built(
+            "Use WidgetKind and NoneName.",
+            "Check GadgetKind.",
+            &["allowed/"],
+            &[
+                ("allowed/def.rs", "pub struct WidgetKind { pub x: u8 }"),
+                ("src/a.rs", "let w = WidgetKind { x: 1 };"),
+                (
+                    "src/b.rs",
+                    "impl WidgetKind { fn new() -> Self { Self { x: 0 } } }",
+                ),
+                ("src/c.rs", "fn f() -> WidgetKind { unimplemented!() }"),
+                ("src/d.rs", "// WidgetKind { x: 1 }"),
+                ("allowed/skip.rs", "WidgetKind { x: 2 }"),
+                ("src/e.rs", "GadgetKind { }"),
+                ("src/f.rs", "WidgetKind{x: 1}"),
+                ("src/g.rs", "fn new() -> Self { WidgetKind { x: 0 } }"),
+                ("src/h.rs", "fn f() -> WidgetKind { WidgetKind { x: 1 } }"),
+                ("src/i.rs", "fn f(a: impl Fn()) { WidgetKind { x: 1 }; }"),
+                ("src/j.rs", "impl<T> WidgetKind { }"),
+                ("src/k.rs", "let x = 1; // WidgetKind { x: 1 }"),
+                ("src/n.rs", "f(\"https://a.test\", WidgetKind { x: 1 });"),
+                ("src/m.rs", "let s = \"WidgetKind { x: 1 }\";"),
+                ("src/l.rs", "let w = WidgetKind::<u8> { x: 1 };"),
+            ],
+        );
+        assert_eq!(
+            got,
+            vec![want_built(
+                "WidgetKind",
+                &[
+                    "src/a.rs", "src/f.rs", "src/g.rs", "src/h.rs", "src/i.rs", "src/n.rs",
+                    "src/l.rs"
+                ],
+                0
+            )]
+        );
+    }
+
+    #[test]
+    fn builders_keep_common_names_and_put_tests_first() {
+        let mut files: Vec<(String, String)> = (0..12)
+            .map(|i| (format!("src/f{i}.rs"), "WidgetKind { x: 1 }".into()))
+            .collect();
+        files.push(("tests/t1.rs".into(), "WidgetKind { x: 2 }".into()));
+        files.push(("tests/t2.rs".into(), "WidgetKind { x: 3 }".into()));
+        files.push(("src/def.rs".into(), "struct WidgetKind;".into()));
+        let got = builders("Use WidgetKind.", "", &[], &files);
+        assert_eq!(
+            got,
+            vec![want_built(
+                "WidgetKind",
+                &[
+                    "tests/t1.rs",
+                    "tests/t2.rs",
+                    "src/f0.rs",
+                    "src/f1.rs",
+                    "src/f2.rs",
+                    "src/f3.rs",
+                    "src/f4.rs",
+                    "src/f5.rs",
+                    "src/f6.rs",
+                    "src/f7.rs",
+                    "src/f8.rs",
+                    "src/f9.rs",
+                ],
+                2,
+            )]
+        );
+    }
+
+    #[test]
+    fn builders_use_names_in_order_and_skip_impl_and_glob_paths() {
+        let got = built(
+            "Make AlphaKind.",
+            "Then BetaKind and AlphaKind.",
+            &["src/allowed/**", "src/defs.rs"],
+            &[
+                ("src/defs.rs", "struct AlphaKind; struct BetaKind;"),
+                ("src/a.rs", "AlphaKind   { x: 1 }"),
+                ("src/allowed/b.rs", "BetaKind { x: 1 }"),
+                ("src/c.rs", "impl Trait for BetaKind { }"),
+                ("src/d.rs", "BetaKind { x: 2 }"),
+            ],
+        );
+        assert_eq!(
+            got,
+            vec![
+                want_built("AlphaKind", &["src/a.rs"], 0),
+                want_built("BetaKind", &["src/d.rs"], 0),
+            ]
+        );
     }
 }

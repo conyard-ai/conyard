@@ -47,6 +47,7 @@ fn fixture() -> overview::Overview {
             card(99, queue::State::Review, 1_772_415_000),
         ],
         workers: Vec::new(),
+        broken: Vec::new(),
     }
 }
 
@@ -130,6 +131,7 @@ fn an_empty_list_says_nothing_is_finished_yet() {
     let only_open = overview::Overview {
         cards: vec![card(99, queue::State::Review, 100)],
         workers: Vec::new(),
+        broken: Vec::new(),
     };
     let html = view(&archive::archive(&only_open));
     assert!(html.contains(archive::EMPTY), "{html}");
