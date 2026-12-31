@@ -248,9 +248,18 @@ The full design is in [UI.md](UI.md), with a clickable [mockup](ui/mockup.html).
 - For code, all tests run. They take well under a minute, and a wrong guess about which tests matter would let a bug through. When that gets slow, split the crate, and test the changed parts and everything that depends on them.
 - The same idea belongs in Conyard: while an agent works, `conyard-check` may run only the affected checks, but the final verdict always comes from all of them on a clean copy.
 
-## 13. Milestones
+## 13. Versions and milestones
 
-Each ends with something usable and a check that proves it.
+Two versions come first. Each makes one promise, and an issue belongs to it only when the promise fails without it.
+
+| Version | Promise |
+|---|---|
+| 0.1 | On your own Mac, Conyard takes a task from an issue to a reviewed pull request, and tells you when something is wrong. |
+| 0.2 | Twenty real tasks show in numbers whether Conyard is worth it: **go or stop**, see section 1. |
+
+Linux and Claude as a worker are on trial in 0.1: both work, but the promise does not include them yet.
+
+The milestones below group the work by its part of Conyard. What is in none of the two versions stays there. Each ends with something usable and a check that proves it.
 
 | | Builds | Done when |
 |---|---|---|
