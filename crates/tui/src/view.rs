@@ -60,12 +60,27 @@ pub fn draw(frame: &mut Frame, data: &Overview, selected: Option<i64>) {
     if area.area() == 0 {
         return;
     }
-    frame.render_widget(Paragraph::new(workers(data)), area);
+    let mut header: Vec<Line<'static>> = Vec::new();
+    let head = workers(data);
+    let mut worker_lines = head.lines();
+    header.push(Line::raw(
+        worker_lines.next().unwrap_or_default().to_string(),
+    ));
+    let broken: Vec<Line<'static>> = data
+        .broken
+        .iter()
+        .flat_map(|line| fit(line, area.width as usize, 1))
+        .map(|line| Line::styled(line, AMBER))
+        .collect();
+    let extra = broken.len() as u16;
+    header.extend(broken);
+    header.extend(worker_lines.map(|line| Line::raw(line.to_string())));
+    frame.render_widget(Paragraph::new(header), area);
     let body = Rect::new(
         area.x,
-        area.y.saturating_add(2),
+        area.y.saturating_add(2 + extra),
         area.width,
-        area.height.saturating_sub(2),
+        area.height.saturating_sub(2 + extra),
     );
     let groups = group(data);
     let narrow = area.width < 100;

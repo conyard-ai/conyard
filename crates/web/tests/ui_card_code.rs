@@ -110,6 +110,7 @@ fn html_inside_backticks_is_code_and_escaped() {
     let data = overview::Overview {
         cards: vec![card(goal)],
         workers: Vec::new(),
+        broken: Vec::new(),
     };
     let html = board::page(&data).unwrap();
     let one = card_html(&html);
@@ -127,6 +128,7 @@ fn the_title_and_preview_keep_the_words_without_backticks() {
     let data = overview::Overview {
         cards: vec![card("Fix `cart.rs` rounding")],
         workers: Vec::new(),
+        broken: Vec::new(),
     };
     let html = board::page(&data).unwrap();
     let one = card_html(&html);

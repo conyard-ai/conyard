@@ -689,7 +689,7 @@ fn parse_steps(text: &str, row: &queue::AttemptRow) -> Vec<Step> {
 }
 
 /// Keeps printable text (including newlines) and drops control characters and ANSI sequences.
-fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
