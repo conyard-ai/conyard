@@ -194,9 +194,20 @@ impl Queue {
         self.set(worker, "ends_at", Value::Null)
     }
 
-    /// Sets the time until which the worker rests after its plan is used up.
+    /// Lets the worker rest until this time after its plan is used up. A rest that already
+    /// stands is never made shorter: several tasks of one worker may be refused, and a later
+    /// refusal may know less about the plan. One statement, so no two of them can cross.
     pub fn set_rest(&self, worker: &str, until: i64) -> Result<(), String> {
-        self.set(worker, "rests_until", Value::from(until))
+        check_name(worker)?;
+        self.db
+            .execute(
+                "INSERT INTO worker_limits (name, rests_until) VALUES (?1, ?2)
+                 ON CONFLICT(name) DO UPDATE SET rests_until =
+                 MAX(COALESCE(rests_until, excluded.rests_until), excluded.rests_until)",
+                params![worker, until],
+            )
+            .map_err(text)?;
+        Ok(())
     }
 
     /// Removes the rest.
@@ -469,6 +480,8 @@ mod tests {
         assert_eq!(q.limits("a").unwrap().rests_until, Some(1800));
         assert_eq!(q.all_limits().unwrap()[0].1.rests_until, Some(1800));
         q.set_rest("a", 1900).unwrap();
+        // A later refusal with a shorter time leaves the longer rest.
+        q.set_rest("a", 1850).unwrap();
         let got = q.limits("a").unwrap();
         assert_eq!(got.rests_until, Some(1900));
         assert_eq!(

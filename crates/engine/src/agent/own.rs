@@ -266,7 +266,7 @@ impl Own<'_> {
                     let now = SystemTime::now()
                         .duration_since(UNIX_EPOCH)
                         .map_or(0, |d| d.as_secs() as i64);
-                    usage::left(&failure.headers, now).resets_at
+                    usage::works_again_at(&failure.headers, now)
                 } else {
                     None
                 };

@@ -93,8 +93,28 @@ const MAX_LATER_TRIES: i64 = 8;
 /// forever. The user set the limits, so this never gives up or asks for help.
 const LIMIT_PAUSE: Duration = Duration::from_secs(60);
 
-/// How long a worker rests after its plan is used up.
+/// How long a worker rests after its plan is used up when no reset time is known.
 const REST_SECS: u64 = 3_600;
+/// A provider may name a reset only seconds away, again and again. Each try starts the task
+/// for nothing, so the worker always rests at least this long.
+const SHORTEST_REST_SECS: i64 = 300;
+/// A provider may report a reset weeks away, but waiting that long leaves the worker idle
+/// for no gain: after seven days Conyard tries again, in case the limit has changed.
+const LONGEST_REST_SECS: i64 = 7 * 24 * 3_600;
+
+/// When a worker whose plan is used up may try again: the reset time of the provider, at
+/// least five minutes and at most seven days from now, and an hour from now without a time
+/// or with one that is past. A time that passed only just now, while the attempt came to its
+/// end, still counts. Pure: no files, no clock.
+fn rest_until(resets_at: Option<i64>, now: i64) -> i64 {
+    let shortest = now.saturating_add(SHORTEST_REST_SECS);
+    let longest = now.saturating_add(LONGEST_REST_SECS);
+    resets_at
+        .filter(|at| *at > now.saturating_sub(SHORTEST_REST_SECS))
+        .map_or(now.saturating_add(REST_SECS as i64), |at| {
+            at.clamp(shortest, longest)
+        })
+}
 
 /// How long a broken base commit keeps every task of a project waiting.
 /// After an hour tasks may try again, because the cause may have been the computer.
@@ -988,7 +1008,8 @@ fn end_attempt_with(
     {
         println!("Could not clear the broken base: {err}");
     }
-    // A used-up plan rests the worker; its task waits and stays queued.
+    // A used-up plan rests the worker until the provider works again; its task waits and stays queued.
+    let resets_at = result.as_ref().ok().and_then(|d| d.progress.resets_at);
     let used_up_until = matches!(
         &result,
         Ok(run::Done {
@@ -997,7 +1018,7 @@ fn end_attempt_with(
         })
     )
     .then(|| {
-        let until = unix_now().saturating_add(REST_SECS as i64);
+        let until = rest_until(resets_at, unix_now());
         // As above: only the owner of the attempt may say something about the worker.
         if queue.renew(claim).is_ok()
             && let Err(err) = queue.set_rest(&name, until)
@@ -2216,9 +2237,46 @@ mod tests {
                 .unwrap()
                 .rests_until
                 .is_some_and(|at| at >= before + REST_SECS as i64),
-            "the worker rests for the whole hour"
+            "the worker rests until the provider works again"
         );
         assert_eq!(f.queue.postponements(id).unwrap(), 0);
+    }
+
+    #[test]
+    fn rest_until_uses_a_future_reset_time() {
+        assert_eq!(
+            rest_until(Some(1_800_000_900), 1_800_000_000),
+            1_800_000_900
+        );
+    }
+
+    #[test]
+    fn rest_until_uses_an_hour_without_a_reset_time() {
+        assert_eq!(
+            rest_until(None, 1_800_000_000),
+            1_800_000_000 + REST_SECS as i64
+        );
+    }
+
+    #[test]
+    fn rest_until_uses_an_hour_for_a_past_reset_time() {
+        assert_eq!(
+            rest_until(Some(1_799_999_000), 1_800_000_000),
+            1_800_000_000 + REST_SECS as i64
+        );
+    }
+
+    #[test]
+    fn rest_until_is_never_longer_than_seven_days_or_shorter_than_five_minutes() {
+        let now = 1_800_000_000;
+        assert_eq!(
+            rest_until(Some(now + LONGEST_REST_SECS + 60), now),
+            now + LONGEST_REST_SECS
+        );
+        // A reset in a moment, named again and again, must not make a fast loop.
+        assert_eq!(rest_until(Some(now + 1), now), now + SHORTEST_REST_SECS);
+        // The attempt needed two seconds to end.
+        assert_eq!(rest_until(Some(now - 2), now), now + SHORTEST_REST_SECS);
     }
 
     #[test]

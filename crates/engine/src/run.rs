@@ -294,7 +294,7 @@ pub enum Halt {
 }
 
 /// The reason given to the user and recorded for a used-up plan.
-pub const USED_UP: &str = "its plan is used up, it rests for an hour";
+pub const USED_UP: &str = "its plan is used up, it rests until the provider works again";
 
 pub struct Done {
     pub outcome: Result<Accepted, Halt>,
