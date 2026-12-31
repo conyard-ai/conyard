@@ -78,7 +78,7 @@ mod tests {
         assert_eq!(
             text(&lines, false),
             concat!(
-                "PROBLEM 2 need a person\n",
+                "PROBLEM 2 problems\n",
                 "PROBLEM The board (web) is not running\n",
                 "  Run: conyard web\n",
                 "PROBLEM Worker slow is not running\n",
@@ -114,7 +114,7 @@ mod tests {
         assert_eq!(
             text(&lines, true),
             concat!(
-                "PROBLEM 1 needs a person\n",
+                "PROBLEM 1 problem\n",
                 "PROBLEM The board (web) is not running\n",
                 "  Run: conyard web\n",
                 "unknown GitHub could not be checked\n",
@@ -125,7 +125,7 @@ mod tests {
         assert_eq!(
             text(&lines, false),
             concat!(
-                "PROBLEM 1 needs a person\n",
+                "PROBLEM 1 problem\n",
                 "PROBLEM The board (web) is not running\n",
                 "  Run: conyard web\n",
                 "unknown GitHub could not be checked"
