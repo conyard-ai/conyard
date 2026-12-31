@@ -23,6 +23,8 @@ There is no release yet. Everything so far is collected under Unreleased and bec
 - Only a few checks run at the same moment on one computer, and `[work]` in the settings says how many. ([#526])
 - A guide for common messages. ([#202])
 - `conyard usage` says how many merged tasks needed nobody. ([#525])
+- `conyard break ID` breaks the changed lines of a proven task one by one and says which breaks no test noticed. ([#475])
+- A guide shows the way of a task from the idea to the merge. ([#783])
 
 **GitHub**
 - `conyard add --issue N` takes a task from an issue of your own, with its priority label. Proven tasks become pull requests with their evidence. ([#82])
@@ -43,6 +45,8 @@ There is no release yet. Everything so far is collected under Unreleased and bec
 - The board says why no worker has work. ([#702])
 - Working workers stand as tiles and all others in one line that opens. ([#657])
 - An open page loads itself again after an update. ([#669])
+- A worker that rests shows as cooling down on the board. ([#764])
+- One page lists all settings with their defaults. ([#784])
 
 ### Changed
 
@@ -55,6 +59,7 @@ There is no release yet. Everything so far is collected under Unreleased and bec
 - A worker that is off, ended or over its budget starts no task, and the task says why. ([#326])
 - Adding an issue again gives the new contract to a task that needs a person, and the message says whether it was updated. ([#520], [#486])
 - An agent is stopped for repeating a step only when the result was the same too. ([#523])
+- A worker whose key is refused or whose account is empty is switched off and its task waits. ([#329])
 
 ### Fixed
 
@@ -120,7 +125,9 @@ There is no release yet. Everything so far is collected under Unreleased and bec
 [#294]: https://github.com/conyard-ai/conyard/issues/294
 [#322]: https://github.com/conyard-ai/conyard/issues/322
 [#326]: https://github.com/conyard-ai/conyard/issues/326
+[#329]: https://github.com/conyard-ai/conyard/issues/329
 [#393]: https://github.com/conyard-ai/conyard/issues/393
+[#475]: https://github.com/conyard-ai/conyard/issues/475
 [#486]: https://github.com/conyard-ai/conyard/issues/486
 [#513]: https://github.com/conyard-ai/conyard/issues/513
 [#518]: https://github.com/conyard-ai/conyard/issues/518
@@ -139,3 +146,6 @@ There is no release yet. Everything so far is collected under Unreleased and bec
 [#697]: https://github.com/conyard-ai/conyard/issues/697
 [#700]: https://github.com/conyard-ai/conyard/issues/700
 [#702]: https://github.com/conyard-ai/conyard/issues/702
+[#764]: https://github.com/conyard-ai/conyard/issues/764
+[#783]: https://github.com/conyard-ai/conyard/issues/783
+[#784]: https://github.com/conyard-ai/conyard/issues/784
