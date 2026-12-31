@@ -7,8 +7,8 @@ use toml::{Table, Value};
 pub struct Added {
     pub registry: Vec<String>,
     pub elsewhere: Vec<String>,
-    /// Names that stand in the old file and have a source the old one did not have. The way
-    /// back to the registry counts. Empty for nothing that changed its source.
+    /// Names that stood in the old file already and have a source now that it did not have.
+    /// The way back to the registry counts.
     pub moved: Vec<String>,
 }
 
@@ -93,7 +93,14 @@ pub fn cargo(old: &str, new: &str) -> Result<Added, String> {
             .filter_map(|(k, v)| detail(k, v))
             .collect()
     };
-    Ok(diff(specs(&old), specs(&new)))
+    // An entry that takes its source from the workspace is known by name, so a source of its
+    // own is a move and no new package.
+    let inherited = entries(&old)
+        .into_iter()
+        .filter(|(k, v)| v.is_table() && detail(k, v).is_none())
+        .map(|(k, _)| (k.to_string(), false, "workspace".to_string()));
+    let known = specs(&old).into_iter().chain(inherited).collect();
+    Ok(diff(known, specs(&new)))
 }
 
 fn norm(name: &str) -> String {
@@ -312,6 +319,18 @@ mod tests {
         let dev = "[dependencies]\np = { git = 'https://example.invalid/p.git', branch = 'dev' }\n";
         assert_eq!(cargo(main, dev).unwrap().moved, ["p"]);
         assert!(cargo(main, main).unwrap().moved.is_empty());
+    }
+
+    #[test]
+    fn cargo_moves_a_name_that_leaves_the_workspace() {
+        let inherited = "[dependencies]\np = { workspace = true }\n";
+        for spec in ["'1'", "{ path = '../p' }"] {
+            let own = format!("[dependencies]\np = {spec}\n");
+            let got = cargo(inherited, &own).unwrap();
+            assert_eq!(got.moved, ["p"]);
+            assert!(got.registry.is_empty() && got.elsewhere.is_empty());
+            assert_eq!(cargo(&own, inherited).unwrap(), Added::default());
+        }
     }
 
     #[test]
