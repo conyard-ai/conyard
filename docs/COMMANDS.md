@@ -130,6 +130,13 @@ conyard sync
 
 ## Board
 
+### conyard board
+
+Show the live board in this terminal, also over SSH. Move with the arrow keys or `h` `j` `k` `l`, open the details of a task with Enter, close them with Esc, and leave with `q`. It only shows; it changes nothing.
+```sh
+conyard board
+```
+
 ### conyard web
 
 Serve the local board on 127.0.0.1.

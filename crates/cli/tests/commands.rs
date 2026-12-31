@@ -49,3 +49,19 @@ fn every_command_has_one_heading_and_no_heading_is_stale() {
          missing headings: {missing:?}\nstale headings: {stale:?}"
     );
 }
+
+#[test]
+fn the_board_refuses_a_pipe_and_names_the_list() {
+    let home = tempfile::tempdir().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_conyard"))
+        .arg("board")
+        .env("CONYARD_HOME", home.path())
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty(), "{out:?}");
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert!(text.contains("needs a terminal"), "{text}");
+    assert!(text.contains("conyard list"), "{text}");
+}

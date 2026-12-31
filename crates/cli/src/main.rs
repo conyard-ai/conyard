@@ -18,7 +18,13 @@ use std::{
     io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
     process::ExitCode,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
 };
+use tokio::signal::unix::{SignalKind, signal};
 
 #[derive(Parser)]
 #[command(
@@ -215,6 +221,8 @@ enum Command {
     Retry { id: i64 },
     /// Cancel a task, also while it runs
     Cancel { id: i64 },
+    /// Show the live board in this terminal
+    Board,
     /// Serve the local board on 127.0.0.1
     Web {
         /// Port on 127.0.0.1
@@ -330,6 +338,7 @@ fn main() -> ExitCode {
         }
         Command::Retry { id } => work::decide(id, State::Queued, None).map(|()| true),
         Command::Cancel { id } => work::decide(id, State::Cancelled, None).map(|()| true),
+        Command::Board => board(),
         Command::Web { port, show_token } => web(port, show_token),
         Command::Usage { watch } => usage_cmd(watch),
     };
@@ -370,6 +379,38 @@ fn is_broken_pipe(payload: &(dyn std::any::Any + Send)) -> bool {
 #[tokio::main]
 async fn usage_cmd(watch: bool) -> Result<bool, String> {
     usage::run(watch).await
+}
+
+/// `conyard board`: the live board, until `q`.
+#[tokio::main]
+async fn board() -> Result<bool, String> {
+    // Drawing needs keys and a screen. In a pipe it would write signs nobody can read.
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        return Err("the board needs a terminal. `conyard list` prints the tasks.".into());
+    }
+    let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
+    let home = settings::conyard_home(Path::new(&home));
+    // Ended from outside, or with its window closed, the program would leave the terminal
+    // without echo. So it hears of that and leaves the normal way.
+    let ended = Arc::new(AtomicBool::new(false));
+    for kind in [SignalKind::terminate(), SignalKind::hangup()] {
+        let mut signals = signal(kind).map_err(|e| format!("cannot listen for signals: {e}"))?;
+        let ended = ended.clone();
+        tokio::spawn(async move {
+            signals.recv().await;
+            ended.store(true, Ordering::Relaxed);
+            // When its window is gone, reading a key never returns, and the board would
+            // run on unseen for ever. By now a living terminal is in order again.
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            std::process::exit(0);
+        });
+    }
+    tokio::task::spawn_blocking(move || {
+        conyard_tui::app::run(&home, &|| ended.load(Ordering::Relaxed))
+    })
+    .await
+    .map_err(|e| format!("the board ended with an error: {e}"))?
+    .map(|()| true)
 }
 
 #[tokio::main]
