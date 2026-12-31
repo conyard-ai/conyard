@@ -1,7 +1,27 @@
-//! Pure health rules: facts about programs, tasks, disk and GitHub become lines.
-//! No files, no clock, no processes, no network.
+//! Health rules: facts about programs, tasks, disk and GitHub become lines.
+//! The rules in `lines` and `top` are pure; `gather` collects the facts and never fails as a whole.
 
-use crate::queue::State;
+use crate::{
+    overview, process,
+    queue::{Queue, State},
+    services,
+    settings::Settings,
+    work,
+};
+use std::{
+    collections::HashMap,
+    fs,
+    path::Path,
+    process::{Command, Stdio},
+    sync::Mutex,
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+/// How long `gh auth status` may take, and how long its answer is kept.
+const GH_TIMEOUT: Duration = Duration::from_secs(10);
+const GH_TTL: Duration = Duration::from_secs(60);
+static GH_CACHE: Mutex<Option<(Instant, Option<bool>)>> = Mutex::new(None);
 
 /// Longest time a running or checking task may go without a sign of life.
 pub const MAX_SILENCE_S: u64 = 20 * 60;
@@ -217,6 +237,217 @@ pub fn top(lines: &[Line]) -> Line {
         return line(Mark::Unknown, "Not everything could be checked", None);
     }
     fine("All is well")
+}
+
+/// Collects the facts for the health rules. Every part stands on its own: a part that cannot be
+/// read becomes `None` or an empty list, never an error that hides the other parts.
+pub fn gather(conyard_home: &Path) -> Facts {
+    gather_with(conyard_home, process::started)
+}
+
+fn gather_with(conyard_home: &Path, started: impl Fn(u32) -> Option<String>) -> Facts {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    Facts {
+        programs: programs(conyard_home, now, &started),
+        workers: workers(conyard_home, now),
+        tasks: tasks(conyard_home, now),
+        free_bytes: disk(conyard_home),
+        github: github(),
+        now,
+    }
+}
+
+/// The running programs remembered in `services.json`, matched to the kinds the rules know.
+fn programs(
+    conyard_home: &Path,
+    now: i64,
+    started: &impl Fn(u32) -> Option<String>,
+) -> Vec<Program> {
+    services::read(conyard_home)
+        .into_iter()
+        .filter(|s| services::running(s, started))
+        .filter_map(|s| {
+            let (kind, worker) = service_kind(&s.name)?;
+            Some(Program {
+                kind,
+                worker: worker.map(String::from),
+                since: lstart(&s.started).unwrap_or(now),
+            })
+        })
+        .collect()
+}
+
+fn service_kind(name: &str) -> Option<(Kind, Option<&str>)> {
+    match name {
+        "web" => return Some((Kind::Web, None)),
+        "work" => return Some((Kind::Work, None)),
+        "review" => return Some((Kind::Review, None)),
+        _ => {}
+    }
+    let (prefix, rest) = name.split_once([':', '-'])?;
+    let kind = match prefix {
+        "web" => Kind::Web,
+        "work" => Kind::Work,
+        "review" => Kind::Review,
+        _ => return None,
+    };
+    (!rest.is_empty()).then_some((kind, Some(rest)))
+}
+
+/// Unix second of a `ps lstart` text such as `Mon Dec 29 10:00:00 2026`.
+fn lstart(text: &str) -> Option<i64> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let [_, month, day, time, year] = words.as_slice() else {
+        return None;
+    };
+    let month = match *month {
+        "Jan" => 1,
+        "Feb" => 2,
+        "Mar" => 3,
+        "Apr" => 4,
+        "May" => 5,
+        "Jun" => 6,
+        "Jul" => 7,
+        "Aug" => 8,
+        "Sep" => 9,
+        "Oct" => 10,
+        "Nov" => 11,
+        "Dec" => 12,
+        _ => return None,
+    };
+    let day: i64 = day.parse().ok()?;
+    let year: i64 = year.parse().ok()?;
+    let clock: Vec<&str> = time.split(':').collect();
+    let [h, m, s] = clock.as_slice() else {
+        return None;
+    };
+    let (h, m, s) = (
+        h.parse::<i64>().ok()?,
+        m.parse::<i64>().ok()?,
+        s.parse::<i64>().ok()?,
+    );
+    // Howard Hinnant's days from civil, the inverse of `day` in `limits.rs`.
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = month as i64 + if month > 2 { -3 } else { 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + h * 3_600 + m * 60 + s)
+}
+
+/// Settings tell which workers exist, `Queue::all_limits` tells which are off or resting.
+fn workers(conyard_home: &Path, now: i64) -> Vec<Worker> {
+    let limits: HashMap<_, _> = Queue::open_read_only(conyard_home)
+        .ok()
+        .and_then(|q| q.all_limits().ok())
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    read_settings(conyard_home)
+        .workers
+        .into_iter()
+        .map(|w| {
+            let limit = limits.get(&w.name);
+            Worker {
+                name: w.name,
+                off: limit.is_some_and(|l| {
+                    l.off_why.is_some() || l.ends_at.is_some_and(|end| now >= end)
+                }),
+                resting: limit.is_some_and(|l| l.rests_until.is_some_and(|until| now < until)),
+                reviews_only: w.direct,
+            }
+        })
+        .collect()
+}
+
+fn read_settings(conyard_home: &Path) -> Settings {
+    fs::read_to_string(conyard_home.join("settings.toml"))
+        .ok()
+        .and_then(|text| toml::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+fn tasks(conyard_home: &Path, now: i64) -> Vec<Task> {
+    let Ok(view) = overview::read(conyard_home) else {
+        return Vec::new();
+    };
+    view.cards
+        .into_iter()
+        .map(|card| Task {
+            id: card.id,
+            state: card.state,
+            sign_of_life: work::newest_run(conyard_home, card.id)
+                .and_then(|dir| fs::metadata(dir.join("events.jsonl")).ok())
+                .and_then(|m| m.modified().ok())
+                .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .map(|at| now.saturating_sub(at as i64).max(0) as u64),
+            has_pr: card.pull_request.is_some(),
+            proven: u64::try_from(now.saturating_sub(card.changed_at)).ok(),
+        })
+        .collect()
+}
+
+/// Free bytes on the disk that holds `conyard_home`, or `None` if `df` cannot be read.
+fn disk(conyard_home: &Path) -> Option<u64> {
+    let out = Command::new("/bin/df")
+        .arg("-k")
+        .arg(conyard_home)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    free_bytes(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// Available bytes from `/bin/df -k`. A long filesystem name makes `df` wrap the numbers onto
+/// the next line, so find the `Use%` column and take the column before it.
+fn free_bytes(text: &str) -> Option<u64> {
+    text.lines()
+        .find_map(|line| {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let pct = words.iter().position(|w| w.ends_with('%'))?;
+            (pct >= 3).then(|| words[pct - 1].parse::<u64>().ok())?
+        })
+        .map(|kb| kb.saturating_mul(1024))
+}
+
+/// Answer from `gh auth status`, at most once a minute. No output or login text is kept.
+fn github() -> Option<bool> {
+    let mut cache = GH_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, answer)) = *cache
+        && at.elapsed() < GH_TTL
+    {
+        return answer;
+    }
+    let answer = gh_auth_status();
+    *cache = Some((Instant::now(), answer));
+    answer
+}
+
+fn gh_auth_status() -> Option<bool> {
+    let mut child = Command::new("gh")
+        .args(["auth", "status"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + GH_TIMEOUT;
+    loop {
+        if let Ok(Some(status)) = child.try_wait() {
+            return Some(status.success());
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
 }
 
 #[cfg(test)]
@@ -463,5 +694,125 @@ mod tests {
             top(&[ok, missing]),
             line(Mark::Unknown, "Not everything could be checked", None)
         );
+    }
+
+    #[test]
+    fn gather_reads_a_running_program_an_off_worker_and_an_old_task() {
+        use crate::{intake::Contract, queue, queue::New, services};
+
+        let home = tempfile::tempdir().unwrap();
+        services::save(
+            home.path(),
+            services::Service {
+                name: "web".into(),
+                pid: std::process::id(),
+                started: "Mon Dec 29 10:00:00 2026".into(),
+            },
+        )
+        .unwrap();
+        fs::write(
+            home.path().join("settings.toml"),
+            "[[workers]]\nname='local-w'\ncli='opencode'\nmodel='a/b'\n",
+        )
+        .unwrap();
+        let mut q = Queue::open(home.path()).unwrap();
+        q.set_off("local-w", "too expensive").unwrap();
+        let id = q
+            .add(&New {
+                project: Path::new("/projects/demo"),
+                source: "file",
+                source_key: "old",
+                contract: &Contract::parse(
+                    "goal='Old task'\ndone_when='d'\nkind='code'\npaths=['old.rs']",
+                )
+                .unwrap(),
+                worker: None,
+                priority: 2,
+            })
+            .unwrap()
+            .0;
+        let claim = q
+            .claim(
+                Some(id),
+                &queue::Owner {
+                    pid: 1,
+                    started: "x".into(),
+                },
+                |_| Ok(("local-w".into(), "sha".into())),
+            )
+            .unwrap()
+            .unwrap();
+        drop(q);
+
+        let run = home
+            .path()
+            .join("runs")
+            .join(id.to_string())
+            .join(claim.n.to_string());
+        fs::create_dir_all(&run).unwrap();
+        let log = run.join("events.jsonl");
+        fs::write(&log, "{}\n").unwrap();
+        let old = SystemTime::now() - Duration::from_secs(40 * 60);
+        fs::File::options()
+            .write(true)
+            .open(&log)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+
+        let started = "Mon Dec 29 10:00:00 2026";
+        let facts = gather_with(home.path(), |_| Some(started.into()));
+        assert_eq!(facts.programs.len(), 1);
+        assert_eq!(facts.programs[0].kind, Kind::Web);
+        assert_eq!(facts.programs[0].since, lstart(started).unwrap());
+        assert_eq!(facts.workers.len(), 1);
+        assert!(facts.workers[0].off && !facts.workers[0].resting);
+        assert_eq!(facts.tasks.len(), 1);
+        assert_eq!(facts.tasks[0].id, id);
+        assert_eq!(facts.tasks[0].state, State::Running);
+        assert!(
+            facts.tasks[0]
+                .sign_of_life
+                .is_some_and(|s| s >= MAX_SILENCE_S)
+        );
+        check(
+            &lines(&facts),
+            &format!("Task {id} has had no sign of life for"),
+            Mark::Problem,
+            Some(&format!("Inspect with: conyard show {id}")),
+        );
+        check(
+            &lines(&facts),
+            "The board (web) has been running for",
+            Mark::Fine,
+            None,
+        );
+    }
+
+    #[test]
+    fn free_bytes_reads_normal_long_and_broken_df_output() {
+        let normal = "Filesystem     1K-blocks    Used Available Use% Mounted on\n\
+                      /dev/sda1      104857600 50000000  54857600  48% /\n";
+        assert_eq!(free_bytes(normal), Some(54857600 * 1024));
+
+        let long = "Filesystem     1K-blocks    Used Available Use% Mounted on\n\
+                    /dev/mapper/conyard-very-long-volume-name\n                  104857600 50000000  41943040  40% /\n";
+        assert_eq!(free_bytes(long), Some(41943040 * 1024));
+
+        assert_eq!(free_bytes(""), None);
+        assert_eq!(
+            free_bytes("df: cannot read the table of file systems: broken\n"),
+            None
+        );
+        assert_eq!(
+            free_bytes("Filesystem 1K-blocks Available\n/dev/sda1 100 50\n"),
+            None
+        );
+    }
+
+    #[test]
+    fn lstart_reads_ps_time_and_refuses_other_text() {
+        assert_eq!(lstart("Mon Dec 29 10:00:00 2026"), Some(1_798_538_400));
+        assert_eq!(lstart("not a time"), None);
     }
 }
