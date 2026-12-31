@@ -65,6 +65,8 @@ pub struct Progress {
     pub answer: String,
     /// What the last error line read as in `refusal.rs`, if anything.
     pub refusal: Option<Refusal>,
+    /// Unix second when the provider works again after a used-up plan, if known.
+    pub resets_at: Option<i64>,
     error: Option<String>,
     /// Recent (tool and input, short fingerprint of result) steps.
     recent: Vec<(String, Option<u64>)>,
@@ -84,6 +86,7 @@ impl Progress {
         self.recent.clear();
         self.error = None;
         self.refusal = None;
+        self.resets_at = None;
     }
 
     /// Reads one line of `opencode run --format json`. Unknown lines are counted, not fatal.
