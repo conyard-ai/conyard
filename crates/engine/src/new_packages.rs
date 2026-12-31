@@ -73,6 +73,8 @@ const USUAL: [&str; 3] = [
 fn name_of_key(key: &str) -> &str {
     let spec = match key.rsplit_once('#') {
         Some((address, version)) if version.starts_with(|c: char| c.is_ascii_digit()) => {
+            let address = address.split('?').next().unwrap_or(address);
+            let address = address.trim_end_matches('/');
             return address.rsplit('/').next().unwrap_or(address);
         }
         Some((_, spec)) => spec,
@@ -453,7 +455,8 @@ mod tests {
         let old = "[dependencies]\np = '1'\n";
         let address = "https://example.invalid/index#p:1.0.0";
         let nameless = "https://example.invalid/p#1.0.0";
-        for key in ["p", "p:1.0.0", "p@1.0.0", address, nameless] {
+        let asked = "https://example.invalid/p/?rev=a/b#1.0.0";
+        for key in ["p", "p:1.0.0", "p@1.0.0", address, nameless, asked] {
             let new = format!(
                 "{old}[replace]\n\"{key}\" = {{ git = 'https://example.invalid/p.git' }}\n"
             );
