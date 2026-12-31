@@ -48,11 +48,6 @@ pub fn board(data: &overview::Overview) -> Board {
         .iter()
         .map(|w| (w.name.as_str(), worker::mark(w.own_agent, w.reviews_only)))
         .collect();
-    // One that is switched off reads nothing, so no card may wait for it.
-    let has_reviewer = data
-        .workers
-        .iter()
-        .any(|w| w.reviews_only && w.state != "off");
     let mut proposed = Vec::new();
     let mut queued = Vec::new();
     let mut active = Vec::new();
@@ -76,11 +71,7 @@ pub fn board(data: &overview::Overview) -> Board {
             queue::State::Review if c.review == Some(queue::Review::Approved) => {
                 approved.push(view)
             }
-            queue::State::Review
-                if has_reviewer && c.code_review == Some(queue::CodeReview::Waiting) =>
-            {
-                code_review.push(view)
-            }
+            queue::State::Review if data.waits_for_code_review(c) => code_review.push(view),
             queue::State::Review => review.push(view),
             queue::State::Merged => merged.push(view),
             queue::State::Rejected | queue::State::Cancelled => {}
@@ -361,6 +352,7 @@ mod tests {
             labels: Vec::new(),
             waits: None,
             code_review: None,
+            reading: None,
         }
     }
 

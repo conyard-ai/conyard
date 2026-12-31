@@ -33,6 +33,7 @@ fn card(id: i64, name: Option<&str>) -> overview::Card {
         labels: Vec::new(),
         waits: None,
         code_review: None,
+        reading: None,
     }
 }
 

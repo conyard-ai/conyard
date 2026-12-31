@@ -253,9 +253,12 @@ pub fn from_card(card: &overview::Card) -> CardView {
     let more_kinds = all_kinds.len().saturating_sub(2);
     let retry = retry(card);
     let code_review = card.code_review;
-    let code_review_line = code_review_line(card);
-    let code_review_waiting =
-        code_review == Some(queue::CodeReview::Waiting) && code_review_line.is_some();
+    // The page's clock for a card: its last change plus how long it has waited since.
+    let now = card.changed_at + card.waiting.unwrap_or(0) as i64;
+    let code_review_line = code_review_line(card, now);
+    let code_review_waiting = code_review == Some(queue::CodeReview::Waiting)
+        && card.reading.is_none()
+        && code_review_line.is_some();
     // A postponed card keeps its own line with the reason and time.
     let waits = (card.state == queue::State::Queued && retry.is_none())
         .then(|| card.waits.as_ref().and_then(waits::words))
@@ -331,12 +334,22 @@ fn review_line(card: &overview::Card) -> Option<String> {
 }
 
 /// One short line saying whether the code review read the newest commit of the pull request.
-fn code_review_line(card: &overview::Card) -> Option<String> {
+fn code_review_line(card: &overview::Card, now: i64) -> Option<String> {
     if card.state != queue::State::Review {
         return None;
     }
     match card.code_review? {
-        queue::CodeReview::Waiting => Some("code not reviewed".into()),
+        queue::CodeReview::Waiting => {
+            if let Some((name, since)) = &card.reading {
+                let mins = u64::try_from(now.saturating_sub(*since)).unwrap_or(0) / 60;
+                return Some(if mins == 0 {
+                    format!("{name} is reading the code, less than a minute")
+                } else {
+                    format!("{name} is reading the code, {mins} min")
+                });
+            }
+            Some("code not reviewed".into())
+        }
         queue::CodeReview::Read(None) => Some("code reviewed".into()),
         queue::CodeReview::Read(Some(1)) => Some("code reviewed, 1 finding".into()),
         queue::CodeReview::Read(Some(n)) => Some(format!("code reviewed, {n} findings")),
@@ -392,6 +405,7 @@ mod tests {
             labels: Vec::new(),
             waits: None,
             code_review: None,
+            reading: None,
         }
     }
 
@@ -582,5 +596,27 @@ mod tests {
             assert_eq!(from_card(&c).code_review_line, None);
             assert!(!from_card(&c).code_review_waiting);
         }
+    }
+
+    #[test]
+    fn a_reading_card_names_the_reader_and_how_long() {
+        let mut c = card(queue::State::Review);
+        c.code_review = Some(queue::CodeReview::Waiting);
+        // The page's clock is changed_at + waiting, here 100 + 80 = 180.
+        c.reading = Some(("alice".into(), 150));
+        assert_eq!(
+            from_card(&c).code_review_line.as_deref(),
+            Some("alice is reading the code, less than a minute")
+        );
+        c.reading = Some(("alice".into(), 100));
+        assert_eq!(
+            from_card(&c).code_review_line.as_deref(),
+            Some("alice is reading the code, 1 min")
+        );
+        c.reading = None;
+        assert_eq!(
+            from_card(&c).code_review_line.as_deref(),
+            Some("code not reviewed")
+        );
     }
 }
