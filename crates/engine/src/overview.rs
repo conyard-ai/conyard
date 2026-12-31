@@ -62,6 +62,26 @@ pub struct Card {
     pub waits: Option<waits::Reason>,
 }
 
+// Code review status of the cards last built on this thread, from `queue::Summary`.
+std::thread_local! {
+    static CODE_REVIEWS: std::cell::RefCell<HashMap<i64, Option<queue::CodeReview>>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+
+impl Card {
+    /// Whether the code review has read the commit of the current pull request.
+    pub fn code_review(&self) -> Option<queue::CodeReview> {
+        CODE_REVIEWS.with(|reviews| reviews.borrow().get(&self.id).copied().flatten())
+    }
+
+    /// Attach the code review status that came with this card's summary.
+    pub fn set_code_review(&mut self, review: Option<queue::CodeReview>) {
+        CODE_REVIEWS.with(|reviews| {
+            reviews.borrow_mut().insert(self.id, review);
+        });
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct WorkerInfo {
     pub name: String,
@@ -101,6 +121,7 @@ pub fn read(conyard_home: &Path) -> Result<Overview, String> {
         .unwrap_or_default();
     let merged = merged_issues(queue.as_ref());
     let waits = wait_reasons(&tasks, &merged, now);
+    CODE_REVIEWS.with(|reviews| reviews.borrow_mut().clear());
     let cards: Vec<Card> = summaries
         .into_iter()
         .map(|s| {
@@ -231,7 +252,7 @@ fn card(
         .unwrap_or_default();
     let waiting = (!matches!(s.state, queue::State::Running | queue::State::Checking))
         .then(|| u64::try_from(now.saturating_sub(s.changed_at)).unwrap_or(0));
-    Card {
+    let mut built = Card {
         id: s.id,
         goal: s.goal,
         done_when: s.done_when,
@@ -265,7 +286,9 @@ fn card(
         reviewers: s.reviewers,
         labels: s.labels,
         waits: wait,
-    }
+    };
+    built.set_code_review(s.code_review);
+    built
 }
 
 fn workers(settings: &Settings, cards: &[Card]) -> Vec<WorkerInfo> {
@@ -850,6 +873,55 @@ mod tests {
         let card = view.cards.iter().find(|c| c.id == id).unwrap();
         assert_eq!(card.labels, ["area: web", "bug", "P0"]);
         assert!(card.flags.is_empty());
+    }
+
+    #[test]
+    fn a_card_carries_whether_the_code_review_read_the_newest_commit() {
+        let home = tempfile::tempdir().unwrap();
+        let mut q = Queue::open(home.path()).unwrap();
+        let id = add(&mut q, "issue", "Fix the rounding", 0);
+        let owner = queue::Owner {
+            pid: 1,
+            started: "x".into(),
+        };
+        let c = q
+            .claim(Some(id), &owner, |_| Ok(("local-w".into(), "sha".into())))
+            .unwrap()
+            .unwrap();
+        q.step(&c, queue::State::Checking).unwrap();
+        q.finish(
+            &c,
+            &queue::Ending {
+                state: queue::State::Review,
+                reason: None,
+                session: None,
+                patch: None,
+                tokens_in: 1,
+                tokens_out: 1,
+            },
+        )
+        .unwrap();
+        q.reserve(id, "branch", "commit").unwrap();
+        q.record_pull_request(id, "https://github.com/o/r/pull/404")
+            .unwrap();
+        q.record_code_review(id, "commit", Some(2)).unwrap();
+        drop(q);
+
+        let card = |c: &Card| (c.pull_request.is_some(), c.code_review());
+        let view = read(home.path()).unwrap();
+        assert_eq!(
+            card(view.cards.iter().find(|c| c.id == id).unwrap()),
+            (true, Some(queue::CodeReview::Read(Some(2))))
+        );
+
+        let mut q = Queue::open(home.path()).unwrap();
+        q.record_newest_commit(id, "fix").unwrap();
+        drop(q);
+        let view = read(home.path()).unwrap();
+        assert_eq!(
+            card(view.cards.iter().find(|c| c.id == id).unwrap()),
+            (true, Some(queue::CodeReview::Waiting))
+        );
     }
 
     #[test]
