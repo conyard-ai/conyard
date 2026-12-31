@@ -56,9 +56,12 @@ pub fn phases(events: &[(i64, &str)]) -> Option<Phases> {
     let end = events.iter().position(|(_, kind)| *kind == "merged")?;
     let mut out = Phases::default();
     let mut part = Part::Queue;
+    // The latest time so far. When the clock was set back, no second counts twice.
+    let mut latest = events[0].0;
     for pair in events[..=end].windows(2) {
         part = Part::after(pair[0].1, part);
-        part.add(&mut out, pair[1].0.saturating_sub(pair[0].0).max(0));
+        part.add(&mut out, pair[1].0.saturating_sub(latest).max(0));
+        latest = latest.max(pair[1].0);
     }
     Some(out)
 }
@@ -132,7 +135,7 @@ mod tests {
             Some(Phases {
                 queue: 20,
                 worker: 105,
-                checks: 30,
+                checks: 25,
                 person: 30,
                 to_pull_request: 10,
                 to_merge: 20,
