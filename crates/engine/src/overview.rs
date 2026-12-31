@@ -6,6 +6,7 @@ pub mod tail;
 
 use crate::{
     check,
+    limits::Limits,
     queue::{self, Queue},
     settings::Settings,
     waits, work,
@@ -69,7 +70,7 @@ pub struct WorkerInfo {
     pub own_agent: bool,
     /// A direct model runs this worker and it only reviews; it never changes files.
     pub reviews_only: bool,
-    /// "working" or "idle".
+    /// "working", "idle" or "off".
     pub state: &'static str,
     /// Every task this worker is running or checking now.
     pub tasks: Vec<i64>,
@@ -94,6 +95,10 @@ pub fn read(conyard_home: &Path) -> Result<Overview, String> {
         .as_ref()
         .and_then(|q| q.tasks().ok())
         .unwrap_or_default();
+    let limits = queue
+        .as_ref()
+        .and_then(|q| q.all_limits().ok())
+        .unwrap_or_default();
     let merged = merged_issues(queue.as_ref());
     let waits = wait_reasons(&tasks, &merged, now);
     let cards: Vec<Card> = summaries
@@ -103,7 +108,8 @@ pub fn read(conyard_home: &Path) -> Result<Overview, String> {
             card(conyard_home, queue.as_ref(), &settings, s, now, wait)
         })
         .collect();
-    let workers = workers(&settings, &cards);
+    let mut workers = workers(&settings, &cards);
+    mark_off(&mut workers, &limits, now);
     Ok(Overview { cards, workers })
 }
 
@@ -288,6 +294,21 @@ fn workers(settings: &Settings, cards: &[Card]) -> Vec<WorkerInfo> {
             }
         })
         .collect()
+}
+
+/// An idle worker that is switched off or past its end date shows as "off".
+/// A worker with a running or checking task stays "working".
+fn mark_off(workers: &mut [WorkerInfo], limits: &[(String, Limits)], now: i64) {
+    for w in workers {
+        if w.state == "working" {
+            continue;
+        }
+        if let Some((_, limit)) = limits.iter().find(|(name, _)| name == &w.name)
+            && (limit.off_why.is_some() || limit.ends_at.is_some_and(|end| now >= end))
+        {
+            w.state = "off";
+        }
+    }
 }
 
 fn settings_local(settings: &Settings, name: Option<&str>) -> Option<bool> {
@@ -633,6 +654,83 @@ mod tests {
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].state, "working");
         assert_eq!(list[0].tasks, vec![8, 9, 10]);
+    }
+
+    fn worker_state(limit: impl FnOnce(&Queue), running: bool) -> &'static str {
+        let home = tempfile::tempdir().unwrap();
+        fs::write(
+            home.path().join("settings.toml"),
+            "[[workers]]\nname='w'\ncli='opencode'\nmodel='m'\n",
+        )
+        .unwrap();
+        let mut q = Queue::open(home.path()).unwrap();
+        if running {
+            let id = add(&mut q, "run", "Replace N+1 queries", 0);
+            let owner = queue::Owner {
+                pid: 1,
+                started: "x".into(),
+            };
+            q.claim(Some(id), &owner, |_| Ok(("w".into(), "sha".into())))
+                .unwrap()
+                .unwrap();
+        }
+        limit(&q);
+        drop(q);
+        read(home.path()).unwrap().workers[0].state
+    }
+
+    #[test]
+    fn a_switched_off_worker_is_off() {
+        assert_eq!(
+            worker_state(|q| q.set_off("w", "paused").unwrap(), false),
+            "off"
+        );
+    }
+
+    #[test]
+    fn an_ended_worker_is_off() {
+        assert_eq!(
+            worker_state(|q| q.set_ends_at("w", now() - 60).unwrap(), false),
+            "off"
+        );
+    }
+
+    #[test]
+    fn a_worker_that_ends_in_the_future_stays_idle() {
+        assert_eq!(
+            worker_state(|q| q.set_ends_at("w", now() + 3600).unwrap(), false),
+            "idle"
+        );
+    }
+
+    #[test]
+    fn an_off_worker_with_a_task_stays_working() {
+        assert_eq!(
+            worker_state(|q| q.set_off("w", "paused").unwrap(), true),
+            "working"
+        );
+        assert_eq!(
+            worker_state(|q| q.set_ends_at("w", now() - 60).unwrap(), true),
+            "working"
+        );
+    }
+
+    #[test]
+    fn a_broken_limits_table_changes_nothing() {
+        let home = tempfile::tempdir().unwrap();
+        fs::write(
+            home.path().join("settings.toml"),
+            "[[workers]]\nname='w'\ncli='opencode'\nmodel='m'\n",
+        )
+        .unwrap();
+        let q = Queue::open(home.path()).unwrap();
+        q.set_off("w", "paused").unwrap();
+        drop(q);
+        rusqlite::Connection::open(home.path().join("conyard.db"))
+            .unwrap()
+            .execute_batch("DROP TABLE worker_limits;")
+            .unwrap();
+        assert_eq!(read(home.path()).unwrap().workers[0].state, "idle");
     }
 
     #[test]

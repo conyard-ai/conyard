@@ -1030,3 +1030,28 @@ fn the_quiet_strip_line_says_why_no_worker_is_working() {
         "{html}"
     );
 }
+
+#[test]
+fn an_off_worker_appears_in_the_closed_line_as_off() {
+    let info = |name: &str, state: &'static str| overview::WorkerInfo {
+        name: name.into(),
+        local: true,
+        own_agent: true,
+        reviews_only: false,
+        state,
+        tasks: Vec::new(),
+    };
+    let data = overview::Overview {
+        cards: Vec::new(),
+        workers: vec![info("idle-w", "idle"), info("off-w", "off")],
+    };
+    let summary =
+        "<summary><span class=\"visually-hidden\">Other workers: </span>1 idle, 1 off</summary>";
+    let html = board::page(&data).unwrap();
+    let live = board::live(&data).unwrap();
+    for page in [&html, &live] {
+        assert!(page.contains(summary), "{page}");
+        assert!(page.contains("data-worker=\"off-w\""), "{page}");
+        assert!(page.contains("data-state=\"off\""), "{page}");
+    }
+}

@@ -251,6 +251,7 @@ fn current(data: &overview::Overview) -> Vec<String> {
 fn strip_of<'a>(data: &'a overview::Overview, current: &'a [String]) -> Strip<'a> {
     let state = |w: &overview::WorkerInfo| match w.state {
         "working" => worker::State::Working,
+        "off" => worker::State::Off,
         _ => worker::State::Idle,
     };
     let tiles = data.workers.iter().zip(current);
