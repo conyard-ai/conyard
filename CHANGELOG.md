@@ -45,7 +45,6 @@ There is no release yet. Everything so far is collected under Unreleased and bec
 - The board says why no worker has work. ([#702])
 - Working workers stand as tiles and all others in one line that opens. ([#657])
 - An open page loads itself again after an update. ([#669])
-- `conyard board` shows the board in the terminal.
 - A worker that rests shows as cooling down on the board. ([#764])
 - One page lists all settings with their defaults. ([#784])
 
