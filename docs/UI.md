@@ -39,7 +39,7 @@ Colour is never the only sign: every state has a word beside its dot.
 Every screen can be read with JavaScript off.
 
 ## Columns
-Tasks sit in columns by state, ordered by priority (0 runs first), then id.
+Tasks sit in columns by state, ordered by priority (0 runs first), then id. Two columns differ: Code review has its own order (see below), and Done shows the newest first.
 | Column | Queue states | Notes |
 |---|---|---|
 | Proposed | proposed | Work Conyard found. Only the user approves it. |
