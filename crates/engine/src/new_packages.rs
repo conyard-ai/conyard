@@ -94,11 +94,17 @@ pub fn cargo(old: &str, new: &str) -> Result<Added, String> {
             .collect()
     };
     // An entry that takes its source from the workspace is known by name, so a source of its
-    // own is a move and no new package.
+    // own is a move and no new package. When the workspace table stands in the same file, that
+    // table gives the real name, which can differ from the key.
+    let shared = old.get("workspace").and_then(|w| w.get("dependencies"));
     let inherited = entries(&old)
         .into_iter()
         .filter(|(k, v)| v.is_table() && detail(k, v).is_none())
-        .map(|(k, _)| (k.to_string(), false, "workspace".to_string()));
+        .filter(|(k, _)| shared.is_none_or(|s| s.get(*k).is_none()))
+        .map(|(k, v)| {
+            let name = v.get("package").and_then(Value::as_str).unwrap_or(k);
+            (name.to_string(), false, "workspace".to_string())
+        });
     let known = specs(&old).into_iter().chain(inherited).collect();
     Ok(diff(known, specs(&new)))
 }
@@ -331,6 +337,13 @@ mod tests {
             assert!(got.registry.is_empty() && got.elsewhere.is_empty());
             assert_eq!(cargo(&own, inherited).unwrap(), Added::default());
         }
+        // The key is not the package: `p` stood for `real`, so the package `p` is new.
+        let table = "[workspace.dependencies]\np = { package = 'real', version = '1' }\n";
+        let old = format!("{table}{inherited}");
+        let new = format!("{table}[dependencies]\np = {{ path = '../p' }}\n");
+        let got = cargo(&old, &new).unwrap();
+        assert_eq!(got.elsewhere, ["p"]);
+        assert!(got.registry.is_empty() && got.moved.is_empty());
     }
 
     #[test]
