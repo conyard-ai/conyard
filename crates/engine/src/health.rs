@@ -873,6 +873,9 @@ mod tests {
         // An end of a worker that is not in the settings, and of the board, gives no line.
         f.ended.push(program(Kind::Work, Some("gone")));
         f.ended.push(program(Kind::Web, None));
+        // A reviewer of the same name is another program.
+        f.workers.push(worker("calm"));
+        f.ended.push(program(Kind::Review, Some("calm")));
         let got = lines(&f);
         check(
             &got,
@@ -881,6 +884,7 @@ mod tests {
             Some("Run: conyard work --watch --only fast"),
         );
         assert!(find(&got, "gone").is_none());
+        check(&got, "Worker calm is not running", Mark::Fine, None);
         assert_eq!(got.iter().filter(|l| l.what.contains("(web)")).count(), 1);
     }
 
