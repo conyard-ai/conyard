@@ -36,6 +36,19 @@ pub struct Setup {
     pub tests: Vec<String>,
 }
 
+impl Setup {
+    /// A setup in which nothing may be changed. `tests` is empty too: a pattern there would
+    /// allow a new test file even with `allowed` empty (edit.rs, `may_change`).
+    pub fn reading(root: PathBuf) -> Self {
+        Self {
+            root,
+            allowed: vec![],
+            protected: vec![],
+            tests: vec![],
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct Request {
     tool: String,
@@ -109,6 +122,15 @@ pub fn tools() -> Vec<Tool> {
             &[path, ("text", "string", "The whole file", true)],
         ),
     ]
+}
+
+/// Only the tools that read, out of `tools()`.
+pub fn reading_tools() -> Vec<Tool> {
+    let reading = ["search", "outline", "read"];
+    tools()
+        .into_iter()
+        .filter(|t| reading.contains(&t.name.as_str()))
+        .collect()
 }
 
 /// The program under the name `NAME`. It gives the exit code.
@@ -282,12 +304,18 @@ mod tests {
     use super::*;
 
     fn talk(root: &Path, asked: &[(&str, Value)]) -> Vec<(bool, String)> {
-        let setup = Setup {
-            root: root.into(),
-            allowed: vec!["a.rs".into(), "new.rs".into()],
-            protected: vec!["Cargo.toml".into()],
-            tests: vec![],
-        };
+        talk_setup(
+            Setup {
+                root: root.into(),
+                allowed: vec!["a.rs".into(), "new.rs".into()],
+                protected: vec!["Cargo.toml".into()],
+                tests: vec![],
+            },
+            asked,
+        )
+    }
+
+    fn talk_setup(setup: Setup, asked: &[(&str, Value)]) -> Vec<(bool, String)> {
         let mut input = format!("{}\n", json!(setup));
         for (tool, arguments) in asked {
             input += &format!("{}\n", json!({"tool": tool, "arguments": arguments}));
@@ -377,5 +405,64 @@ mod tests {
             let text = &talk(dir.path(), &[(name, json!({}))])[0].1;
             assert!(text.contains("needs the text"), "{name}: {text}");
         }
+    }
+
+    #[test]
+    fn reading_tools_only_read() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a.rs"), "fn one() {}\n").unwrap();
+        assert_eq!(
+            reading_tools()
+                .iter()
+                .map(|t| t.name.as_str())
+                .collect::<Vec<_>>(),
+            ["search", "outline", "read"]
+        );
+        let answers = talk_setup(
+            Setup::reading(dir.path().into()),
+            &[
+                ("search", json!({"text": "one"})),
+                ("outline", json!({"path": "a.rs"})),
+                ("read", json!({"path": "a.rs"})),
+            ],
+        );
+        assert_eq!(answers.iter().map(|a| a.0).collect::<Vec<_>>(), [true; 3]);
+        assert!(answers[0].1.contains("a.rs:1"));
+        assert!(answers[1].1.contains("fn one()"));
+        assert!(answers[2].1.contains("fn one()"));
+    }
+
+    #[test]
+    fn reading_refuses_an_edit_of_an_existing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a.rs"), "one\n").unwrap();
+        let answers = talk_setup(
+            Setup::reading(dir.path().into()),
+            &[("edit", json!({"path": "a.rs", "old": "one", "new": "two"}))],
+        );
+        assert!(!answers[0].0);
+        assert!(answers[0].1.contains("outside the paths of the task"));
+        assert_eq!(
+            fs::read_to_string(dir.path().join("a.rs")).unwrap(),
+            "one\n"
+        );
+    }
+
+    #[test]
+    fn reading_refuses_a_new_file_in_tests() {
+        let dir = tempfile::tempdir().unwrap();
+        let answers = talk_setup(
+            Setup::reading(dir.path().into()),
+            &[
+                ("write", json!({"path": "tests/new.rs", "text": "x"})),
+                (
+                    "write",
+                    json!({"path": "crates/engine/tests/new.rs", "text": "x"}),
+                ),
+            ],
+        );
+        assert_eq!(answers.iter().map(|a| a.0).collect::<Vec<_>>(), [false; 2]);
+        assert!(!dir.path().join("tests/new.rs").exists());
+        assert!(!dir.path().join("crates/engine/tests/new.rs").exists());
     }
 }
