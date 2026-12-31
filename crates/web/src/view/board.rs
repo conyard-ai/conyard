@@ -56,6 +56,12 @@ pub fn board(data: &overview::Overview) -> Board {
     let mut review = Vec::new();
     let mut approved = Vec::new();
     let mut merged = Vec::new();
+    let reviewers: Vec<_> = data
+        .workers
+        .iter()
+        .filter(|w| w.reviews_only && w.state != "off")
+        .collect();
+    let resting = !reviewers.is_empty() && reviewers.iter().all(|w| w.state == "cooling down");
     for c in &data.cards {
         let mut view = card::from_card(c);
         view.mark = c
@@ -71,7 +77,12 @@ pub fn board(data: &overview::Overview) -> Board {
             queue::State::Review if c.review == Some(queue::Review::Approved) => {
                 approved.push(view)
             }
-            queue::State::Review if data.waits_for_code_review(c) => code_review.push(view),
+            queue::State::Review if data.waits_for_code_review(c) => {
+                view.code_review_line = None;
+                view.code_review_waiting = false;
+                view.review_look = Some(review_look(c, resting));
+                code_review.push(view)
+            }
             queue::State::Review => review.push(view),
             queue::State::Merged => merged.push(view),
             queue::State::Rejected | queue::State::Cancelled => {}
@@ -218,6 +229,41 @@ pub fn board(data: &overview::Overview) -> Board {
         needs_you: needs_you.len(),
         review: review.len(),
         broken: data.broken.clone(),
+    }
+}
+
+/// The look of a code review card: READ when a reviewer reads the code, WAITS otherwise.
+fn review_look(card: &overview::Card, resting: bool) -> card::ReviewLook {
+    let now = card.changed_at + card.waiting.unwrap_or(0) as i64;
+    if let Some((name, since)) = &card.reading {
+        let mins = u64::try_from(now.saturating_sub(*since)).unwrap_or(0) / 60;
+        let line = if mins == 0 {
+            format!("{name} reads the code, less than a minute")
+        } else {
+            format!("{name} reads the code, {mins} min")
+        };
+        return card::ReviewLook {
+            key: "read",
+            word: "Reading",
+            live: true,
+            line,
+        };
+    }
+    let line = if resting {
+        "Waits, the reviewer rests".to_string()
+    } else {
+        let mins = card.waiting.unwrap_or(0) / 60;
+        if mins == 0 {
+            "Waits for a reviewer, less than a minute".to_string()
+        } else {
+            format!("Waits for a reviewer, {mins} min")
+        }
+    };
+    card::ReviewLook {
+        key: "wait",
+        word: "Waits",
+        live: false,
+        line,
     }
 }
 

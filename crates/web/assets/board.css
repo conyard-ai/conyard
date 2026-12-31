@@ -43,6 +43,11 @@
 .card[data-state="running"] .card-top .dot, .card[data-state="checking"] .card-top .dot { background: var(--work); }
 .card[data-state="needs_you"] .card-top .dot, .card[data-state="proposed"] .card-top .dot { background: var(--amber); }
 .card[data-state="review"] .card-top .dot, .card[data-state="merged"] .card-top .dot { background: var(--ok); }
+/* Code review: a moving work-coloured dot while read, a still amber dot while waiting. */
+.card[data-look="read"] .card-top .dot { background: var(--work); }
+.card[data-look="wait"] .card-top .dot { background: var(--amber); }
+.review-look { font-size: 10px; font-weight: 600; line-height: 1.35; margin: -2px 0 6px;
+  color: var(--text); word-break: break-word; }
 .id { font: 700 11px/1 var(--mono); color: var(--muted); }
 .pri { font: 700 10px/1 var(--mono); padding: 3px 5px; border: 1px solid var(--line);
   border-radius: 4px; background: var(--surface-2); }

@@ -32,7 +32,7 @@ Eight columns follow, in this order:
 2. **Queued** — tasks waiting their turn, sorted by priority.
 3. **In progress** — running or checking right now.
 4. **Needs you** — a task asks you a question.
-5. **Code review** — checks passed, no approval yet, and the newest commit was not read yet by a worker that only reviews. Without such a worker, or when it is switched off, the card stands under Ready for you and says `code not reviewed`. A reviewer past its end date counts as switched off. Locked; it says `No code waits for a review` when empty.
+5. **Code review** — checks passed, no approval yet, and the newest commit was not read yet by a reviewer that is on (one past its end date counts as off). Each card shows its look: a moving work-coloured dot and `NAME reads the code, N min` while it is read, or a still amber dot and `Waits for a reviewer, N min` (`Waits, the reviewer rests` when every reviewer on is cooling down). Locked; it says `No code waits for a review` when empty.
 6. **Ready for you** — proven work with a pull request to look at; where a reviewer is on, it has read the newest commit, with or without findings. A new commit sends the card back to Code review by itself.
 7. **Approved** — a person approved the pull request; ready to merge. An approved card stays here even while a new commit waits for review.
 8. **Done** — merged work, newest first. Older merged tasks fold away, and a note says how many more are in the archive. Rejected and cancelled tasks fold away too.
@@ -49,7 +49,7 @@ Colour never stands alone; each badge also carries a word:
 
 Each card shows the task number, its priority (P0 is most urgent, P3 can wait), the goal, the project, an issue number if it came from GitHub, a worker chip saying `local` or `hosted`, and a word for its state, such as `working` or `planned`. A card in the queue also says what it waits for, or when it is tried again. Clicking the goal opens the task page.
 
-A card in review also shows next to its pull request whether the code review has read the newest commit: `code not reviewed` in amber, `code reviewed`, or `code reviewed, 2 findings` (one finding in the singular). While a reviewer reads the code, `code not reviewed` becomes `NAME is reading the code, N min` (or `less than a minute`), no longer in amber, and returns when that process ends. Merged and rejected cards show no code review line.
+A card in Ready for you also shows next to its pull request whether the code review has read the newest commit: `code not reviewed` in amber, `code reviewed`, or `code reviewed, 2 findings` (one finding in the singular). A card in Code review shows its look instead, so it has no such line. Merged and rejected cards show no code review line.
 
 The area tag on a card is a filter. Click it and the board shows only tasks of that area, with a line like "Only web, 4 hidden" and a **Show all** link. The filter lives in the address, so you can share or keep it.
 
