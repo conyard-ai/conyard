@@ -65,6 +65,10 @@ fn reads_each_refusal_from_codes_and_words() {
             r#"{"type":"error","error":{"message":"upstream load balancer closed the connection"}}"#,
             Refusal::Unknown,
         ),
+        (
+            r#"{"type":"error","error":{"message":"load-balancer rate limit"}}"#,
+            Refusal::TooFast,
+        ),
         // Wrong key: 401, 403 and key words.
         (
             r#"{"type":"error","error":{"status":401}}"#,
