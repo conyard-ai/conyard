@@ -15,6 +15,7 @@ futures-util = { version = "0.3", default-features = false }
 askama = "0.14"
 axum = { version = "0.8", default-features = false, features = ["form", "http1", "json", "tokio"] }
 conyard-web = { path = "crates/web" }
+conyard-tui = { path = "crates/tui" }
 conyard-engine = { path = "crates/engine" }
 clap = { version = "4", features = ["derive"] }
 globset = { version = "0.4", default-features = false }

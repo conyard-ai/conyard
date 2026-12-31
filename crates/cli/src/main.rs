@@ -215,6 +215,8 @@ enum Command {
     Retry { id: i64 },
     /// Cancel a task, also while it runs
     Cancel { id: i64 },
+    /// Show the live board in this terminal
+    Board,
     /// Serve the local board on 127.0.0.1
     Web {
         /// Port on 127.0.0.1
@@ -330,6 +332,7 @@ fn main() -> ExitCode {
         }
         Command::Retry { id } => work::decide(id, State::Queued, None).map(|()| true),
         Command::Cancel { id } => work::decide(id, State::Cancelled, None).map(|()| true),
+        Command::Board => board(),
         Command::Web { port, show_token } => web(port, show_token),
         Command::Usage { watch } => usage_cmd(watch),
     };
@@ -370,6 +373,16 @@ fn is_broken_pipe(payload: &(dyn std::any::Any + Send)) -> bool {
 #[tokio::main]
 async fn usage_cmd(watch: bool) -> Result<bool, String> {
     usage::run(watch).await
+}
+
+/// `conyard board`: the live board, until `q`.
+fn board() -> Result<bool, String> {
+    // Drawing needs keys and a screen. In a pipe it would write signs nobody can read.
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        return Err("the board needs a terminal. `conyard list` prints the tasks.".into());
+    }
+    let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
+    conyard_tui::app::run(&settings::conyard_home(Path::new(&home))).map(|()| true)
 }
 
 #[tokio::main]
