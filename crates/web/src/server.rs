@@ -91,7 +91,7 @@ pub fn token(home: &Path) -> Result<String, String> {
     auth::token(home, &Sources::real())
 }
 
-/// Serves the local web app until Ctrl-C.
+/// Serves the local web app until somebody asks it to end.
 pub async fn start(home: &Path, port: u16) -> Result<(), String> {
     let sources = Sources::real();
     let token = auth::token(home, &sources)?;
@@ -100,11 +100,25 @@ pub async fn start(home: &Path, port: u16) -> Result<(), String> {
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .map_err(|e| format!("cannot listen on {addr}: {e}"))?;
+    let stop = asked_to_end()?;
     tokio::spawn(watch_pull_requests(home.into()));
-    serve(listener, state, async {
-        let _ = tokio::signal::ctrl_c().await;
+    serve(listener, state, stop).await
+}
+
+/// Waits for Ctrl-C, for `kill` or for a closed terminal: each is an end somebody wants.
+fn asked_to_end() -> Result<impl Future<Output = ()> + Send + 'static, String> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let listen = |kind| signal(kind).map_err(|e| format!("cannot listen for signals: {e}"));
+    let mut pressed = listen(SignalKind::interrupt())?;
+    let mut ended = listen(SignalKind::terminate())?;
+    let mut closed = listen(SignalKind::hangup())?;
+    Ok(async move {
+        tokio::select! {
+            _ = pressed.recv() => {}
+            _ = ended.recv() => {}
+            _ = closed.recv() => {}
+        }
     })
-    .await
 }
 
 /// Serves until `stop`, then lets running answers finish, but never waits for an open page.

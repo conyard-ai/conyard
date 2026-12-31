@@ -12,7 +12,7 @@ use crate::{
         Unfinished,
     },
     run::{self, Halt, Place, Wait},
-    runner,
+    runner, services,
     settings::Worker,
     waits,
     workspace::{Workspace, git},
@@ -670,9 +670,11 @@ fn read(file: &Path, dir: &Path, conyard_home: &Path) -> Result<(Contract, Proje
 /// Everything that must be true before an agent may start.
 pub fn ready(place: &Place) -> Result<Queue, String> {
     // The first Ctrl-C stops cleanly and puts the task back. The second one leaves at once;
-    // the next start then cleans up.
-    ctrlc::set_handler(|| {
+    // the next start then cleans up. Both are wanted, so no note of an ended program stays.
+    let home = place.conyard_home.clone();
+    ctrlc::set_handler(move || {
         if PRESSED.fetch_add(1, Ordering::Relaxed) > 0 {
+            services::forget_self(&home);
             std::process::exit(130);
         }
         eprintln!("\nStopping. Press Ctrl-C again to leave at once.");
