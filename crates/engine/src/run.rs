@@ -858,7 +858,7 @@ fn how_to_work_with(named: &[String], own: bool, max_lines: usize) -> String {
         )
     };
     let limit_rule = format!(
-        "- The whole change may have at most {max_lines} lines, added and removed ones together, \
+        "The whole change may have at most {max_lines} lines, added and removed ones together, \
          tests included. Plan small, short tests. Never leave out a test that the task asks for. \
          If the task cannot fit, stop and say so."
     );
@@ -1478,7 +1478,8 @@ mod tests {
             config.max_diff_lines as usize,
         )
         .unwrap();
-        assert!(text.contains(&limit_rule(250)), "{text}");
+        assert!(text.contains(&format!("\n{}", limit_rule(250))), "{text}");
+        assert!(!text.contains("- - "), "{text}");
     }
 
     #[test]
