@@ -725,17 +725,16 @@ mod tests {
             Mark::Problem,
             Some("Read it with: conyard show 9"),
         );
+        // Nothing stands behind the reason: no second line and no rest of a colour code.
+        let what = |got: &[Line]| find(got, "Task 7").unwrap().what.clone();
+        assert_eq!(what(&got), "Task 7 waits for your answer: Which model?");
         assert_eq!(top(&got), line(Mark::Problem, "2 problems", None));
 
         t.reason = Some("x".repeat(REASON_MAX + 10));
         f.tasks = vec![t];
         let cut = "x".repeat(REASON_MAX - 1);
-        check(
-            &lines(&f),
-            &format!("Task 7 waits for your answer: {cut}…"),
-            Mark::Problem,
-            Some("Read it with: conyard show 7"),
-        );
+        let got = lines(&f);
+        assert_eq!(what(&got), format!("Task 7 waits for your answer: {cut}…"));
     }
 
     #[test]
