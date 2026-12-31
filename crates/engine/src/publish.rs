@@ -45,6 +45,9 @@ pub fn tool_until(
         Ok(out.stdout.trim().to_string())
     } else {
         let what = args.iter().take(2).copied().collect::<Vec<_>>().join(" ");
+        if out.too_much {
+            return Err(format!("{program} {what} failed: it wrote too much"));
+        }
         Err(format!("{program} {what} failed: {}", out.stderr.trim()))
     }
 }

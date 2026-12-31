@@ -330,6 +330,7 @@ fn free_usage_limit(error: &Value) -> bool {
 fn finished(result: std::io::Result<process::Output>) -> Result<process::Output, String> {
     match result {
         Ok(out) if out.timed_out => Err("no answer within the time limit".into()),
+        Ok(out) if out.too_much => Err("it wrote too much".into()),
         Ok(out) => Ok(out),
         Err(e) => Err(format!("cannot start: {e}")),
     }

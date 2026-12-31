@@ -13,9 +13,11 @@ use std::{
 };
 
 pub struct Output {
-    /// None when the program was ended by a signal or the time limit.
+    /// None when the program was ended by a signal, the time limit or `MAX_OUTPUT`.
     pub code: Option<i32>,
     pub timed_out: bool,
+    /// It wrote more than `MAX_OUTPUT` and was ended. Only the beginning is kept.
+    pub too_much: bool,
     /// The signal that ended the program, if one did.
     pub signal: Option<i32>,
     pub stdout: String,
@@ -24,6 +26,10 @@ pub struct Output {
 
 /// Only these variables reach a child, so no key or token leaks into it.
 const PASSED_ON: [&str; 5] = ["HOME", "PATH", "USER", "TMPDIR", "LANG"];
+
+/// How much one output of a program may hold. It is kept in memory, so without a limit a
+/// loop that prints could bring down the whole computer before any time limit.
+pub const MAX_OUTPUT: usize = 64 * 1024 * 1024;
 
 /// How long the output may stay open after the time limit. A program that nothing links
 /// to the one that was started can hold it open for as long as it runs.
@@ -117,16 +123,18 @@ pub fn run_until(
 
     let start = Instant::now();
     let over = || start.elapsed() > limit || stop();
+    let too_much = || stdout.is_full() || stderr.is_full();
     let mut timed_out = false;
     // Wait without reaping, so the group id cannot be reused before the kill.
-    while !stdout.is_finished() || !stderr.is_finished() {
+    while (!stdout.is_finished() || !stderr.is_finished()) && !too_much() {
         if over() {
             timed_out = true;
             break;
         }
         thread::sleep(Duration::from_millis(20));
     }
-    if timed_out {
+    let too_much = too_much();
+    if timed_out || too_much {
         stdout.end_soon();
         stderr.end_soon();
         kill_all(child.id());
@@ -136,7 +144,7 @@ pub fn run_until(
         if let Some(status) = child.try_wait()? {
             break status;
         }
-        if !timed_out && over() {
+        if !timed_out && !too_much && over() {
             timed_out = true;
             kill_all(child.id());
         }
@@ -144,8 +152,13 @@ pub fn run_until(
     };
     let last = Instant::now() + LAST_WORDS;
     Ok(Output {
-        code: if timed_out { None } else { status.code() },
+        code: if timed_out || too_much {
+            None
+        } else {
+            status.code()
+        },
         timed_out,
+        too_much,
         signal: status.signal(),
         stdout: stdout.take(last),
         stderr: stderr.take(last),
@@ -160,8 +173,11 @@ struct Collected {
 
 struct Text {
     bytes: Vec<u8>,
-    /// How many more bytes are read. The thread ends at 0 and closes its end of the pipe.
+    /// How many more bytes are kept. With one more the thread ends and closes the pipe.
     left: usize,
+    /// The program reached `MAX_OUTPUT` by itself, not after its end was decided.
+    full: bool,
+    ending: bool,
 }
 
 impl Collected {
@@ -173,8 +189,14 @@ impl Collected {
         self.thread.is_finished()
     }
 
+    fn is_full(&self) -> bool {
+        self.text().full
+    }
+
     fn end_soon(&self) {
-        self.text().left = LAST_BYTES;
+        let mut text = self.text();
+        text.left = text.left.min(LAST_BYTES);
+        text.ending = true;
     }
 
     /// Waits for the end of the output, but not longer than `last`, and takes what is there.
@@ -192,7 +214,9 @@ impl Collected {
 fn collect(mut from: impl Read + Send + 'static) -> Collected {
     let text = Arc::new(Mutex::new(Text {
         bytes: Vec::new(),
-        left: usize::MAX,
+        left: MAX_OUTPUT,
+        full: false,
+        ending: false,
     }));
     let to = text.clone();
     let thread = thread::spawn(move || {
@@ -205,10 +229,13 @@ fn collect(mut from: impl Read + Send + 'static) -> Collected {
                 Err(_) => return,
             };
             let mut to = to.lock().unwrap_or_else(PoisonError::into_inner);
+            // Only a byte more than allowed is too much: the exact amount may be all there is.
+            let more = n > to.left;
             let n = n.min(to.left);
             to.bytes.extend_from_slice(&part[..n]);
             to.left -= n;
-            if to.left == 0 {
+            if more {
+                to.full = !to.ending;
                 return;
             }
         }
@@ -526,5 +553,40 @@ mod tests {
         let text = out.take(Instant::now() + Duration::from_secs(10));
         assert!(text.starts_with("first x"));
         assert!((LAST_BYTES..=LAST_BYTES + 6).contains(&text.len()));
+    }
+
+    #[test]
+    fn a_program_that_writes_without_end_is_stopped_long_before_the_time_limit() {
+        let start = Instant::now();
+        let limit = Duration::from_secs(120);
+        for to in ["", " >&2"] {
+            // The program itself goes on after its output is closed.
+            let script = format!("trap '' PIPE; echo first{to}; yes{to}; sleep 47");
+            let out = run("/bin/sh", &["-c", &script], Path::new("/"), limit).unwrap();
+            assert!(out.too_much && !out.timed_out && out.code.is_none());
+            let text = if to.is_empty() {
+                out.stdout
+            } else {
+                out.stderr
+            };
+            assert!(text.starts_with("first\ny\n"));
+            assert_eq!(text.len(), MAX_OUTPUT);
+        }
+        assert!(start.elapsed() < Duration::from_secs(30));
+    }
+
+    #[test]
+    fn a_large_output_up_to_the_limit_is_complete() {
+        let limit = Duration::from_secs(60);
+        for (size, code, too_much) in [
+            (20_000_000, Some(3), false),
+            (MAX_OUTPUT, Some(3), false),
+            (MAX_OUTPUT + 1, None, true),
+        ] {
+            let script = format!("head -c {size} /dev/zero | tr '\\0' x; exit 3");
+            let out = run("/bin/sh", &["-c", &script], Path::new("/"), limit).unwrap();
+            assert_eq!((out.code, out.too_much), (code, too_much), "{size}");
+            assert_eq!(out.stdout.len(), size.min(MAX_OUTPUT));
+        }
     }
 }

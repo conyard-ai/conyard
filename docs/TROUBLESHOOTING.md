@@ -21,6 +21,14 @@ The message says unittest and pytest need `-v` in the check.
 - Confirm with `conyard check`; it prints how many tests pass.
 - Then `conyard retry <id>`.
 
+## A check wrote too much
+
+A check that writes more than 64 MB is stopped, so that a loop that prints cannot fill the
+memory of the computer. Only the beginning of its output is kept.
+
+- Look at the end of the kept output: it shows what was printed again and again.
+- When a check needs that much output, let it write to a file and print a summary.
+
 ## The agent reached its time limit
 
 The run lasted longer than the worker's limit, `time_limit_s` in
