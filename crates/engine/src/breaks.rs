@@ -5,6 +5,8 @@
 
 use crate::check;
 
+pub mod run;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Break {
     pub file: String,

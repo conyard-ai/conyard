@@ -84,6 +84,14 @@ Put a proven patch into the project's files.
 conyard apply 1
 ```
 
+### conyard break
+
+Break the changed lines of a proven task one at a time and list the breaks no test noticed.
+`--max` limits how many breaks are tried and defaults to 5.
+```sh
+conyard break 1 --max 5
+```
+
 ### conyard reject
 
 Turn a proven patch down, with an optional reason.
