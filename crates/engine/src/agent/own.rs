@@ -963,7 +963,8 @@ mod tests {
         let mut answers: Vec<Result<Value, Failure>> = vec![Ok(first)];
         answers.extend((1..5).map(|i| calls("read", json!({"path": format!("f{i}")}))));
         answers.push(says("done"));
-        let (stop, _, _, log) = run(answers);
+        let (stop, progress, _, log) = run(answers);
+        assert_eq!(progress.unknown_events, 0);
         assert_eq!(stop, Stop::Finished);
         let lines: Vec<Value> = log
             .lines()

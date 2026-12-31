@@ -129,7 +129,8 @@ impl Progress {
                 self.error = Some(event["error"].to_string());
                 self.refusal = refusal::read(line);
             }
-            Some("step_start" | "reasoning") => {}
+            // The last one comes from our own agent, when it made room in a long conversation.
+            Some("step_start" | "reasoning" | "shortened") => {}
             _ => self.unknown_events += 1,
         }
         None
