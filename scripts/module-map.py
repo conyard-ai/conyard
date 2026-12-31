@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+"""Prints a map of the Rust modules: purpose, what they use and what uses them."""
+
+import argparse
+import json
+import re
+from pathlib import Path
+
+IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+TOKEN = re.compile(r"::|\{|\}|,|\*|[A-Za-z_][A-Za-z0-9_]*")
+ROOT = re.compile(r"(?<![A-Za-z0-9_:])(crate|super|conyard_[A-Za-z_][A-Za-z0-9_]*)(?=\s*::)")
+CHAIN = re.compile(r"\s*::\s*([A-Za-z_][A-Za-z0-9_]*)")
+USE = re.compile(r"\buse\b")
+CFG_TEST = re.compile(r"#\[cfg\([^]]*\btest\b[^]]*\)\]")
+SENTENCE = re.compile(r'[.!?](?=["\')\]]*(?:\s|$))')
+RAW_STRING = re.compile(r'(?:[bc]?r|r[bc])(#*)"')
+PLAIN_STRING = re.compile(r'[bc]?"')
+
+
+def blank(out, code, start, end):
+    for k in range(start, end):
+        if code[k] != "\n":
+            out[k] = " "
+
+
+def match_delim(code, start, opening, closing):
+    depth = 1
+    for k in range(start + 1, len(code)):
+        depth += (code[k] == opening) - (code[k] == closing)
+        if depth == 0:
+            return k + 1
+    return len(code)
+
+
+def plain(code):
+    """Blanks comments and literals, keeping newlines and character positions."""
+    out, n, i = list(code), len(code), 0
+    while i < n:
+        if code.startswith("//", i):
+            j = code.find("\n", i)
+            j = n if j < 0 else j
+        elif code.startswith("/*", i):
+            j, depth = i + 2, 1
+            while j < n and depth:
+                pair = code[j : j + 2]
+                delta = (pair == "/*") - (pair == "*/")
+                depth += delta
+                j += 2 if delta else 1
+        elif m := RAW_STRING.match(code, i):
+            hashes = "#" * len(m.group(1))
+            end = code.find('"' + hashes, m.end())
+            j = n if end < 0 else end + 1 + len(hashes)
+        elif m := PLAIN_STRING.match(code, i):
+            j = m.end()
+            while j < n and code[j] != '"':
+                j += 2 if code[j] == "\\" else 1
+            j = min(j + 1, n)
+        elif code[i] == "'" and i + 2 < n:
+            j = i + 2 + (2 if code[i + 1] == "\\" else 0)
+            if j < n and code[j] == "'":
+                j += 1
+            else:
+                i += 1
+                continue
+        else:
+            i += 1
+            continue
+        blank(out, code, i, j)
+        i = j
+    return "".join(out)
+
+
+def without_tests(code):
+    """Blanks every item carrying a #[cfg(test)] attribute."""
+    out, n, i = list(code), len(code), 0
+    while m := CFG_TEST.search(code, i):
+        j = m.end()
+        while True:
+            while j < n and code[j].isspace():
+                j += 1
+            if not code.startswith("#[", j):
+                break
+            j = match_delim(code, j + 1, "[", "]")
+        k, depth = j, 0
+        while k < n:
+            c = code[k]
+            if c == "{" and not depth:
+                k = match_delim(code, k, "{", "}")
+                break
+            depth += (c in "([{") - (c in ")]}")
+            if c == ";" and not depth:
+                k += 1
+                break
+            k += 1
+        blank(out, code, m.start(), k)
+        i = k
+    return "".join(out)
+
+
+def purpose_of(text):
+    lines = []
+    for s in map(str.strip, text.splitlines()):
+        if s.startswith("//!"):
+            lines.append(s[3:].strip())
+        elif s and lines:
+            break
+        else:
+            lines.append("")
+    text = re.sub(r"\s+", " ", " ".join(lines)).strip()
+    m = SENTENCE.search(text)
+    return text[: m.end()].strip() if m else text
+
+
+def root(word, source, crates):
+    """Returns the absolute segments of a path root, or None."""
+    if word == "crate":
+        return (source[0],)
+    if word == "super":
+        return source[:-1]
+    if word.startswith("conyard_") and word[8:] in crates and word[8:] != source[0]:
+        return (word[8:],)
+    return None
+
+
+def parse_use(toks, pos, prefix, out):
+    if pos >= len(toks):
+        return pos
+    if toks[pos] == "{":
+        pos += 1
+        while pos < len(toks) and toks[pos] != "}":
+            pos = parse_use(toks, pos, prefix, out)
+            pos += toks[pos : pos + 1] == [","]
+        return pos + (pos < len(toks))
+    if not IDENT.fullmatch(toks[pos]):
+        return pos + 1
+    word = toks[pos]
+    cur = prefix if word == "self" else prefix[:-1] if word == "super" else prefix + (word,)
+    pos += 1
+    if toks[pos : pos + 1] == ["::"]:
+        if toks[pos + 1 : pos + 2] == ["*"]:
+            out.append(cur)
+            return pos + 2
+        return parse_use(toks, pos + 1, cur, out)
+    out.append(cur)
+    return pos
+
+
+def use_end(code, j):
+    depth, k = 0, j
+    while k < len(code) and (code[k] != ";" or depth):
+        depth += (code[k] in "({[") - (code[k] in ")}]")
+        k += 1
+    return k + 1
+
+
+def candidates(code, source, crates):
+    """Module paths named by use trees and by ordinary paths."""
+    found, rest = [], list(code)
+    for m in USE.finditer(code):
+        j = m.end()
+        while j < len(code) and code[j].isspace():
+            j += 1
+        w = IDENT.match(code, j)
+        if w and (w.group() in ("crate", "super") or
+                  (w.group().startswith("conyard_") and root(w.group(), source, crates))):
+            k = use_end(code, j)
+            toks = TOKEN.findall(code[j:k])
+            base = root(toks[0], source, crates)
+            if base and len(toks) > 1 and toks[1] == "::":
+                parse_use(toks, 2, base, found)
+            blank(rest, code, m.start(), k)
+    rest = "".join(rest)
+    for m in ROOT.finditer(rest):
+        base = root(m.group(1), source, crates)
+        if not base:
+            continue
+        chain, j = [], m.end()
+        while cm := CHAIN.match(rest, j):
+            chain.append(cm.group(1))
+            j = cm.end()
+        k = j
+        while k < len(rest) and rest[k].isspace():
+            k += 1
+        if rest[k : k + 1] not in ("{", "*"):
+            segs = list(base)
+            for part in chain:
+                segs = segs[:-1] if part == "super" else segs if part == "self" else segs + [part]
+            found.append(tuple(segs))
+    return found
+
+
+def build(folder):
+    srcs = {p.name: p / "src" for p in (folder / "crates").iterdir()
+            if p.is_dir() and (p / "src").is_dir()}
+    crates = sorted(srcs)
+    modules = {}
+    for crate in crates:
+        src = srcs[crate]
+        for path in sorted(src.rglob("*.rs")):
+            parts = list(path.relative_to(src).with_suffix("").parts)
+            if parts in (["lib"], ["main"]):
+                parts = []
+            modules["::".join([crate] + parts)] = {
+                "crate": crate,
+                "purpose": purpose_of(path.read_text()),
+            }
+    uses = {name: set() for name in modules}
+    for name, m in modules.items():
+        src = srcs[m["crate"]]
+        rel = name.split("::")[1:]
+        path = src / ("lib.rs" if not rel and (src / "lib.rs").exists()
+                      else "main.rs" if not rel else Path(*rel).with_suffix(".rs"))
+        code = without_tests(plain(path.read_text()))
+        for cand in candidates(code, tuple(name.split("::")), crates):
+            for k in range(len(cand), 0, -1):
+                target = "::".join(cand[:k])
+                if target in modules:
+                    uses[name].update({target} - {name})
+                    break
+    for name, m in modules.items():
+        m["uses"] = sorted(uses[name])
+        m["used_by"] = sorted(o for o, ts in uses.items() if name in ts)
+    unused = sorted(n for n in modules if "::" in n and not modules[n]["used_by"])
+    return {"crates": crates, "modules": modules, "unused": unused}
+
+
+def markdown(data):
+    fmt = lambda xs: ", ".join(f"`{x}`" for x in xs) or "—"
+    lines = []
+    for crate in data["crates"]:
+        lines += [f"## {crate}", ""]
+        for name, m in data["modules"].items():
+            if m["crate"] == crate:
+                lines += [f"- `{name}` — {m['purpose']}", f"  uses: {fmt(m['uses'])}",
+                          f"  used by: {fmt(m['used_by'])}"]
+        lines.append("")
+    lines += ["## Used by nothing", ""] + [
+        f"- `{n}` — {data['modules'][n]['purpose']}" for n in data["unused"]]
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("folder", nargs="?", default=Path(__file__).resolve().parent.parent)
+    ap.add_argument("--json", action="store_true", help="print one JSON object")
+    args = ap.parse_args()
+    data = build(Path(args.folder))
+    print(json.dumps(data, indent=2, sort_keys=True) if args.json else markdown(data), end="")
+
+
+if __name__ == "__main__":
+    main()
