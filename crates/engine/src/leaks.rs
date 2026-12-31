@@ -63,7 +63,7 @@ fn hunk(raw: &str) -> Option<(usize, usize, usize)> {
 }
 
 fn classify(line: &str) -> Option<&'static str> {
-    if line.contains("-----BEGIN") && line.contains("PRIVATE KEY-----") && !placeholder(line) {
+    if line.contains("-----BEGIN") && line.contains("PRIVATE KEY-----") {
         return Some("private key");
     }
     // `<` and `$` stay in the word, because around a key they mean a placeholder.
@@ -95,8 +95,10 @@ fn secret_value(line: &str) -> bool {
     while let Some(rel) = line[at..].find(['"', '\'']) {
         let open = at + rel;
         let quote = line.as_bytes()[open] as char;
-        let Some(end) = line[open + 1..].find(quote) else {
-            break;
+        // Each quote may open a value: one before it may be an apostrophe or the end of a text.
+        at = open + 1;
+        let Some(end) = line[at..].find(quote) else {
+            continue;
         };
         let value = &line[open + 1..open + 1 + end];
         if value.len() >= 20
@@ -108,7 +110,6 @@ fn secret_value(line: &str) -> bool {
         {
             return true;
         }
-        at = open + end + 2;
     }
     false
 }
@@ -121,7 +122,7 @@ fn names_a_secret(before: &str) -> bool {
     let own = trimmed
         .rsplit_once([';', ',', '{'])
         .map_or(trimmed, |(_, own)| own);
-    let Some((name, _)) = own.split_once(['=', ':']) else {
+    let Some((name, _)) = own.rsplit_once(['=', ':']) else {
         return false;
     };
     let name: String = (name.chars())
@@ -216,6 +217,12 @@ mod tests {
             None
         );
         assert_eq!(kind(format!("let label = \"{value}\"; // no token")), None);
+        let apostrophe = format!("// don't: let api_key = \"{value}\"; isn't it");
+        assert_eq!(kind(apostrophe), Some("secret value"));
+        assert_eq!(
+            kind(format!("<pre>{PEM_A}{PEM_B}</pre>")),
+            Some("private key")
+        );
         let compared = format!("let ok = a < b; let k = \"{SK_A}{SK_B}\";");
         assert_eq!(kind(compared), Some("provider key"));
         assert_eq!(kind(format!("key: <{SK_A}{SK_B}>")), None);
