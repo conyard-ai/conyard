@@ -68,7 +68,8 @@ fn declares(line: &str, lang: Lang) -> bool {
 /// Go may put several types into one group: `type (`, one or more types, `)`.
 #[derive(Default)]
 struct GoGroup {
-    open: bool,
+    /// How far the line `type (` is indented, while its group is open.
+    open: Option<usize>,
     /// How far the first type of the group is indented. What stands deeper is part of a type.
     indent: Option<usize>,
 }
@@ -76,16 +77,19 @@ struct GoGroup {
 impl GoGroup {
     fn declares(&mut self, line: &str) -> bool {
         let body = line.trim();
-        if !self.open {
-            self.open = body.strip_prefix("type").is_some_and(|a| a.trim() == "(");
-            self.indent = None;
-            return !self.open && declares(line, Lang::Go);
-        }
-        if line.starts_with(')') {
-            self.open = false;
+        let deep = line.len() - line.trim_start().len();
+        let Some(start) = self.open else {
+            let after = body.strip_prefix("type").unwrap_or_default();
+            if after.split("//").next().unwrap_or_default().trim() == "(" {
+                (self.open, self.indent) = (Some(deep), None);
+                return false;
+            }
+            return declares(line, Lang::Go);
+        };
+        if deep == start && body.starts_with(')') {
+            self.open = None;
             return false;
         }
-        let deep = line.len() - line.trim_start().len();
         body.starts_with(|c: char| c.is_alphabetic() || c == '_')
             && deep == *self.indent.get_or_insert(deep)
     }
@@ -176,8 +180,8 @@ fn sh_starts(s: &str) -> bool {
     after.trim_start().strip_prefix("()").is_some_and(|a| {
         !name.is_empty()
             && !matches!(name, "if" | "for" | "while" | "until" | "case")
-            // The brace may stand on the next line.
-            && (a.trim().is_empty() || a.trim_start().starts_with('{'))
+            // The brace may stand on the next line, and round brackets are allowed too.
+            && (a.trim().is_empty() || a.trim_start().starts_with(['{', '(']))
     })
 }
 
@@ -372,8 +376,19 @@ export default class Main {}
             outline(&root, "src/a.go").unwrap(),
             "   3 \tUser struct\n   7 \tRole string\n  10 func run()"
         );
-        let (_dir, root) = file("src/a.sh", "deploy()\n{\n  echo hi\n}\ndeploy now\n");
-        assert_eq!(outline(&root, "src/a.sh").unwrap(), "   1 deploy()");
+        let text =
+            "func run() {\n\ttype ( // inside\n\t\tA int\n\t)\n}\n\nfunc g() {}\ntype Z int\n";
+        let (_dir, root) = file("src/b.go", text);
+        assert_eq!(
+            outline(&root, "src/b.go").unwrap(),
+            "   1 func run()\n   3 \t\tA int\n   7 func g()\n   8 type Z int"
+        );
+        let text = "deploy()\n{\n  echo hi\n}\ndeploy now\nclean() (\n  cd /tmp\n)\n";
+        let (_dir, root) = file("src/a.sh", text);
+        assert_eq!(
+            outline(&root, "src/a.sh").unwrap(),
+            "   1 deploy()\n   6 clean() ("
+        );
     }
 
     #[test]
