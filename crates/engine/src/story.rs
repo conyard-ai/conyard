@@ -1601,8 +1601,7 @@ mod tests {
             } else {
                 literal.split('{').next().unwrap_or(literal).trim()
             };
-            if fixed.chars().filter(|c| c.is_alphabetic()).count() < 12
-                || not_stops.contains(&fixed)
+            if fixed.chars().filter(|c| c.is_alphabetic()).count() < 8 || not_stops.contains(&fixed)
             {
                 continue;
             }
@@ -1620,6 +1619,7 @@ mod tests {
                 missing.push(fixed);
             }
         }
+        assert!(seen.contains("is protected"), "a short reason counts too");
         assert!(
             seen.len() >= 10,
             "only {} fixed stop reasons were found in verify.rs",
