@@ -1,6 +1,6 @@
 //! `conyard usage`: what each worker really used in three spans of time.
 
-use conyard_engine::{meter, queue::Queue, reasons::step_ins, settings};
+use conyard_engine::{meter, phases, queue::Queue, reasons::step_ins, settings};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{self, Write},
@@ -13,6 +13,8 @@ type History = Vec<(i64, step_ins::StepIn)>;
 /// One merged task with the worker of its newest attempt, or none when it has
 /// no attempt at all.
 type MergedTask = (Option<String>, History);
+/// One line of the phase table: its label and where to read its seconds.
+type PhaseRow = (&'static str, fn(&phases::Phases) -> i64);
 
 const WATCH_EVERY: Duration = Duration::from_secs(5);
 const HOUR: i64 = 3_600;
@@ -73,6 +75,12 @@ fn snapshot(conyard_home: &Path, now: i64) -> Result<Vec<String>, String> {
         Ok(lines) => out.extend(lines),
         Err(why) => out.push(format!(
             "The merged tasks could not be counted per worker: {why}"
+        )),
+    }
+    match recent_phase_lines(conyard_home, now) {
+        Ok(lines) => out.extend(lines),
+        Err(why) => out.push(format!(
+            "The time of merged tasks could not be counted: {why}"
         )),
     }
     Ok(out)
@@ -185,6 +193,80 @@ fn merged_text(summary: &step_ins::Summary) -> Option<String> {
         line.push_str(&format!(" Most common: {}", common.join(", ")));
     }
     Some(line)
+}
+
+/// The phase table for the merged tasks of the last 7 days, or nothing without
+/// a database or without merged tasks in that span.
+fn recent_phase_lines(conyard_home: &Path, now: i64) -> Result<Vec<String>, String> {
+    if !conyard_home.join("conyard.db").exists() {
+        return Ok(Vec::new());
+    }
+    let queue = Queue::open_read_only(conyard_home)?;
+    let mut histories = Vec::new();
+    for task in queue.tasks()? {
+        histories.push(queue.events(task.id)?);
+    }
+    Ok(phase_table(now, &histories))
+}
+
+/// Where the time of the tasks merged in the last 7 days went. Pure: no clock, no files.
+fn phase_table(now: i64, histories: &[Vec<(i64, String, String)>]) -> Vec<String> {
+    let from = now - 7 * DAY;
+    let mut all = Vec::new();
+    for events in histories {
+        let merged_in_week = events
+            .last()
+            .is_some_and(|(at, kind, _)| kind == "merged" && (from..=now).contains(at));
+        if !merged_in_week {
+            continue;
+        }
+        let pairs: Vec<(i64, &str)> = events
+            .iter()
+            .map(|(at, kind, _)| (*at, kind.as_str()))
+            .collect();
+        if let Some(one) = phases::phases(&pairs) {
+            all.push(one);
+        }
+    }
+    if all.is_empty() {
+        return Vec::new();
+    }
+    let rows: [PhaseRow; 6] = [
+        ("waiting in the queue", |p| p.queue),
+        ("worker", |p| p.worker),
+        ("checks", |p| p.checks),
+        ("waiting for a person", |p| p.person),
+        ("until the pull request", |p| p.to_pull_request),
+        ("until the merge", |p| p.to_merge),
+    ];
+    let mut out = vec![format!(
+        "Time of the {} tasks merged in the last 7 days (middle, slow tenth)",
+        all.len()
+    )];
+    for (label, field) in rows {
+        let values: Vec<i64> = all.iter().map(field).collect();
+        let (middle, slow) = phases::middle_and_slow(&values).expect("at least one task");
+        out.push(format!(
+            "  {:<24}{}, {}",
+            format!("{label}:"),
+            span(middle),
+            span(slow)
+        ));
+    }
+    out.push("Nights and times without a running Conyard are part of the waiting.".into());
+    out
+}
+
+/// Seconds as `45 s`, `12 min` or `3.5 h`.
+fn span(seconds: i64) -> String {
+    if seconds < 60 {
+        return format!("{seconds} s");
+    }
+    if seconds < HOUR {
+        return format!("{} min", (seconds + 30) / 60);
+    }
+    let hours = format!("{:.1}", seconds as f64 / HOUR as f64);
+    format!("{} h", hours.strip_suffix(".0").unwrap_or(&hours))
 }
 
 /// One block per worker with one line for each span. Pure: no clock, no files.
@@ -553,5 +635,78 @@ mod tests {
     #[test]
     fn no_merged_worker_prints_nothing() {
         assert!(worker_merged_text(&[]).is_empty());
+    }
+
+    /// One merged task with the given seconds in each phase, ending at `now`.
+    fn history(now: i64, spans: [i64; 6]) -> Vec<(i64, String, String)> {
+        let kinds = [
+            "added",
+            "running",
+            "checking",
+            "needs_you",
+            "review",
+            "pull_request",
+            "merged",
+        ];
+        let mut at = now - spans.iter().sum::<i64>();
+        let mut out = Vec::new();
+        for (i, kind) in kinds.iter().enumerate() {
+            out.push((at, (*kind).into(), String::new()));
+            if i < spans.len() {
+                at += spans[i];
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn three_merged_tasks_show_middle_and_slow_of_each_phase() {
+        let now = 10 * DAY;
+        let histories = vec![
+            history(now, [45, 720, 45, 45, 720, 12_600]),
+            history(now, [720, 45, 45, 720, 45, 3_600]),
+            history(now, [45, 45, 720, 45, 720, 720]),
+        ];
+        assert_eq!(
+            phase_table(now, &histories),
+            [
+                "Time of the 3 tasks merged in the last 7 days (middle, slow tenth)",
+                "  waiting in the queue:   45 s, 12 min",
+                "  worker:                 45 s, 12 min",
+                "  checks:                 45 s, 12 min",
+                "  waiting for a person:   45 s, 12 min",
+                "  until the pull request: 12 min, 12 min",
+                "  until the merge:        1 h, 3.5 h",
+                "Nights and times without a running Conyard are part of the waiting.",
+            ]
+        );
+    }
+
+    #[test]
+    fn no_merged_task_prints_no_phase_table() {
+        let now = 10 * DAY;
+        let mut open = history(now, [45; 6]);
+        open.pop();
+        let histories = vec![open, vec![(now - 10, "cancelled".into(), String::new())]];
+        assert!(phase_table(now, &histories).is_empty());
+    }
+
+    #[test]
+    fn a_task_merged_more_than_seven_days_ago_prints_no_phase_table() {
+        let now = 10 * DAY;
+        let at = now - 7 * DAY;
+        assert!(phase_table(now, &[history(at - 1, [45; 6])]).is_empty());
+        assert_eq!(phase_table(now, &[history(at, [45; 6])]).len(), 8);
+    }
+
+    #[test]
+    fn seconds_minutes_and_hours_have_three_forms() {
+        assert_eq!(span(0), "0 s");
+        assert_eq!(span(45), "45 s");
+        assert_eq!(span(59), "59 s");
+        assert_eq!(span(60), "1 min");
+        assert_eq!(span(720), "12 min");
+        assert_eq!(span(3_600), "1 h");
+        assert_eq!(span(12_600), "3.5 h");
     }
 }
