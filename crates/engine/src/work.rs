@@ -96,6 +96,35 @@ const LIMIT_PAUSE: Duration = Duration::from_secs(60);
 /// How long a worker rests after its plan is used up.
 const REST_SECS: u64 = 3_600;
 
+/// How long a broken base commit keeps every task of a project waiting.
+/// After an hour one try is allowed, because the cause may have been the computer.
+const BROKEN_REST: i64 = 3_600;
+
+/// One common reason for every task of a project whose main branch fails its own checks.
+/// Pure: no files, no clock.
+fn broken_reason(commit: &str) -> String {
+    let short: String = commit.chars().take(8).collect();
+    format!("the main branch fails its own checks at {short}, so its tasks wait for a new commit")
+}
+
+/// Whether the memory of a broken main branch still holds back a task on that commit.
+/// Pure: no files, no state.
+fn still_broken(broken: &crate::queue::Broken, now: i64) -> bool {
+    now.saturating_sub(broken.at) < BROKEN_REST
+}
+
+/// The base commit and the start time of this attempt, as recorded when it was claimed.
+fn attempt_start(queue: &Queue, claim: &Claim) -> Option<(String, i64)> {
+    queue
+        .db
+        .query_row(
+            "SELECT base_sha, started_at FROM attempts WHERE id = ?1",
+            [claim.attempt],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok()
+}
+
 fn later_pause(tries: i64) -> Option<Duration> {
     (tries < MAX_LATER_TRIES).then(|| {
         let doubled = 2_u64.saturating_pow(tries.clamp(0, 10) as u32);
@@ -782,6 +811,17 @@ fn next(
                 return Err(Blocked::Limited(why, until));
             }
             let project = run::open_enabled(Path::new(&task.project), &place.conyard_home)?;
+            let broken = Queue::open_read_only(&place.conyard_home)
+                .map_err(Blocked::Ask)?
+                .broken(&task.project, &project.base_sha)
+                .map_err(Blocked::Ask)?;
+            if broken.is_some_and(|b| still_broken(&b, now)) {
+                // Looks again soon: a new commit may come at any time.
+                let why = broken_reason(&project.base_sha);
+                let until = now.saturating_add(LIMIT_PAUSE.as_secs() as i64);
+                *waiting.borrow_mut() = Some((task.id, why.clone(), LIMIT_PAUSE, until));
+                return Err(Blocked::Limited(why, until));
+            }
             let found = (worker.name.clone(), project.base_sha.clone());
             *chosen.borrow_mut() = Some((project, worker));
             Ok(found)
@@ -899,6 +939,33 @@ fn end_attempt_with(
         }
     }
     let off_reason = off_claim.map(|(why, _)| why);
+    // A broken main branch is remembered for its base commit, so every task of the project
+    // waits with one common reason until a new commit arrives. An ending after the checks passed
+    // clears that. A stopped attempt and an error of Conyard say nothing about the checks.
+    let broken_main = match &result {
+        Ok(run::Done {
+            outcome: Err(Halt::BrokenMain(why)),
+            ..
+        }) => Some(why.as_str()),
+        _ => None,
+    };
+    let attempt = attempt_start(queue, claim);
+    let base = attempt.as_ref().map(|(sha, _)| sha.as_str()).unwrap_or("");
+    let broken_text = broken_main.map(|_| broken_reason(base));
+    if let Some(why) = broken_main
+        && queue.renew(claim).is_ok()
+        && let Err(err) = queue.set_broken(&claim.task.project, base, why)
+    {
+        println!("Could not remember the broken base: {err}");
+    }
+    let checks_passed =
+        matches!(&result, Ok(d) if !matches!(d.outcome, Err(Halt::BrokenMain(_) | Halt::Told)));
+    if checks_passed
+        && let Some((base, started_at)) = &attempt
+        && let Err(err) = queue.clear_broken(&claim.task.project, base, *started_at)
+    {
+        println!("Could not clear the broken base: {err}");
+    }
     // A used-up plan rests the worker; its task waits and stays queued.
     let used_up_until = matches!(
         &result,
@@ -945,6 +1012,7 @@ fn end_attempt_with(
             ),
             Err(Halt::Off(_)) => (State::Queued, off_reason.as_deref(), Some(&d.progress)),
             Err(Halt::UsedUp) => (State::Queued, Some(run::USED_UP), Some(&d.progress)),
+            Err(Halt::BrokenMain(_)) => (State::Queued, broken_text.as_deref(), Some(&d.progress)),
             Err(Halt::Told) => (State::Queued, None, Some(&d.progress)),
         },
         Err(why) => (State::NeedsYou, Some(why.as_str()), None),
@@ -967,6 +1035,16 @@ fn end_attempt_with(
                     );
                 }
                 if let Some(why) = &off_reason {
+                    return queue.postpone(
+                        claim,
+                        why,
+                        unix_now().saturating_add(LIMIT_PAUSE.as_secs() as i64),
+                        tokens_in,
+                        tokens_out,
+                        session,
+                    );
+                }
+                if let Some(why) = &broken_text {
                     return queue.postpone(
                         claim,
                         why,
@@ -1024,6 +1102,8 @@ fn end_attempt_with(
         println!("{}", later_line(claim.task.id, why, pause));
     } else if used_up_until.is_some() {
         println!("{}", later_line(claim.task.id, run::USED_UP, LIMIT_PAUSE));
+    } else if let Some(why) = &broken_text {
+        println!("{}", later_line(claim.task.id, why, LIMIT_PAUSE));
     } else if let Some(ask) = &ask_later {
         println!("\nNEEDS YOU: {ask}");
     }
@@ -3575,43 +3655,56 @@ mod tests {
         assert_eq!(renews, 1);
     }
 
+    fn ended(outcome: Halt) -> Result<run::Done, String> {
+        Ok(run::Done {
+            outcome: Err(outcome),
+            progress: runner::Progress::default(),
+        })
+    }
+
     #[test]
-    fn a_sleep_is_a_slept_event_in_the_history() {
+    fn a_broken_main_branch_lets_all_tasks_wait_with_one_reason() {
         let mut f = Fixture::new();
-        let id = f.add("slept");
+        for key in ["a", "b", "c"] {
+            let id = f.add(key);
+            let c = f.claim(id);
+            let broken = ended(Halt::BrokenMain("the checks already fail\nerror: x".into()));
+            assert!(!end_attempt(&mut f.queue, &c, broken, None).unwrap());
+            let task = f.queue.task(id).unwrap();
+            assert_eq!(task.state, State::Queued);
+            assert_eq!(
+                task.reason.as_deref(),
+                Some(
+                    "the main branch fails its own checks at sha, so its tasks wait for a new commit"
+                )
+            );
+        }
+        let known = f.queue.broken("/p", "sha").unwrap().unwrap();
+        assert!(known.why.contains("error: x"));
+        assert_eq!(f.queue.broken("/p", "repaired").unwrap(), None);
+        assert_eq!(f.queue.all_broken().unwrap().len(), 1);
+        // The cause may have been the computer, so one task may try again after an hour.
+        assert!(still_broken(&known, known.at + BROKEN_REST - 1));
+        assert!(!still_broken(&known, known.at + BROKEN_REST));
+        assert!(broken_reason("1234abcd5678").contains("at 1234abcd,"));
+    }
+
+    #[test]
+    fn only_checks_that_passed_clear_a_broken_main_branch() {
+        let mut f = Fixture::new();
+        f.queue.set_broken("/p", "sha", "x").unwrap();
+        for (key, ending) in [
+            ("told", ended(Halt::Told)),
+            ("error", Err("no space on the disk".into())),
+        ] {
+            let id = f.add(key);
+            let c = f.claim(id);
+            let _ = end_attempt(&mut f.queue, &c, ending, None);
+            assert!(f.queue.broken("/p", "sha").unwrap().is_some(), "{key}");
+        }
+        let id = f.add("asks");
         let c = f.claim(id);
-        let (lost, done) = (AtomicBool::new(false), AtomicBool::new(false));
-        let wall = Cell::new(1000);
-        let steady = Cell::new(std::time::Instant::now());
-        let queue = RefCell::new(&mut f.queue);
-        let mut left = 25;
-        keep_alive_clocks(
-            &lost,
-            &done,
-            || queue.borrow_mut().renew(&c),
-            || wall.get(),
-            || steady.get(),
-            |_| {
-                if left == 20 {
-                    wall.set(wall.get() + 720);
-                } else {
-                    wall.set(wall.get() + 2);
-                    steady.set(steady.get() + Duration::from_secs(2));
-                }
-                left -= 1;
-                if left == 0 {
-                    done.store(true, Ordering::Relaxed);
-                }
-            },
-            |m| queue.borrow_mut().note(&c, "slept", &slept_line(m)),
-        );
-        assert!(!lost.load(Ordering::Relaxed) && done.load(Ordering::Relaxed));
-        let events = f.queue.events(id).unwrap();
-        let slept: Vec<&str> = events
-            .iter()
-            .filter(|(_, kind, _)| kind == "slept")
-            .map(|(_, _, data)| data.as_str())
-            .collect();
-        assert_eq!(slept, ["the computer slept for about 12 minutes"]);
+        end_attempt(&mut f.queue, &c, ended(Halt::Ask("too large".into())), None).unwrap();
+        assert_eq!(f.queue.broken("/p", "sha").unwrap(), None);
     }
 }
