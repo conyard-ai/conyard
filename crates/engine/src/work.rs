@@ -97,13 +97,16 @@ const LIMIT_PAUSE: Duration = Duration::from_secs(60);
 const REST_SECS: u64 = 3_600;
 
 /// How long a broken base commit keeps every task of a project waiting.
-/// After an hour one try is allowed, because the cause may have been the computer.
+/// After an hour tasks may try again, because the cause may have been the computer.
 const BROKEN_REST: i64 = 3_600;
 
 /// One common reason for every task of a project whose main branch fails its own checks.
 /// Pure: no files, no clock.
 fn broken_reason(commit: &str) -> String {
     let short: String = commit.chars().take(8).collect();
+    if short.is_empty() {
+        return "the main branch fails its own checks, so its tasks wait for a new commit".into();
+    }
     format!("the main branch fails its own checks at {short}, so its tasks wait for a new commit")
 }
 
@@ -111,6 +114,24 @@ fn broken_reason(commit: &str) -> String {
 /// Pure: no files, no state.
 fn still_broken(broken: &crate::queue::Broken, now: i64) -> bool {
     now.saturating_sub(broken.at) < BROKEN_REST
+}
+
+/// The first line and the end of the output, because errors stand at the end and the queue
+/// keeps only 600 letters. Pure: no files, no state.
+fn both_ends(why: &str) -> String {
+    let (first, rest) = why.split_once('\n').unwrap_or((why, ""));
+    format!("{first}\n{}", crate::check::tail(rest.trim_end(), 450))
+}
+
+/// Whether the untouched code passed its checks in this attempt. The agent starts only after
+/// that, so its use is the sign. A task that ended with a question before it ran shows nothing.
+/// Pure: no files, no state.
+fn checks_passed(done: &run::Done) -> bool {
+    match &done.outcome {
+        Ok(_) => true,
+        Err(Halt::BrokenMain(_)) => false,
+        Err(_) => done.progress.tokens_in > 0,
+    }
 }
 
 /// The base commit and the start time of this attempt, as recorded when it was claimed.
@@ -952,14 +973,15 @@ fn end_attempt_with(
     let attempt = attempt_start(queue, claim);
     let base = attempt.as_ref().map(|(sha, _)| sha.as_str()).unwrap_or("");
     let broken_text = broken_main.map(|_| broken_reason(base));
+    // Without a known commit nothing is remembered, because no task would find it.
     if let Some(why) = broken_main
+        && !base.is_empty()
         && queue.renew(claim).is_ok()
-        && let Err(err) = queue.set_broken(&claim.task.project, base, why)
+        && let Err(err) = queue.set_broken(&claim.task.project, base, &both_ends(why))
     {
         println!("Could not remember the broken base: {err}");
     }
-    let checks_passed =
-        matches!(&result, Ok(d) if !matches!(d.outcome, Err(Halt::BrokenMain(_) | Halt::Told)));
+    let checks_passed = result.as_ref().is_ok_and(checks_passed);
     if checks_passed
         && let Some((base, started_at)) = &attempt
         && let Err(err) = queue.clear_broken(&claim.task.project, base, *started_at)
@@ -3668,7 +3690,9 @@ mod tests {
         for key in ["a", "b", "c"] {
             let id = f.add(key);
             let c = f.claim(id);
-            let broken = ended(Halt::BrokenMain("the checks already fail\nerror: x".into()));
+            let middle = "ok\n".repeat(500);
+            let output = format!("the checks already fail\n{middle}\nerror: x\n");
+            let broken = ended(Halt::BrokenMain(output));
             assert!(!end_attempt(&mut f.queue, &c, broken, None).unwrap());
             let task = f.queue.task(id).unwrap();
             assert_eq!(task.state, State::Queued);
@@ -3680,7 +3704,8 @@ mod tests {
             );
         }
         let known = f.queue.broken("/p", "sha").unwrap().unwrap();
-        assert!(known.why.contains("error: x"));
+        assert!(known.why.starts_with("the checks already fail\n"));
+        assert!(known.why.ends_with("error: x"), "{}", known.why);
         assert_eq!(f.queue.broken("/p", "repaired").unwrap(), None);
         assert_eq!(f.queue.all_broken().unwrap().len(), 1);
         // The cause may have been the computer, so one task may try again after an hour.
@@ -3695,6 +3720,7 @@ mod tests {
         f.queue.set_broken("/p", "sha", "x").unwrap();
         for (key, ending) in [
             ("told", ended(Halt::Told)),
+            ("question", ended(Halt::Ask("still needed?".into()))),
             ("error", Err("no space on the disk".into())),
         ] {
             let id = f.add(key);
@@ -3704,7 +3730,9 @@ mod tests {
         }
         let id = f.add("asks");
         let c = f.claim(id);
-        end_attempt(&mut f.queue, &c, ended(Halt::Ask("too large".into())), None).unwrap();
+        let mut worked = ended(Halt::Ask("too large".into())).unwrap();
+        worked.progress.tokens_in = 5;
+        end_attempt(&mut f.queue, &c, Ok(worked), None).unwrap();
         assert_eq!(f.queue.broken("/p", "sha").unwrap(), None);
     }
 }
