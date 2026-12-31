@@ -44,6 +44,7 @@
 .card[data-state="needs_you"] .card-top .dot, .card[data-state="proposed"] .card-top .dot { background: var(--amber); }
 .card[data-state="review"] .card-top .dot, .card[data-state="merged"] .card-top .dot { background: var(--ok); }
 /* Code review: a moving work-coloured dot while read, a still amber dot while waiting. */
+.card[data-look="read"] { border-left-color: var(--work); }
 .card[data-look="read"] .card-top .dot { background: var(--work); }
 .card[data-look="wait"] .card-top .dot { background: var(--amber); }
 .review-look { font-size: 10px; font-weight: 600; line-height: 1.35; margin: -2px 0 6px;
