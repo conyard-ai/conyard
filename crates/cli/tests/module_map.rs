@@ -45,7 +45,7 @@ fn small_project() -> tempfile::TempDir {
     write(
         dir.path(),
         "crates/engine/src/unused.rs",
-        "/* A\n//! licence. */\n// More.\n#![cfg_attr(\n    unix,\n    allow(dead_code)\n)]\n//! Never used.\n",
+        "/* A\n//! /* small */ licence. */\n// More.\n#![cfg_attr(\n    unix,\n    allow(dead_code)\n)]\n//! Never used.\n",
     );
     write(
         dir.path(),
@@ -63,6 +63,11 @@ let r = r#"crate::unused::never()"#;
 #[cfg(not(test))]
 fn open() -> crate::real::Open { crate::real::Open { a: 1 } }
 const QUOTES: [char; 3] = ['\'', '"', '\u{7b}'];
+enum Kind {
+    #[cfg(test)]
+    Fake,
+    Real(crate::variant::Of),
+}
 #[cfg(any(test, unix))]
 use crate::both;
 #[cfg(all(test, not(unix)))]
@@ -74,6 +79,7 @@ mod tests {
 "##,
     );
     write(dir.path(), "crates/engine/src/both.rs", "//! Both.\n");
+    write(dir.path(), "crates/engine/src/variant.rs", "//! Variant.\n");
     write(
         dir.path(),
         "crates/engine/src/real.rs",
@@ -128,7 +134,8 @@ fn a_small_project_maps_modules_and_ignores_comments_strings_and_tests() {
             "engine::b::c",
             "engine::both",
             "engine::queue",
-            "engine::real"
+            "engine::real",
+            "engine::variant"
         ]
     );
     assert_eq!(

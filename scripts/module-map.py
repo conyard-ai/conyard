@@ -14,6 +14,10 @@ IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 TOKEN = re.compile(r"::|\{|\}|,|\*|[A-Za-z_][A-Za-z0-9_]*")
 ROOT = re.compile(r"(?<![A-Za-z0-9_:])(crate|super|self|conyard_[A-Za-z_][A-Za-z0-9_]*)(?=\s*::)")
 SHORT = re.compile(r"(?<![A-Za-z0-9_:.])([a-z_][A-Za-z0-9_]*)((?:\s*::\s*[A-Za-z_][A-Za-z0-9_]*)+)")
+ITEM = re.compile(
+    r"(?:pub(?:\([^)]*\))?\s+)?(?:(?:unsafe|async|const|extern)\s+)*"
+    r"(?:fn|impl|mod|use|struct|enum|trait|type|static|const|let|union|macro_rules|extern)\b"
+)
 CHAIN = re.compile(r"\s*::\s*([A-Za-z_][A-Za-z0-9_]*)")
 USE = re.compile(r"\buse\b")
 CFG = re.compile(r"#\[cfg(?=\()")
@@ -38,6 +42,17 @@ def match_delim(code, start, opening, closing):
     return len(code)
 
 
+def comment_end(code, start):
+    """The place after a block comment, which may hold other block comments."""
+    j, depth = start + 2, 1
+    while j < len(code) and depth:
+        pair = code[j : j + 2]
+        delta = (pair == "/*") - (pair == "*/")
+        depth += delta
+        j += 2 if delta else 1
+    return j
+
+
 def plain(code):
     """Blanks comments and literals, keeping newlines and character positions."""
     out, n, i = list(code), len(code), 0
@@ -46,12 +61,7 @@ def plain(code):
             j = code.find("\n", i)
             j = n if j < 0 else j
         elif code.startswith("/*", i):
-            j, depth = i + 2, 1
-            while j < n and depth:
-                pair = code[j : j + 2]
-                delta = (pair == "/*") - (pair == "*/")
-                depth += delta
-                j += 2 if delta else 1
+            j = comment_end(code, i)
         elif m := RAW_STRING.match(code, i):
             hashes = "#" * len(m.group(1))
             end = code.find('"' + hashes, m.end())
@@ -103,9 +113,14 @@ def without_tests(code):
             if not code.startswith("#[", j):
                 break
             j = match_delim(code, j + 1, "[", "]")
+        # A field, a variant or a match arm ends at its comma. In an item a comma may stand
+        # between type parameters, so only its block or semicolon ends it.
+        single = not ITEM.match(code, j)
         k, depth = j, 0
         while k < n:
             c = code[k]
+            if not depth and (c in ")]}" or (single and c == ",")):
+                break
             if c == "{" and not depth:
                 k = match_delim(code, k, "{", "}")
                 break
@@ -125,8 +140,8 @@ def purpose_of(text):
     while at < len(text) and not text.startswith("//!", at):
         if text.startswith("//", at):
             at = (text.find("\n", at) + 1) or len(text)
-        elif m := re.compile(r"/\*.*?\*/", re.S).match(text, at):
-            at = m.end()
+        elif text.startswith("/*", at):
+            at = comment_end(text, at)
         elif code.startswith("#![", at):
             at = match_delim(code, at + 2, "[", "]")
         elif code[at].isspace():
