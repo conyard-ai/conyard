@@ -163,6 +163,13 @@ The milestones group all work by its part of Conyard:
 | M4 | Pull requests, GitHub issues, reviews, Claude through MCP | 🔨 Started, without MCP |
 | M5 | Web board with a live view, actions on the board, board in the terminal | 🔨 In progress |
 | M6 | Conyard improves itself, releases | Planned |
+| M7 | Own agent: Conyard works with models directly, without another agent program | Planned |
+| M8 | Teams of agents: the user sets up a team with roles, and work goes through them | Planned |
+| M9 | One service, many machines: one place holds logins, context and the queue | Planned |
+| M10 | Home on an always-on machine: all of Conyard runs on one machine that is always on | Planned |
+| M11 | Online account: an account holds the settings and connects the machines | Planned |
+
+M7 to M11 come after the first versions, and they are ordered M10 first, then M9, then M11.
 
 Follow it in the [milestones](https://github.com/conyard-ai/conyard/milestones). The design and the reasons behind it are in [docs/PLAN.md](docs/PLAN.md), and what changed so far is in the [changelog](CHANGELOG.md).
 

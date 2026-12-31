@@ -270,6 +270,13 @@ The milestones below group the work by its part of Conyard. What is in none of t
 | M4 | MCP for Claude, pull requests, GitHub issues, review limit, saved knowledge, proposed tasks | Claude hands over a task, and it becomes a pull request with evidence |
 | M5 | Dashboard, task board, live view | The three questions are answered at a glance |
 | M6 | Stable and dev, promote, rollback | Conyard fixes one of its own issues, and a rollback works |
+| M7 | Own agent: Conyard works with models directly, without needing another agent program | Not decided yet |
+| M8 | Teams of agents: the user sets up a team with roles, and work goes through them | Not decided yet |
+| M9 | One service, many machines: one place holds logins, context and the queue; machines and people connect to it | Not decided yet |
+| M10 | Home on an always-on machine: all of Conyard runs on one machine that is always on | Not decided yet |
+| M11 | Online account: an account holds the settings and connects the machines | Not decided yet |
+
+M7 to M11 come after the first versions, and they are ordered M10 first, then M9, then M11.
 
 **After M6:** Conyard works from the board like a team member, taking tasks in priority order and starting small safe ones alone. Each step up in autonomy is a setting the user can switch per project, from "ask before every start" to "run alone and only ask to merge".
 
