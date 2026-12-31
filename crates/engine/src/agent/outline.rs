@@ -68,8 +68,7 @@ fn declares(line: &str, lang: Lang) -> bool {
 /// Go may put several types into one group: `type (`, one or more types, `)`.
 #[derive(Default)]
 struct GoGroup {
-    /// How far the line `type (` is indented, while its group is open.
-    open: Option<usize>,
+    open: bool,
     /// How far the first type of the group is indented. What stands deeper is part of a type.
     indent: Option<usize>,
 }
@@ -78,16 +77,17 @@ impl GoGroup {
     fn declares(&mut self, line: &str) -> bool {
         let body = line.trim();
         let deep = line.len() - line.trim_start().len();
-        let Some(start) = self.open else {
+        if !self.open {
             let after = body.strip_prefix("type").unwrap_or_default();
             if after.split("//").next().unwrap_or_default().trim() == "(" {
-                (self.open, self.indent) = (Some(deep), None);
+                (self.open, self.indent) = (true, None);
                 return false;
             }
             return declares(line, Lang::Go);
-        };
-        if deep == start && body.starts_with(')') {
-            self.open = None;
+        }
+        // A bracket as deep as the types closes the arguments of one of them.
+        if body.starts_with(')') && self.indent.is_none_or(|types| deep < types) {
+            self.open = false;
             return false;
         }
         body.starts_with(|c: char| c.is_alphabetic() || c == '_')
@@ -382,6 +382,12 @@ export default class Main {}
         assert_eq!(
             outline(&root, "src/b.go").unwrap(),
             "   1 func run()\n   3 \t\tA int\n   7 func g()\n   8 type Z int"
+        );
+        let text = "\ttype (\n\t\tA func(\n\t\t\tx int,\n\t\t)\n\t\tB int\n)\nfunc g() {}\n";
+        let (_dir, root) = file("src/c.go", text);
+        assert_eq!(
+            outline(&root, "src/c.go").unwrap(),
+            "   2 \t\tA func(\n   5 \t\tB int\n   7 func g()"
         );
         let text = "deploy()\n{\n  echo hi\n}\ndeploy now\nclean() (\n  cd /tmp\n)\n";
         let (_dir, root) = file("src/a.sh", text);
