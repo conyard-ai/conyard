@@ -10,6 +10,7 @@ pub mod claude_log;
 pub mod direct;
 pub mod doctor;
 pub mod grades;
+pub mod health;
 pub mod ideas;
 pub mod intake;
 pub mod keycmd;

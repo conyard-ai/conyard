@@ -1,0 +1,467 @@
+//! Pure health rules: facts about programs, tasks, disk and GitHub become lines.
+//! No files, no clock, no processes, no network.
+
+use crate::queue::State;
+
+/// Longest time a running or checking task may go without a sign of life.
+pub const MAX_SILENCE_S: u64 = 20 * 60;
+/// Longest time a proven task may wait for a pull request.
+pub const MAX_PROVEN_WITHOUT_PR_S: u64 = 30 * 60;
+/// Fewest bytes that may be free on the disk.
+pub const MIN_FREE_BYTES: u64 = 5 * 1024 * 1024 * 1024;
+/// One gigabyte, for the words shown to a person.
+const GB: u64 = 1024 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    Fine,
+    Problem,
+    Unknown,
+}
+
+/// One checked fact, and what to do about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Line {
+    pub mark: Mark,
+    pub what: String,
+    pub next: Option<String>,
+}
+
+/// A running Conyard program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Web,
+    Work,
+    Review,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Program {
+    pub kind: Kind,
+    /// The only worker this program serves, or None for every worker of its kind.
+    pub worker: Option<String>,
+    /// Unix second when it started.
+    pub since: i64,
+}
+
+/// One approved worker from the settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Worker {
+    pub name: String,
+    pub off: bool,
+    pub resting: bool,
+    pub reviews_only: bool,
+}
+
+/// One task from the queue and its publication.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Task {
+    pub id: i64,
+    pub state: State,
+    /// Seconds since the running attempt last gave a sign of life.
+    pub sign_of_life: Option<u64>,
+    pub has_pr: bool,
+    /// Seconds since the result was proven.
+    pub proven: Option<u64>,
+}
+
+/// Everything the rules need. A `None` fact could not be checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Facts {
+    pub programs: Vec<Program>,
+    pub workers: Vec<Worker>,
+    pub tasks: Vec<Task>,
+    pub free_bytes: Option<u64>,
+    pub github: Option<bool>,
+    pub now: i64,
+}
+
+fn line(mark: Mark, what: impl Into<String>, next: Option<String>) -> Line {
+    Line {
+        mark,
+        what: what.into(),
+        next,
+    }
+}
+fn fine(what: impl Into<String>) -> Line {
+    line(Mark::Fine, what, None)
+}
+fn problem(what: impl Into<String>, next: impl Into<String>) -> Line {
+    line(Mark::Problem, what, Some(next.into()))
+}
+fn unknown(subject: impl Into<String>) -> Line {
+    line(
+        Mark::Unknown,
+        format!("{} could not be checked", subject.into()),
+        None,
+    )
+}
+
+fn uptime(now: i64, since: i64) -> String {
+    let s = now.saturating_sub(since).max(0);
+    if s < 60 {
+        format!("{s} s")
+    } else if s < 3600 {
+        format!("{} min", s / 60)
+    } else {
+        format!("{} h", s / 3600)
+    }
+}
+fn minutes(s: u64) -> String {
+    format!("{} min", s / 60)
+}
+fn start_command(w: &Worker) -> String {
+    if w.reviews_only {
+        format!("Run: conyard review --watch --worker {}", w.name)
+    } else {
+        format!("Run: conyard work --watch --only {}", w.name)
+    }
+}
+
+/// One line per checked fact, in the order of the rules.
+pub fn lines(facts: &Facts) -> Vec<Line> {
+    let mut out = Vec::new();
+    let programs = &facts.programs;
+
+    match programs.iter().find(|p| p.kind == Kind::Web) {
+        Some(web) => out.push(fine(format!(
+            "The board (web) has been running for {}",
+            uptime(facts.now, web.since)
+        ))),
+        None => out.push(problem(
+            "The board (web) is not running",
+            "Run: conyard web",
+        )),
+    }
+    for w in &facts.workers {
+        if w.off || w.resting {
+            continue;
+        }
+        // A program without a name serves every worker of its kind.
+        let kind = if w.reviews_only {
+            Kind::Review
+        } else {
+            Kind::Work
+        };
+        let served = (programs.iter())
+            .any(|p| p.kind == kind && p.worker.as_deref().is_none_or(|name| name == w.name));
+        if !served {
+            out.push(problem(
+                format!("Worker {} is not running", w.name),
+                start_command(w),
+            ));
+        } else {
+            out.push(fine(format!("Worker {} is running", w.name)));
+        }
+    }
+
+    for t in &facts.tasks {
+        if matches!(t.state, State::Running | State::Checking) {
+            match t.sign_of_life {
+                None => out.push(unknown(format!("Sign of life of task {}", t.id))),
+                Some(s) if s > MAX_SILENCE_S => out.push(problem(
+                    format!("Task {} has had no sign of life for {}", t.id, minutes(s)),
+                    format!("Inspect with: conyard show {}", t.id),
+                )),
+                Some(_) => out.push(fine(format!("Task {} is alive", t.id))),
+            }
+        }
+        if t.state == State::Review {
+            match t.proven {
+                None => out.push(unknown(format!("Proof of task {}", t.id))),
+                Some(_) if t.has_pr => out.push(fine(format!("Task {} has a pull request", t.id))),
+                Some(s) if s > MAX_PROVEN_WITHOUT_PR_S => out.push(problem(
+                    format!(
+                        "Task {} has been proven without a pull request for {}",
+                        t.id,
+                        minutes(s)
+                    ),
+                    format!("Run: conyard publish {}", t.id),
+                )),
+                Some(_) => out.push(fine(format!("Task {} waits for its pull request", t.id))),
+            }
+        }
+    }
+
+    match facts.free_bytes {
+        None => out.push(unknown("Free disk space")),
+        Some(b) if b < MIN_FREE_BYTES => out.push(problem(
+            format!("Only {} GB of disk space is free", b / GB),
+            "Free space on the disk",
+        )),
+        Some(b) => out.push(fine(format!("{} GB of disk space is free", b / GB))),
+    }
+    match facts.github {
+        None => out.push(unknown("GitHub")),
+        Some(false) => out.push(problem(
+            "GitHub cannot be reached",
+            "Check the network and the sign-in",
+        )),
+        Some(true) => out.push(fine("GitHub can be reached")),
+    }
+    out
+}
+
+/// The single line on top: all well, how many need a person, or not all checked.
+pub fn top(lines: &[Line]) -> Line {
+    let problems = lines.iter().filter(|l| l.mark == Mark::Problem).count();
+    if problems > 0 {
+        let what = if problems == 1 {
+            "1 needs a person".into()
+        } else {
+            format!("{problems} need a person")
+        };
+        return line(Mark::Problem, what, None);
+    }
+    if lines.iter().any(|l| l.mark == Mark::Unknown) {
+        return line(Mark::Unknown, "Not everything could be checked", None);
+    }
+    fine("All is well")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn facts() -> Facts {
+        Facts {
+            programs: vec![program(Kind::Web, None)],
+            workers: vec![],
+            tasks: vec![],
+            free_bytes: Some(MIN_FREE_BYTES),
+            github: Some(true),
+            now: 100,
+        }
+    }
+    fn program(kind: Kind, worker: Option<&str>) -> Program {
+        Program {
+            kind,
+            worker: worker.map(str::to_owned),
+            since: 90,
+        }
+    }
+    fn worker(name: &str) -> Worker {
+        Worker {
+            name: name.into(),
+            off: false,
+            resting: false,
+            reviews_only: false,
+        }
+    }
+    fn task(id: i64, state: State) -> Task {
+        Task {
+            id,
+            state,
+            sign_of_life: None,
+            has_pr: false,
+            proven: None,
+        }
+    }
+    fn find<'a>(got: &'a [Line], needle: &str) -> Option<&'a Line> {
+        got.iter().find(|l| l.what.contains(needle))
+    }
+    fn check(got: &[Line], needle: &str, mark: Mark, next: Option<&str>) {
+        let l = find(got, needle).unwrap_or_else(|| panic!("no line for {needle}"));
+        assert_eq!(l.mark, mark, "{needle}");
+        assert_eq!(l.next.as_deref(), next, "{needle}");
+    }
+    fn cannot_check(got: &[Line], needle: &str) {
+        let l = find(got, needle).unwrap();
+        assert_eq!(l.mark, Mark::Unknown);
+        assert!(l.what.contains("could not be checked"));
+        assert!(l.next.is_none());
+    }
+
+    #[test]
+    fn all_is_well_when_every_fact_is_fine() {
+        let got = lines(&facts());
+        assert!(got.iter().all(|l| l.mark == Mark::Fine));
+        assert!(find(&got, "board (web)").unwrap().what.contains("10 s"));
+        assert_eq!(top(&got), fine("All is well"));
+    }
+
+    #[test]
+    fn no_web_program_is_a_problem() {
+        let mut f = facts();
+        f.programs.clear();
+        check(
+            &lines(&f),
+            "board (web)",
+            Mark::Problem,
+            Some("Run: conyard web"),
+        );
+    }
+
+    #[test]
+    fn an_active_worker_without_a_program_is_a_problem_that_names_it() {
+        let mut f = facts();
+        f.workers.push(worker("fast"));
+        check(
+            &lines(&f),
+            "Worker fast",
+            Mark::Problem,
+            Some("Run: conyard work --watch --only fast"),
+        );
+        f.programs.push(program(Kind::Work, Some("fast")));
+        check(&lines(&f), "Worker fast", Mark::Fine, None);
+    }
+
+    #[test]
+    fn a_worker_that_is_off_or_resting_needs_no_program() {
+        let mut f = facts();
+        let mut off = worker("off");
+        off.off = true;
+        let mut resting = worker("rest");
+        resting.resting = true;
+        f.workers.extend([off, resting]);
+        assert!(lines(&f).iter().all(|l| l.mark == Mark::Fine));
+    }
+
+    #[test]
+    fn a_reviews_only_worker_needs_a_review_program() {
+        let mut f = facts();
+        let mut direct = worker("reviewer");
+        direct.reviews_only = true;
+        f.workers.push(direct);
+        check(
+            &lines(&f),
+            "Worker reviewer",
+            Mark::Problem,
+            Some("Run: conyard review --watch --worker reviewer"),
+        );
+        f.programs.push(program(Kind::Work, Some("reviewer")));
+        check(
+            &lines(&f),
+            "Worker reviewer",
+            Mark::Problem,
+            Some("Run: conyard review --watch --worker reviewer"),
+        );
+        f.programs.push(program(Kind::Review, Some("reviewer")));
+        check(&lines(&f), "Worker reviewer", Mark::Fine, None);
+    }
+
+    #[test]
+    fn a_program_without_a_name_serves_every_worker_of_its_kind() {
+        let mut f = facts();
+        let mut reviewer = worker("reviewer");
+        reviewer.reviews_only = true;
+        f.workers.extend([worker("a"), worker("b"), reviewer]);
+        f.programs.push(program(Kind::Work, None));
+        let got = lines(&f);
+        check(&got, "Worker a", Mark::Fine, None);
+        check(&got, "Worker b", Mark::Fine, None);
+        assert_eq!(find(&got, "Worker reviewer").unwrap().mark, Mark::Problem);
+        f.programs.push(program(Kind::Review, None));
+        check(&lines(&f), "Worker reviewer", Mark::Fine, None);
+    }
+
+    #[test]
+    fn a_silent_running_or_checking_task_is_a_problem_past_the_limit() {
+        for state in [State::Running, State::Checking] {
+            let mut f = facts();
+            let mut t = task(7, state);
+            for s in [MAX_SILENCE_S - 1, MAX_SILENCE_S, MAX_SILENCE_S + 1] {
+                t.sign_of_life = Some(s);
+                f.tasks = vec![t.clone()];
+                let mark = if s > MAX_SILENCE_S {
+                    Mark::Problem
+                } else {
+                    Mark::Fine
+                };
+                let next = (s > MAX_SILENCE_S).then_some("Inspect with: conyard show 7");
+                check(&lines(&f), "Task 7", mark, next);
+            }
+            t.state = State::Queued;
+            t.sign_of_life = Some(MAX_SILENCE_S + 10_000);
+            f.tasks = vec![t];
+            assert!(find(&lines(&f), "Task 7").is_none());
+        }
+    }
+
+    #[test]
+    fn a_task_without_a_sign_of_life_fact_is_unknown() {
+        let mut f = facts();
+        f.tasks.push(task(8, State::Running));
+        cannot_check(&lines(&f), "Sign of life of task 8");
+    }
+
+    #[test]
+    fn a_proven_task_without_a_pull_request_is_a_problem_past_the_limit() {
+        let mut f = facts();
+        let mut t = task(3, State::Review);
+        for s in [
+            MAX_PROVEN_WITHOUT_PR_S - 1,
+            MAX_PROVEN_WITHOUT_PR_S,
+            MAX_PROVEN_WITHOUT_PR_S + 1,
+        ] {
+            t.proven = Some(s);
+            f.tasks = vec![t.clone()];
+            let mark = if s > MAX_PROVEN_WITHOUT_PR_S {
+                Mark::Problem
+            } else {
+                Mark::Fine
+            };
+            let next = (s > MAX_PROVEN_WITHOUT_PR_S).then_some("Run: conyard publish 3");
+            check(&lines(&f), "Task 3", mark, next);
+        }
+        t.has_pr = true;
+        t.proven = Some(MAX_PROVEN_WITHOUT_PR_S + 10_000);
+        f.tasks = vec![t.clone()];
+        check(&lines(&f), "Task 3", Mark::Fine, None);
+        t.has_pr = false;
+        t.proven = None;
+        f.tasks = vec![t];
+        cannot_check(&lines(&f), "Proof of task 3");
+    }
+
+    #[test]
+    fn disk_space_is_a_problem_below_five_gigabytes() {
+        let mut f = facts();
+        check(&lines(&f), "disk space", Mark::Fine, None);
+        f.free_bytes = Some(MIN_FREE_BYTES - 1);
+        check(
+            &lines(&f),
+            "disk space",
+            Mark::Problem,
+            Some("Free space on the disk"),
+        );
+        f.free_bytes = None;
+        cannot_check(&lines(&f), "Free disk space");
+    }
+
+    #[test]
+    fn github_false_is_a_problem_and_missing_github_is_unknown() {
+        let mut f = facts();
+        check(&lines(&f), "GitHub", Mark::Fine, None);
+        f.github = Some(false);
+        check(
+            &lines(&f),
+            "GitHub",
+            Mark::Problem,
+            Some("Check the network and the sign-in"),
+        );
+        f.github = None;
+        cannot_check(&lines(&f), "GitHub");
+    }
+
+    #[test]
+    fn top_counts_problems_and_only_reports_unknown_when_there_are_none() {
+        let ok = fine("ok");
+        let bad = line(Mark::Problem, "bad", None);
+        let missing = unknown("something");
+        assert_eq!(top(&[]), fine("All is well"));
+        assert_eq!(top(std::slice::from_ref(&ok)), fine("All is well"));
+        assert_eq!(
+            top(&[ok.clone(), bad.clone()]),
+            line(Mark::Problem, "1 needs a person", None)
+        );
+        assert_eq!(
+            top(&[bad.clone(), bad, missing.clone()]),
+            line(Mark::Problem, "2 need a person", None)
+        );
+        assert_eq!(
+            top(&[ok, missing]),
+            line(Mark::Unknown, "Not everything could be checked", None)
+        );
+    }
+}
