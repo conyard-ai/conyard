@@ -13,22 +13,26 @@ use ratatui::{
     widgets::{Block, Borders, Clear, Paragraph},
 };
 
-const TITLES: [&str; 6] = [
+const TITLES: [&str; 7] = [
     "Proposed",
     "Queued",
     "In progress",
     "Needs you",
-    "Review",
+    "Code review",
+    "Ready for you",
     "Done",
 ];
 const AMBER: Style = Style::new().fg(Color::Yellow);
 
+/// The place of `Code review` in TITLES.
+const CODE_REVIEW: usize = 4;
 /// The states of the columns, in TITLES order.
-const TITLE_STATES: [State; 6] = [
+const TITLE_STATES: [State; 7] = [
     State::Proposed,
     State::Queued,
     State::Running,
     State::NeedsYou,
+    State::Review,
     State::Review,
     State::Merged,
 ];
@@ -89,22 +93,26 @@ pub fn draw(frame: &mut Frame, data: &Overview, selected: Option<i64>) {
             .and_then(|id| groups.iter().position(|g| g.iter().any(|c| c.id == id)))
             .unwrap_or(0)
     });
-    for (i, cards) in groups.iter().enumerate() {
+    // Without a reviewer nothing can wait for one, so the other columns keep that room.
+    let shown: Vec<usize> = (0..TITLES.len())
+        .filter(|i| *i != CODE_REVIEW || data.has_reviewer())
+        .collect();
+    let base = area.width / shown.len() as u16;
+    for (at, &i) in shown.iter().enumerate() {
         if focus.is_some_and(|f| i != f) {
             continue;
         }
-        let base = area.width / TITLES.len() as u16;
         let x = if narrow {
             area.x
         } else {
-            area.x + i as u16 * base
+            area.x + at as u16 * base
         };
-        let w = if narrow || i + 1 == TITLES.len() {
+        let w = if narrow || at + 1 == shown.len() {
             area.right() - x
         } else {
             base
         };
-        draw_column(frame, body, x, i, cards, w, selected);
+        draw_column(frame, body, x, i, &groups[i], w, selected);
     }
 }
 
@@ -331,24 +339,30 @@ fn detail_lines(c: &Card, width: usize) -> Vec<Line<'static>> {
 }
 
 /// Columns in docs/UI.md order: priority then id, Done newest first.
-pub(crate) fn group(data: &Overview) -> [Vec<&Card>; 6] {
-    let mut groups: [Vec<&Card>; 6] = Default::default();
+pub(crate) fn group(data: &Overview) -> [Vec<&Card>; 7] {
+    let mut groups: [Vec<&Card>; 7] = Default::default();
     for c in &data.cards {
         let i = match c.state {
             State::Proposed => 0,
             State::Queued => 1,
             State::Running | State::Checking => 2,
             State::NeedsYou => 3,
-            State::Review => 4,
-            State::Merged => 5,
+            State::Review => {
+                if data.waits_for_code_review(c) {
+                    CODE_REVIEW
+                } else {
+                    5
+                }
+            }
+            State::Merged => 6,
             State::Rejected | State::Cancelled => continue,
         };
         groups[i].push(c);
     }
-    for g in &mut groups[..5] {
+    for g in &mut groups[..6] {
         g.sort_by_key(|c| (c.priority, c.id));
     }
-    groups[5].sort_by(|a, b| {
+    groups[6].sort_by(|a, b| {
         b.changed_at
             .cmp(&a.changed_at)
             .then_with(|| b.id.cmp(&a.id))

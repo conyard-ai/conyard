@@ -40,7 +40,7 @@ impl App {
     }
 
     /// Keeps the selection on a card that still exists; closes details if it went away.
-    pub fn sync<'a>(&mut self, data: &'a Overview) -> [Vec<&'a Card>; 6] {
+    pub fn sync<'a>(&mut self, data: &'a Overview) -> [Vec<&'a Card>; 7] {
         let groups = view::group(data);
         let cards: Vec<_> = groups.iter().flatten().collect();
         if !self
