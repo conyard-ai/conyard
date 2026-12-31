@@ -92,10 +92,10 @@ pub fn cargo(old: &str, new: &str) -> Result<Added, String> {
 fn norm(name: &str) -> String {
     let mut out = String::new();
     for c in name.to_ascii_lowercase().chars() {
-        if matches!(c, '-' | '_' | '.') && !out.ends_with('-') {
-            out.push('-');
-        } else {
+        if !matches!(c, '-' | '_' | '.') {
             out.push(c);
+        } else if !out.ends_with('-') {
+            out.push('-');
         }
     }
     out
@@ -113,14 +113,24 @@ fn name(line: &str) -> &str {
 
 /// One requirement line: its identifying name and whether it comes from elsewhere.
 fn entry(line: &str) -> Option<(String, bool)> {
-    let l = line.trim();
+    let l = line.split(" #").next().unwrap_or(line).trim();
+    // An editable install is an option by its form, but it adds a package.
+    for flag in ["--editable", "-e"] {
+        if let Some(rest) = l.strip_prefix(flag)
+            && rest.starts_with([' ', '\t', '='])
+        {
+            return Some((rest[1..].trim().into(), true));
+        }
+    }
     if l.is_empty() || l.starts_with('#') || l.starts_with('-') {
         return None;
     }
-    let direct = ["git+", "http", "./", "/"].iter().any(|p| l.starts_with(p));
-    let out = direct || l.contains(" @ ");
-    let item = if direct { l.into() } else { norm(name(l)) };
-    Some((item, out))
+    let places = ["git+", "http://", "https://", "file:", "./", "../", "/"];
+    if places.iter().any(|p| l.starts_with(p)) {
+        return Some((l.into(), true));
+    }
+    let requirement = l.split(';').next().unwrap_or(l);
+    Some((norm(name(l)), requirement.contains('@')))
 }
 
 fn specs<'a>(items: impl Iterator<Item = &'a str>) -> Vec<(String, bool)> {
@@ -144,7 +154,9 @@ fn diff(old: Vec<(String, bool)>, new: Vec<(String, bool)>) -> Added {
 
 /// Names added by the lines of a requirements.txt.
 pub fn requirements(old: &str, new: &str) -> Result<Added, String> {
-    Ok(diff(specs(old.lines()), specs(new.lines())))
+    // A backslash at the end of a line continues it on the next one.
+    let joined = |text: &str| text.replace("\\\r\n", "").replace("\\\n", "");
+    Ok(diff(specs(joined(old).lines()), specs(joined(new).lines())))
 }
 
 /// Names added to `project.dependencies` or any `project.optional-dependencies` list.
@@ -250,6 +262,15 @@ mod tests {
                 "http://example.invalid/c.tar.gz"
             ]
         );
+    }
+
+    #[test]
+    fn requirements_reads_editable_continued_and_http_named_lines() {
+        let new = "-e ./local\n--editable=../next\nhttpx==0.27 # see a@b\n\
+                   foo \\\n  >=1.0\na--b\nnear@https://example.invalid/n.whl\n";
+        let got = requirements("A_B\n", new).unwrap();
+        assert_eq!(got.registry, ["foo", "httpx"]);
+        assert_eq!(got.elsewhere, ["../next", "./local", "near"]);
     }
 
     #[test]
