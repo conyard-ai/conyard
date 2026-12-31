@@ -8,7 +8,7 @@ use crate::{
     check,
     limits::Limits,
     queue::{self, Queue},
-    settings::Settings,
+    settings::{self, Settings},
     waits, work,
 };
 use serde_json::Value;
@@ -68,6 +68,9 @@ pub struct Card {
 pub struct WorkerInfo {
     pub name: String,
     pub local: bool,
+    /// How much the model thinks: `thinking` from the settings, the word after `#`
+    /// in the model name, or `default`.
+    pub effort: String,
     /// Conyard's own agent runs this worker.
     pub own_agent: bool,
     /// A direct model runs this worker and it only reviews; it never changes files.
@@ -290,6 +293,7 @@ fn workers(settings: &Settings, cards: &[Card]) -> Vec<WorkerInfo> {
             WorkerInfo {
                 name: w.name.clone(),
                 local: w.local,
+                effort: effort(w),
                 own_agent: w.own_agent,
                 reviews_only: w.direct,
                 state: if tasks.is_empty() { "idle" } else { "working" },
@@ -297,6 +301,22 @@ fn workers(settings: &Settings, cards: &[Card]) -> Vec<WorkerInfo> {
             }
         })
         .collect()
+}
+
+/// Thinking from the settings first, then the word after `#` in the model name.
+/// Never guesses what a provider uses when neither is given.
+fn effort(w: &settings::Worker) -> String {
+    w.thinking
+        .as_deref()
+        .filter(|t| !t.is_empty())
+        .or_else(|| {
+            w.model
+                .rsplit_once('#')
+                .map(|(_, e)| e)
+                .filter(|e| !e.is_empty())
+        })
+        .unwrap_or("default")
+        .to_string()
 }
 
 /// An idle worker that is switched off or past its end date shows as "off",
@@ -612,6 +632,30 @@ mod tests {
                 ("own-w", true, false),
                 ("direct-w", false, true),
                 ("other-w", false, false)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_worker_carries_its_effort_from_thinking_model_or_default() {
+        let home = tempfile::tempdir().unwrap();
+        let settings = "[[workers]]\nname='thinking-w'\ncli='claude'\nmodel='c/d#low'\nthinking='high'\n\
+                        [[workers]]\nname='model-w'\ncli='claude'\nmodel='c/d#high'\n\
+                        [[workers]]\nname='plain-w'\ncli='claude'\nmodel='c/d'\n";
+        fs::write(home.path().join("settings.toml"), settings).unwrap();
+
+        let view = read(home.path()).unwrap();
+        let efforts: Vec<_> = view
+            .workers
+            .iter()
+            .map(|w| (w.name.as_str(), w.effort.as_str()))
+            .collect();
+        assert_eq!(
+            efforts,
+            [
+                ("thinking-w", "high"),
+                ("model-w", "high"),
+                ("plain-w", "default")
             ]
         );
     }

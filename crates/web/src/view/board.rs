@@ -259,7 +259,15 @@ fn strip_of<'a>(data: &'a overview::Overview, current: &'a [String]) -> Strip<'a
     let mut strip = worker::strip(
         tiles
             .map(|(w, now)| {
-                worker::worker(&w.name, w.local, w.own_agent, w.reviews_only, state(w), now)
+                worker::worker_with_effort(
+                    &w.name,
+                    w.local,
+                    &w.effort,
+                    w.own_agent,
+                    w.reviews_only,
+                    state(w),
+                    now,
+                )
             })
             .collect(),
     );
@@ -451,6 +459,7 @@ mod tests {
             workers: vec![overview::WorkerInfo {
                 name: "w".into(),
                 local: false,
+                effort: "default".into(),
                 own_agent: false,
                 reviews_only: false,
                 state: "cooling down",

@@ -100,6 +100,7 @@ fn fixture() -> overview::Overview {
             overview::WorkerInfo {
                 name: "local-w".into(),
                 local: true,
+                effort: "default".into(),
                 own_agent: true,
                 reviews_only: false,
                 state: "working",
@@ -108,6 +109,7 @@ fn fixture() -> overview::Overview {
             overview::WorkerInfo {
                 name: "host-w".into(),
                 local: false,
+                effort: "default".into(),
                 own_agent: false,
                 reviews_only: false,
                 state: "idle",
@@ -425,6 +427,7 @@ fn the_worker_strip_shows_every_task_a_worker_does() {
     many.workers.push(overview::WorkerInfo {
         name: "third-w".into(),
         local: false,
+        effort: "default".into(),
         own_agent: false,
         reviews_only: false,
         state: "working",
@@ -984,6 +987,7 @@ fn the_strip_groups_workers_by_origin_and_has_no_legend() {
     let info = |name: &str, own_agent| overview::WorkerInfo {
         name: name.into(),
         local: true,
+        effort: "default".into(),
         own_agent,
         reviews_only: false,
         state: "idle",
@@ -1080,6 +1084,7 @@ fn the_quiet_strip_line_says_why_no_worker_is_working() {
         workers: vec![overview::WorkerInfo {
             name: "local-w".into(),
             local: true,
+            effort: "default".into(),
             own_agent: true,
             reviews_only: false,
             state: "working",
@@ -1095,10 +1100,48 @@ fn the_quiet_strip_line_says_why_no_worker_is_working() {
 }
 
 #[test]
+fn the_strip_shows_each_workers_effort_next_to_its_tier() {
+    let data = overview::Overview {
+        cards: Vec::new(),
+        workers: vec![
+            overview::WorkerInfo {
+                name: "thinking-w".into(),
+                local: true,
+                effort: "high".into(),
+                own_agent: true,
+                reviews_only: false,
+                state: "working",
+                tasks: vec![1],
+            },
+            overview::WorkerInfo {
+                name: "plain-w".into(),
+                local: false,
+                effort: "default".into(),
+                own_agent: false,
+                reviews_only: false,
+                state: "idle",
+                tasks: Vec::new(),
+            },
+        ],
+    };
+    for html in [board::page(&data).unwrap(), board::live(&data).unwrap()] {
+        assert!(
+            html.contains("<span class=\"worker-chip__tier\">local</span><span class=\"worker-chip__effort\">effort: high</span>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<span class=\"worker-chip__tier\">hosted</span><span class=\"worker-chip__effort\">effort: default</span>"),
+            "{html}"
+        );
+    }
+}
+
+#[test]
 fn an_off_worker_appears_in_the_closed_line_as_off() {
     let info = |name: &str, state: &'static str| overview::WorkerInfo {
         name: name.into(),
         local: true,
+        effort: "default".into(),
         own_agent: true,
         reviews_only: false,
         state,
@@ -1124,6 +1167,7 @@ fn a_resting_worker_appears_in_the_closed_line_as_cooling_down() {
     let info = |name: &str, state: &'static str| overview::WorkerInfo {
         name: name.into(),
         local: true,
+        effort: "default".into(),
         own_agent: true,
         reviews_only: false,
         state,
