@@ -200,8 +200,8 @@ to slow down; tried 8 times in a row, so check the connection and retry`.
 ## The provider refused its key or login
 
 The provider turned the call down because the worker's key or sign-in was refused:
-the status is 401 or 403, or its message speaks of a key, an authentication or a
-credential. Conyard switches that worker off, printing `the provider refused its
+the status is 401 or 403, or its message speaks of an API key, an authentication or
+a credential. Conyard switches that worker off, printing `the provider refused its
 key or login; switch it on again with conyard worker NAME --on`, and keeps the task
 it held in the queue with the same reason. The queue looks at the task again
 every minute. A task that names this worker keeps the reason until the worker is on
