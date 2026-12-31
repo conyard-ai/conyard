@@ -17,7 +17,6 @@ ALLOWED = {
     "engine::leaks": "unconnected (#806)",
     "engine::lint": "unconnected (#806)",
     "engine::overview::tail": "unconnected (#806)",
-    "engine::phases": "unconnected (#806)",
     "engine::plan_use": "unconnected (#806)",
     "web::view::ideas": "unconnected (#806)",
     "web::view::steps": "unconnected (#806)",
@@ -25,7 +24,6 @@ ALLOWED = {
     "web::view::tray": "unconnected (#806)",
     "engine::locks::linux": "lock.rs includes it by its path",
     "engine::locks::macos": "lock.rs includes it by its path",
-    "engine::breaks": "only its part engine::breaks::run is called",
 }
 
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -311,21 +309,6 @@ def markdown(data):
     return "\n".join(lines).rstrip() + "\n"
 
 
-def direct_users(data, name):
-    """Users that reach the module itself, not only a path through it to a child."""
-    modules = data["modules"]
-    out = []
-    for user in modules[name]["used_by"]:
-        if user.startswith(name + "::") or name.startswith(user + "::"):
-            continue
-        uses = modules[user]["uses"]
-        children = [t for t in uses if t.startswith(name + "::") and t in modules]
-        if (name in uses and not children) or any(
-                t.startswith(name + "::") and t not in modules for t in uses):
-            out.append(user)
-    return out
-
-
 def check(data, allowed):
     """Names each module that nothing uses, and each stale allowance."""
     modules, unused = data["modules"], set(data["unused"])
@@ -333,7 +316,7 @@ def check(data, allowed):
     for n, reason in sorted(allowed.items()):
         if n not in modules:
             lines.append(f"{n}: {reason} — does not exist")
-        elif n not in unused and direct_users(data, n):
+        elif n not in unused:
             lines.append(f"{n}: {reason} — used by now")
     if lines:
         print("\n".join(lines))
@@ -350,11 +333,12 @@ def main():
     ap.add_argument("--allow", action="append", metavar="NAME",
                     help="allow NAME in --check (repeatable; replaces ALLOWED)")
     args = ap.parse_args()
-    folder = Path(args.folder) if args.folder else Path(__file__).resolve().parent.parent
+    own = Path(__file__).resolve().parent.parent
+    folder = Path(args.folder) if args.folder else own
     data = build(folder)
     if args.check:
         allowed = ({n: "allowed by --allow" for n in args.allow} if args.allow is not None
-                   else ALLOWED if args.folder is None else {})
+                   else ALLOWED if folder.resolve() == own else {})
         sys.exit(check(data, allowed))
     print(json.dumps(data, indent=2, sort_keys=True) if args.json else markdown(data), end="")
 
