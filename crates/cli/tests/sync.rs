@@ -284,3 +284,36 @@ fn sync_records_our_review_of_the_newest_commit() {
         vec![Some(CodeReview::Read(Some(2))), Some(CodeReview::Waiting)]
     );
 }
+
+#[test]
+fn a_merge_is_recorded_also_when_our_login_is_unknown() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let project = dir.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+    let project = project.canonicalize().unwrap();
+    fs::create_dir_all(&home).unwrap();
+    let mut queue = Queue::open(&home).unwrap();
+    review_task(&mut queue, &project, "done", "https://example.test/pull/2");
+    drop(queue);
+    let bin = dir.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let gh = bin.join("gh");
+    let refuses = GH.replace("then echo me; exit 0;", "then echo refused >&2; exit 1;");
+    assert_ne!(refuses, GH);
+    fs::write(&gh, refuses).unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let out = Command::new(env!("CARGO_BIN_EXE_conyard"))
+        .arg("sync")
+        .current_dir(&project)
+        .env("CONYARD_HOME", &home)
+        .env("PATH", &path)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("could not be recognised"), "{said}");
+    let queue = Queue::open(&home).unwrap();
+    assert_eq!(queue.tasks().unwrap()[0].state, State::Rejected);
+}

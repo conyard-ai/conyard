@@ -564,7 +564,8 @@ fn own_review(json: &str, me: &str, commit: &str) -> Option<Option<u32>> {
     let v: Value = serde_json::from_str(json).ok()?;
     let reviews = v["reviews"].as_array()?;
     let prefix = format!("<!-- conyard-review {commit}");
-    for review in reviews {
+    // The newest one counts when a commit was read twice.
+    for review in reviews.iter().rev() {
         if review["author"]["login"].as_str() != Some(me) {
             continue;
         }
@@ -665,11 +666,12 @@ pub fn sync_changes(queue: &mut Queue) -> Result<SyncChanges, String> {
         if me.is_none() {
             match tool("gh", &["api", "user", "-q", ".login"], root) {
                 Ok(login) => me = Some(login),
+                // Then no review counts as ours, but merges are still recorded.
                 Err(why) => {
                     found
                         .errors
-                        .push(format!("Task {} could not be synced: {why}", task.id));
-                    continue;
+                        .push(format!("our own reviews could not be recognised: {why}"));
+                    me = Some(String::new());
                 }
             }
         }
@@ -685,7 +687,11 @@ pub fn sync_changes(queue: &mut Queue) -> Result<SyncChanges, String> {
             }
         };
         // The newest commit is a fact about the pull request; record it before anything else.
-        let mut saved = queue.record_newest_commit(task.id, &view.head);
+        let mut saved = if view.head.is_empty() {
+            Ok(())
+        } else {
+            queue.record_newest_commit(task.id, &view.head)
+        };
         if saved.is_ok()
             && let Some(findings) = view.code_review
         {
@@ -1098,6 +1104,16 @@ mod tests {
             own_review(&answer("<!-- conyard-review c2 findings=0 -->"), "me", "c2"),
             Some(Some(0))
         );
+    }
+
+    #[test]
+    fn the_newest_of_two_reviews_of_one_commit_counts() {
+        let body = |n: u32| format!("<!-- conyard-review c2 findings={n} -->");
+        let answer = serde_json::json!({"reviews": [
+            {"author": {"login": "me"}, "body": body(4)},
+            {"author": {"login": "me"}, "body": body(0)}
+        ]});
+        assert_eq!(own_review(&answer.to_string(), "me", "c2"), Some(Some(0)));
     }
 
     #[test]
