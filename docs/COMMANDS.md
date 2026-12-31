@@ -199,8 +199,8 @@ conyard web --port 7700
 
 End the board, the workers and the reviewer cleanly. Each running program gets one
 interrupt, and `conyard down` waits up to 30 seconds for all of them together, then
-prints one line for each. A running task goes back into the queue and starts again
-later. The exit code is 0 only when all ended.
+prints one line for each. A task that was running goes
+back into the queue when the next worker starts. The exit code is 0 only when all ended.
 ```sh
 conyard down
 ```

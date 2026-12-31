@@ -194,7 +194,7 @@ enum Command {
     Sync,
     /// Stop the board, the workers and the reviewer cleanly
     ///
-    /// A running task goes back into the queue and starts again later.
+    /// A task that was running goes back into the queue when the next worker starts.
     Down,
     /// Show whether the board and the worker run in the background
     Status,

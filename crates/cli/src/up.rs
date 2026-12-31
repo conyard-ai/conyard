@@ -52,8 +52,8 @@ pub fn interrupt(pid: u32) {
 
 /// Ends every running background program: one line for each and true when all
 /// ended, or `Nothing is running.`. Each program is looked at once more right
-/// before it gets one interrupt, and a process id that now belongs to another
-/// program gets none.
+/// before it gets one interrupt, so a process id that was given to another program
+/// before that look gets none.
 pub fn down(
     conyard_home: &Path,
     started: impl Fn(u32) -> Option<String>,
