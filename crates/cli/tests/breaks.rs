@@ -155,8 +155,12 @@ fi
             fs::read_to_string(s.dir.path().join("project/src/lib.rs")).unwrap(),
             BASE
         );
-        let left = fs::read_dir(s.home().join("work")).unwrap().count();
-        assert_eq!(left, 0, "a working folder was left behind");
+        let work = s.home().join("work");
+        // The self-test of the lock leaves its own empty folder. No copy may stay in one.
+        for own in fs::read_dir(work).unwrap().flatten() {
+            let left: Vec<_> = fs::read_dir(own.path()).unwrap().flatten().collect();
+            assert!(left.is_empty(), "left behind: {left:?}");
+        }
         let queue = Queue::open_read_only(&s.home()).unwrap();
         assert_eq!(queue.task(1).unwrap().state, State::Review);
     }
