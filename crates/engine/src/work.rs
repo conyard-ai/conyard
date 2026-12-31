@@ -3677,6 +3677,46 @@ mod tests {
         assert_eq!(renews, 1);
     }
 
+    #[test]
+    fn a_sleep_is_a_slept_event_in_the_history() {
+        let mut f = Fixture::new();
+        let id = f.add("slept");
+        let c = f.claim(id);
+        let (lost, done) = (AtomicBool::new(false), AtomicBool::new(false));
+        let wall = Cell::new(1000);
+        let steady = Cell::new(std::time::Instant::now());
+        let queue = RefCell::new(&mut f.queue);
+        let mut left = 25;
+        keep_alive_clocks(
+            &lost,
+            &done,
+            || queue.borrow_mut().renew(&c),
+            || wall.get(),
+            || steady.get(),
+            |_| {
+                if left == 20 {
+                    wall.set(wall.get() + 720);
+                } else {
+                    wall.set(wall.get() + 2);
+                    steady.set(steady.get() + Duration::from_secs(2));
+                }
+                left -= 1;
+                if left == 0 {
+                    done.store(true, Ordering::Relaxed);
+                }
+            },
+            |m| queue.borrow_mut().note(&c, "slept", &slept_line(m)),
+        );
+        assert!(!lost.load(Ordering::Relaxed) && done.load(Ordering::Relaxed));
+        let events = f.queue.events(id).unwrap();
+        let slept: Vec<&str> = events
+            .iter()
+            .filter(|(_, kind, _)| kind == "slept")
+            .map(|(_, _, data)| data.as_str())
+            .collect();
+        assert_eq!(slept, ["the computer slept for about 12 minutes"]);
+    }
+
     fn ended(outcome: Halt) -> Result<run::Done, String> {
         Ok(run::Done {
             outcome: Err(outcome),
