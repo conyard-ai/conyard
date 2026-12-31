@@ -203,13 +203,14 @@ The provider turned the call down because the worker's key or sign-in was refuse
 the status is 401 or 403, or its message speaks of a key, an authentication or a
 credential. Conyard switches that worker off, printing `the provider refused its
 key or login; switch it on again with conyard worker NAME --on`, and keeps the task
-it held in the queue with the same reason. The queue looks at the task again after
-a minute and finds the same reason while the worker stays off.
+it held in the queue with the same reason. The queue looks at the task again
+every minute. A task that names this worker keeps the reason until the worker is on
+again; a task that names none can be taken by another approved worker.
 
 - Store the key again with `conyard key add`, or sign in again for a worker that signs in by itself.
 - Test the worker with `conyard doctor --worker NAME`.
-- Then switch it on with `conyard worker NAME --on`. The waiting task then starts by
-  itself, or another approved worker takes it when the task names none.
+- Then switch it on with `conyard worker NAME --on`. A task that still
+  waits then starts by itself.
 
 ## The provider says there is no money left
 
