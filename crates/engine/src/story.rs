@@ -167,7 +167,7 @@ const REASONS: &[(&str, &str, &str, &str)] = &[
         "the new test must be in a test file of its own",
         "The new test is not in a test file of its own.",
         "A bug fix needs its new test in a test file Conyard can run on the old code.",
-        "Move the new test into a test file, then run `conyard retry ID`.",
+        "Put the test into a new test file of its own, then run `conyard retry ID`.",
     ),
     (
         "the new test also passes on the old code",
@@ -314,7 +314,7 @@ const REASONS: &[(&str, &str, &str, &str)] = &[
         "cannot run tasks yet",
         "The chosen worker cannot run tasks.",
         "It is a read-only worker, or it is still on trial and cannot take this task.",
-        "Choose a worker that can edit with `conyard setup`, then run `conyard retry ID`.",
+        "Name another worker in the task, or choose one with `conyard setup`, then run `conyard retry ID`.",
     ),
     (
         "it is switched off",
@@ -1452,5 +1452,182 @@ mod tests {
         for (reason, expected) in today {
             assert_eq!(&explain(reason), expected, "{reason}");
         }
+    }
+
+    #[test]
+    fn every_fixed_rejection_in_verify_has_an_explanation_of_its_own() {
+        let source = include_str!("verify.rs");
+        let code = source.split("mod tests").next().unwrap();
+        let bytes = code.as_bytes();
+
+        // Blank out comments and literals in a copy, so only code keeps its punctuation.
+        let mut masked = bytes.to_vec();
+        let mut literals: Vec<(usize, usize)> = Vec::new();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    masked[i] = b' ';
+                    i += 1;
+                }
+            } else if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                let mut depth = 1;
+                masked[i] = b' ';
+                masked[i + 1] = b' ';
+                i += 2;
+                while i < bytes.len() && depth > 0 {
+                    if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                        depth += 1;
+                        masked[i] = b' ';
+                        masked[i + 1] = b' ';
+                        i += 2;
+                    } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                        depth -= 1;
+                        masked[i] = b' ';
+                        masked[i + 1] = b' ';
+                        i += 2;
+                    } else {
+                        masked[i] = b' ';
+                        i += 1;
+                    }
+                }
+            } else if bytes[i] == b'\'' {
+                let close = if bytes.get(i + 1) == Some(&b'\\') {
+                    i + 3
+                } else {
+                    i + 2
+                };
+                if bytes.get(close) == Some(&b'\'') {
+                    for byte in &mut masked[i..=close] {
+                        *byte = b' ';
+                    }
+                    i = close + 1;
+                } else {
+                    i += 1;
+                }
+            } else if bytes[i] == b'"' {
+                let start = i + 1;
+                i += 1;
+                while i < bytes.len() && bytes[i] != b'"' {
+                    if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                        masked[i] = b' ';
+                        masked[i + 1] = b' ';
+                        i += 2;
+                    } else {
+                        if bytes[i] != b'\n' {
+                            masked[i] = b' ';
+                        }
+                        i += 1;
+                    }
+                }
+                literals.push((start, i));
+                if i < bytes.len() {
+                    masked[i] = b' ';
+                    i += 1;
+                }
+            } else {
+                i += 1;
+            }
+        }
+        let masked = String::from_utf8(masked).unwrap();
+
+        let matching = |open: usize| -> Option<usize> {
+            let mut depth = 0i32;
+            for (at, byte) in masked.bytes().enumerate().skip(open) {
+                match byte {
+                    b'(' => depth += 1,
+                    b')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return Some(at);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            None
+        };
+
+        // Spans of `no(...)` and `Ok(Some(...))` calls, where rejections are built.
+        let mut calls = Vec::new();
+        for (needle, open_offset) in [("no(", 2), ("Ok(Some(", 7)] {
+            let mut from = 0;
+            while let Some(found) = masked[from..].find(needle) {
+                let at = from + found;
+                let before = masked[..at].bytes().next_back();
+                if !before.is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_')
+                    && let Some(close) = matching(at + open_offset)
+                {
+                    calls.push((at + open_offset, close));
+                }
+                from = at + needle.len();
+            }
+        }
+
+        // Texts that look like rejections to the collector but are only report-only flags.
+        let not_stops: &[&str] = &[
+            // A flag on a task that passed, not a reason for a stop.
+            "the new tests also pass without the change",
+            // A flag about flaky new tests, not a reason for a stop.
+            "a new test gives different results on the same code",
+            // A flag when the task names no `break`, not a reason for a stop.
+            "test strength not proven: the task names no `break`",
+            // A flag when there are no test names to compare, not a reason for a stop.
+            "test names cannot be read here, so they were not compared",
+            // A reviewer hint about a marker that skips tests, not a reason for a stop.
+            "it adds a marker that skips tests",
+            // A reviewer hint about an exit call in the change, not a reason for a stop.
+            "it adds code that ends the program",
+            // A reviewer hint about a fixed return value, not a reason for a stop.
+            "it may return a fixed value for one special case",
+        ];
+
+        let general = explain("a reason no one wrote down yet");
+        let mut seen = std::collections::HashSet::new();
+        let mut missing = Vec::new();
+        for (start, end) in literals {
+            let in_call = calls
+                .iter()
+                .any(|&(open, close)| start > open && end < close);
+            let before_into = masked[end + 1..].trim_start().starts_with(".into()");
+            if !in_call && !before_into {
+                continue;
+            }
+            let literal = &code[start..end];
+            let fixed = if let Some(rest) = literal.strip_prefix('{') {
+                rest.split_once('}')
+                    .map_or(literal, |(_, after)| after)
+                    .trim()
+            } else {
+                literal.split('{').next().unwrap_or(literal).trim()
+            };
+            if fixed.chars().filter(|c| c.is_alphabetic()).count() < 8 || not_stops.contains(&fixed)
+            {
+                continue;
+            }
+            seen.insert(fixed);
+            // The whole text as a person sees it, with a number where Conyard puts a value.
+            let mut shown = String::new();
+            let mut rest = literal;
+            while let Some((before, after)) = rest.split_once('{') {
+                shown += before;
+                shown += "7";
+                rest = after.split_once('}').map_or("", |(_, end)| end);
+            }
+            shown += rest;
+            if explain(&shown) == general {
+                missing.push(fixed);
+            }
+        }
+        assert!(seen.contains("is protected"), "a short reason counts too");
+        assert!(
+            seen.len() >= 10,
+            "only {} fixed stop reasons were found in verify.rs",
+            seen.len()
+        );
+        assert!(
+            missing.is_empty(),
+            "verify.rs has fixed stop reasons without an explanation: {missing:?}"
+        );
     }
 }
