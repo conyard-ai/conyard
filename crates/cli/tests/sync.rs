@@ -1,5 +1,7 @@
 //! `conyard sync` keeps reading the other tasks when one pull request fails.
 
+mod own_home;
+
 use conyard_engine::{
     intake::Contract,
     queue::{CodeReview, Ending, New, Owner, Queue, State},
@@ -8,7 +10,6 @@ use std::{
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 const GH: &str = r#"#!/bin/bash
@@ -112,39 +113,8 @@ fn project_with_origin(dir: &Path, name: &str) -> (PathBuf, String) {
     (project.canonicalize().unwrap(), newest)
 }
 
-/// The program with an empty home folder. It gives `git` that folder but no other settings from
-/// outside (`PASSED_ON` in process.rs), and inside
-/// the lock of the checks nobody can read the git settings of the person.
-fn conyard() -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_conyard"));
-    cmd.env("HOME", env!("CARGO_TARGET_TMPDIR"));
-    cmd
-}
-
 fn git(dir: &Path, args: &[&str]) -> String {
-    let mut cmd = Command::new("git");
-    cmd.args(args)
-        .current_dir(dir)
-        // Clearing everything would change PATH too. Then the standard library forks, and macOS
-        // sometimes kills the child of a program with several threads before it starts.
-        .env("HOME", env!("CARGO_TARGET_TMPDIR"));
-    // Started from a hook, git would otherwise work in the repository of the hook.
-    for (name, _) in std::env::vars_os() {
-        if name.to_string_lossy().starts_with("GIT_") {
-            cmd.env_remove(name);
-        }
-    }
-    cmd.env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null");
-    for (k, v) in [
-        ("GIT_AUTHOR_NAME", "Test"),
-        ("GIT_AUTHOR_EMAIL", "test@example.test"),
-        ("GIT_COMMITTER_NAME", "Test"),
-        ("GIT_COMMITTER_EMAIL", "test@example.test"),
-    ] {
-        cmd.env(k, v);
-    }
-    let out = cmd.output().unwrap();
+    let out = own_home::git(dir).args(args).output().unwrap();
     assert!(
         out.status.success(),
         "git {args:?}: {} {}",
@@ -172,7 +142,7 @@ fn a_broken_first_pull_request_does_not_stop_the_second() {
     fs::write(&gh, GH).unwrap();
     fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-    let out = conyard()
+    let out = own_home::conyard(dir.path())
         .arg("sync")
         .current_dir(&project)
         .env("CONYARD_HOME", &home)
@@ -232,7 +202,7 @@ fn a_completed_issue_frees_the_task_that_waited_for_it() {
     let log = dir.path().join("gh.log");
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     let sync = || {
-        let out = conyard()
+        let out = own_home::conyard(dir.path())
             .arg("sync")
             .current_dir(&project)
             .env("CONYARD_HOME", &home)
@@ -326,7 +296,7 @@ fn sync_records_our_review_of_the_newest_commit() {
     fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
     let log = dir.path().join("gh.log");
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-    let out = conyard()
+    let out = own_home::conyard(dir.path())
         .arg("sync")
         .current_dir(&project)
         .env("CONYARD_HOME", &home)
@@ -376,7 +346,7 @@ fn failing_sync(dir: &Path, project: &Path, gh_text: &str) -> String {
     fs::write(&gh, gh_text).unwrap();
     fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-    let out = conyard()
+    let out = own_home::conyard(dir)
         .arg("sync")
         .current_dir(project)
         .env("CONYARD_HOME", dir.join("home"))
@@ -467,7 +437,7 @@ fn an_issue_is_not_done_before_its_code_could_be_fetched() {
 
     // Without `origin` the task starts from the project's own main branch, so it need not wait.
     git(&project, &["remote", "remove", "origin"]);
-    let out = conyard()
+    let out = own_home::conyard(dir.path())
         .arg("sync")
         .current_dir(&project)
         .env("CONYARD_HOME", dir.path().join("home"))

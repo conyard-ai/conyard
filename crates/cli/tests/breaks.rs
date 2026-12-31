@@ -1,10 +1,12 @@
 //! `conyard break` on a proven task whose check notices one break and misses another.
 
+mod own_home;
+
 use conyard_engine::{
     intake::Contract,
     queue::{Ending, New, Owner, Queue, State},
 };
-use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+use std::{fs, os::unix::fs::PermissionsExt};
 
 mod needs_lock {
     use super::*;
@@ -111,7 +113,7 @@ fi
         }
 
         fn git_out(&self, args: &[&str]) -> String {
-            let out = Command::new("git")
+            let out = own_home::git(&self.dir.path().join("project"))
                 .args(["-c", "user.name=t", "-c", "user.email=t@localhost"])
                 .args([
                     "-c",
@@ -120,7 +122,6 @@ fi
                     "core.hooksPath=/dev/null",
                 ])
                 .args(args)
-                .current_dir(self.dir.path().join("project"))
                 .output()
                 .unwrap();
             assert!(out.status.success(), "{:?}", out);
@@ -128,7 +129,7 @@ fi
         }
 
         fn conyard(&self, args: &[&str]) -> std::process::Output {
-            Command::new(env!("CARGO_BIN_EXE_conyard"))
+            own_home::conyard(self.dir.path())
                 .args(args)
                 .current_dir(self.dir.path().join("project"))
                 .env("CONYARD_HOME", self.home())
