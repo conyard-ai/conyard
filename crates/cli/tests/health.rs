@@ -61,6 +61,7 @@ fn health_all_keeps_fine_points_at_the_end() {
     assert_eq!(code, 1, "{text}");
     let lines: Vec<&str> = text.lines().collect();
     assert!(lines[0].starts_with("PROBLEM "), "{text}");
+    assert!(lines.iter().any(|l| l.starts_with("ok ")), "{text}");
     let mut last = 0;
     for line in &lines {
         if let Some(r) = rank(line) {
