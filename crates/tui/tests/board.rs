@@ -2,18 +2,25 @@
 
 use conyard_engine::{
     overview::{Card, Overview, WorkerInfo},
-    queue::State,
+    queue::{CodeReview, State},
     waits,
 };
-use conyard_tui::view::draw;
-use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, style::Color, text::Span};
+use conyard_tui::{app::App, view::draw};
+use ratatui::{
+    Terminal,
+    backend::TestBackend,
+    buffer::Buffer,
+    crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
+    style::Color,
+    text::Span,
+};
 
 const TITLES: [&str; 6] = [
     "Proposed",
     "Queued",
     "In progress",
     "Needs you",
-    "Review",
+    "Ready for you",
     "Done",
 ];
 
@@ -508,7 +515,7 @@ fn wide_board_shows_columns_counts_cards_step_and_time() {
         "Queued (0)",
         "In progress (2)",
         "Needs you (1)",
-        "Review (1)",
+        "Ready for you (1)",
         "Done (1)",
     ] {
         assert!(text.contains(h), "{h}");
@@ -777,4 +784,93 @@ fn broken_main_branch_appears_under_the_worker_line_in_amber() {
     assert!(two.contains("other fails"), "{two}");
     assert!(two.contains("Proposed (0)"), "{two}");
     assert!(two.lines().all(|l| l.chars().all(|c| !c.is_control())));
+}
+
+/// A worker that only reviews, switched on.
+fn reviewer(state: &'static str) -> WorkerInfo {
+    WorkerInfo {
+        reviews_only: true,
+        ..worker_kind("reviewer", true, false, state, None)
+    }
+}
+
+fn waiting_review(id: i64) -> Card {
+    Card {
+        code_review: Some(CodeReview::Waiting),
+        ..card(id, State::Review, "Check the diff")
+    }
+}
+
+#[test]
+fn code_review_column_appears_only_with_a_reviewer() {
+    let with = Overview {
+        cards: vec![waiting_review(20)],
+        workers: vec![reviewer("idle")],
+        broken: Vec::new(),
+    };
+    let text = screen(160, 20, &with, None);
+    assert!(text.contains("Code review (1)") && text.contains("Ready for you (0)"));
+    assert!(text.contains("#20 P0"));
+    let b = buffer(160, 20, &with, None);
+    let (x, y) = cell_at(&b, "Code review");
+    assert_eq!(b[(x, y)].fg, Color::Green);
+    let without = Overview {
+        workers: Vec::new(),
+        ..with
+    };
+    let text = screen(160, 20, &without, None);
+    assert!(!text.contains("Code review") && text.contains("Ready for you (1)"));
+}
+
+#[test]
+fn a_read_card_moves_to_ready_for_you_and_keeps_selection() {
+    let mut data = Overview {
+        cards: vec![waiting_review(20)],
+        workers: vec![reviewer("idle")],
+        broken: Vec::new(),
+    };
+    let mut app = App::default();
+    app.sync(&data);
+    assert_eq!(app.selected, Some(20));
+    data.cards[0].code_review = Some(CodeReview::Read(None));
+    app.sync(&data);
+    assert_eq!(app.selected, Some(20));
+    let text = screen(160, 20, &data, app.selected);
+    assert!(text.contains("Code review (0)") && text.contains("Ready for you (1)"));
+    assert!(text.contains("> ○ #20 P0"), "{text}");
+}
+
+#[test]
+fn right_from_needs_you_reaches_code_review() {
+    let data = Overview {
+        cards: vec![
+            card(10, State::NeedsYou, "Pick a branch"),
+            waiting_review(20),
+        ],
+        workers: vec![reviewer("idle")],
+        broken: Vec::new(),
+    };
+    let mut app = App::default();
+    app.sync(&data);
+    assert_eq!(app.selected, Some(10));
+    assert!(!app.key(&data, KeyEvent::new(KeyCode::Right, KeyModifiers::NONE)));
+    assert_eq!(app.selected, Some(20));
+}
+
+#[test]
+fn ready_for_you_is_sorted_by_priority_and_number() {
+    let mut urgent = card(42, State::Review, "Urgent");
+    urgent.priority = 0;
+    let mut late = card(41, State::Review, "Later");
+    late.priority = 2;
+    let mut early = card(40, State::Review, "Earlier");
+    early.priority = 2;
+    let data = Overview {
+        cards: vec![late, early, urgent],
+        workers: Vec::new(),
+        broken: Vec::new(),
+    };
+    let text = screen(160, 40, &data, None);
+    let row = |id: &str| text.find(id).unwrap_or_else(|| panic!("{id} in {text}"));
+    assert!(row("#42 P0") < row("#40 P2") && row("#40 P2") < row("#41 P2"));
 }
