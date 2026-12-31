@@ -4,38 +4,50 @@
     removed-tests.py OLD NEW
 
 Prints `<test name> <old file>`, sorted. Exit 1 if any, 0 if none, 2 on error.
+A test that moved is not removed. When several tests share a name, each one counts. It reads
+the text and does not compile it, so a test inside a string would count too.
 """
 
 import re
 import sys
+from collections import Counter
 from pathlib import Path
 
-ATTR = re.compile(r"^\s*#\[")
 TEST = re.compile(r"#\[\s*test\s*\]")
+BLANK = re.compile(r"(?:\s+|//[^\n]*)*")
+COMMENT = re.compile(r"/\*.*?\*/", re.S)
 FN = re.compile(
-    r"^\s*(?:(?:pub(?:\([^)]*\))?|async|const|unsafe|extern(?:\s+\"[^\"]*\")?)\s+)*"
-    r"fn\s+([A-Za-z_]\w*)\b"
+    r"(?:(?:pub(?:\([^)]*\))?|async|const|unsafe|extern(?:\s+\"[^\"]*\")?)\s+)*"
+    r"fn\s+([A-Za-z_]\w*)"
 )
+
+
+def after_attributes(text, at):
+    """The place behind blanks, comments and further attributes, also over several lines."""
+    while True:
+        at = BLANK.match(text, at).end()
+        if not text.startswith("#[", at):
+            return at
+        depth = 0
+        for at in range(at + 1, len(text)):
+            depth += (text[at] == "[") - (text[at] == "]")
+            if depth == 0:
+                break
+        at += 1
 
 
 def tests(root, files):
     """Test names in `files`, paired with their paths relative to `root`."""
     found = []
     for path in files:
-        rel = path.relative_to(root).as_posix()
-        pending = False
-        for line in path.read_text(errors="replace").splitlines():
-            if ATTR.match(line):
-                if TEST.search(line):
-                    pending = True
-                continue
-            stripped = line.strip()
-            if not stripped or stripped.startswith("//"):
-                continue
-            name = FN.match(line)
-            if name and pending:
-                found.append((name.group(1), rel))
-            pending = False
+        try:
+            text = COMMENT.sub(" ", path.read_text(errors="replace"))
+        except OSError as error:
+            fail(f"Cannot read {path}: {error.strerror}")
+        for test in TEST.finditer(text):
+            name = FN.match(text, after_attributes(text, test.end()))
+            if name:
+                found.append((name.group(1), path.relative_to(root).as_posix()))
     return found
 
 
@@ -58,8 +70,20 @@ def main():
     if len(sys.argv) != 3:
         fail("Usage: removed-tests.py OLD NEW")
     old, new = collect(sys.argv[1]), collect(sys.argv[2])
-    present = {name for name, _ in new}
-    removed = sorted({(name, rel) for name, rel in old if name not in present})
+    left = Counter(name for name, _ in new)
+    names = Counter(name for name, _ in old)
+    kept = set(new)
+    removed = []
+    for name, rel in sorted(old):
+        # Where a name is missing once or more, name first the files that lost it.
+        if names[name] > left[name] and (name, rel) not in kept:
+            removed.append((name, rel))
+            names[name] -= 1
+    for name, rel in sorted(old):
+        if names[name] > left[name]:
+            removed.append((name, rel))
+            names[name] -= 1
+    removed.sort()
     for name, rel in removed:
         print(f"{name} {rel}")
     return 1 if removed else 0

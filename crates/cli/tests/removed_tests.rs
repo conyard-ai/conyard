@@ -38,6 +38,25 @@ fn a_removed_test_is_listed_with_its_old_file() {
 }
 
 #[test]
+fn every_way_to_write_a_test_is_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let (old, new) = pair(dir.path());
+    let text = "#[test] fn one_line() {}\n\
+        #[test]\n#[cfg_attr(\n    unix,\n    ignore\n)]\n// why\npub(crate) async fn long() {}\n\
+        /* #[test]\nfn fake() {} */\n\
+        mod a { #[test] fn twice() {} }\nmod b { #[test] fn twice() {} }\n";
+    fs::write(old.join("src/lib.rs"), text).unwrap();
+    fs::write(new.join("src/lib.rs"), "mod a { #[test] fn twice() {} }\n").unwrap();
+    let out = run(&old, &new);
+    assert_eq!(out.status.code(), Some(1));
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert_eq!(
+        said.lines().collect::<Vec<_>>(),
+        ["long src/lib.rs", "one_line src/lib.rs", "twice src/lib.rs"]
+    );
+}
+
+#[test]
 fn a_moved_test_does_not_count() {
     let dir = tempfile::tempdir().unwrap();
     let (old, new) = pair(dir.path());
