@@ -285,35 +285,56 @@ fn sync_records_our_review_of_the_newest_commit() {
     );
 }
 
-#[test]
-fn a_merge_is_recorded_also_when_our_login_is_unknown() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = dir.path().join("home");
-    let project = dir.path().join("project");
-    fs::create_dir_all(&project).unwrap();
-    let project = project.canonicalize().unwrap();
-    fs::create_dir_all(&home).unwrap();
-    let mut queue = Queue::open(&home).unwrap();
-    review_task(&mut queue, &project, "done", "https://example.test/pull/2");
-    drop(queue);
-    let bin = dir.path().join("bin");
+/// Runs the real `conyard sync` in `project` with this fake `gh` and returns its errors.
+fn failing_sync(dir: &Path, project: &Path, gh_text: &str) -> String {
+    let bin = dir.join("bin");
     fs::create_dir_all(&bin).unwrap();
     let gh = bin.join("gh");
-    let refuses = GH.replace("then echo me; exit 0;", "then echo refused >&2; exit 1;");
-    assert_ne!(refuses, GH);
-    fs::write(&gh, refuses).unwrap();
+    fs::write(&gh, gh_text).unwrap();
     fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     let out = Command::new(env!("CARGO_BIN_EXE_conyard"))
         .arg("sync")
-        .current_dir(&project)
-        .env("CONYARD_HOME", &home)
+        .current_dir(project)
+        .env("CONYARD_HOME", dir.join("home"))
         .env("PATH", &path)
         .output()
         .unwrap();
     assert!(!out.status.success());
-    let said = String::from_utf8_lossy(&out.stderr);
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+#[test]
+fn a_merge_is_recorded_also_when_our_login_is_unknown() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut queue = Queue::open(&dir.path().join("home")).unwrap();
+    let id = review_task(
+        &mut queue,
+        dir.path(),
+        "done",
+        "https://example.test/pull/2",
+    );
+    let refuses = GH.replace("then echo me; exit 0;", "then echo refused >&2; exit 1;");
+    assert_ne!(refuses, GH);
+    let said = failing_sync(dir.path(), dir.path(), &refuses);
     assert!(said.contains("could not be recognised"), "{said}");
-    let queue = Queue::open(&home).unwrap();
-    assert_eq!(queue.tasks().unwrap()[0].state, State::Rejected);
+    assert_eq!(queue.task(id).unwrap().state, State::Rejected);
+}
+
+#[test]
+fn a_project_that_is_gone_does_not_hide_the_reviews_of_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut queue = Queue::open(&dir.path().join("home")).unwrap();
+    let gone = dir.path().join("gone");
+    review_task(&mut queue, &gone, "gone", "https://example.test/pull/4");
+    let id = review_task(
+        &mut queue,
+        dir.path(),
+        "here",
+        "https://example.test/pull/3",
+    );
+    failing_sync(dir.path(), dir.path(), REVIEW_GH);
+    let all = queue.summaries().unwrap();
+    let here = all.iter().find(|s| s.id == id).unwrap();
+    assert_eq!(here.code_review, Some(CodeReview::Read(Some(2))));
 }

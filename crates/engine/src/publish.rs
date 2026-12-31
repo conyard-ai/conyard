@@ -666,12 +666,13 @@ pub fn sync_changes(queue: &mut Queue) -> Result<SyncChanges, String> {
         if me.is_none() {
             match tool("gh", &["api", "user", "-q", ".login"], root) {
                 Ok(login) => me = Some(login),
-                // Then no review counts as ours, but merges are still recorded.
+                // Then no review counts as ours, but merges are still recorded. The next task
+                // may be in a project where the question works.
                 Err(why) => {
-                    found
-                        .errors
-                        .push(format!("our own reviews could not be recognised: {why}"));
-                    me = Some(String::new());
+                    let why = format!("our own reviews could not be recognised: {why}");
+                    if !found.errors.contains(&why) {
+                        found.errors.push(why);
+                    }
                 }
             }
         }
