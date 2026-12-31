@@ -31,15 +31,17 @@ conyard health --all
 
 ### conyard worker
 
-Show one approved worker from `settings.toml`: whether it is on, its end date and
-its budget. `--off [WHY]` and `--on` switch it, `--until YYYY-MM-DD` ends it at the
-end of that day in UTC, `--requests N` and `--tokens N` set the budget, and
-`--clear` removes all limits. A date in the past, a wrong date and a number below
-one are refused without changing anything. A worker that is switched off, has
-ended or has used up its budget starts no new task: its tasks stay in the queue
-with the reason and are looked at again. A task that already runs goes on, also
-when the budget is reached meanwhile (#327). A budget counts the use of the last
-30 days.
+Show one approved worker from `settings.toml`: whether it is on, its end date,
+its rest and its budget. While a rest stands after the plan was used up, it
+shows `rests until: YYYY-MM-DD HH:MM UTC`. `--off [WHY]` and `--on` switch it,
+`--until YYYY-MM-DD` ends it at the end of that day in UTC, `--requests N` and
+`--tokens N` set the budget, and `--clear` removes all limits. `--on` leaves the
+end date and the budget as they are; `--on` and `--clear` also end a rest. A date
+in the past, a wrong date and a number below one are refused without changing
+anything. A worker that is switched off, has ended, rests or has used up its
+budget starts no new task: its tasks stay in the queue with the reason and are
+looked at again. A task that already runs goes on, also when the budget is
+reached meanwhile (#327). A budget counts the use of the last 30 days.
 ```sh
 conyard worker fast
 conyard worker fast --off "too expensive" --until 2027-04-01 --requests 20

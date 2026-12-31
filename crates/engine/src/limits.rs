@@ -102,7 +102,7 @@ fn day(at: i64) -> String {
 }
 
 /// The UTC day and minute of a Unix second, as `YYYY-MM-DD HH:MM UTC`.
-fn stamp(at: i64) -> String {
+pub fn stamp(at: i64) -> String {
     let secs = at.rem_euclid(DAY);
     format!("{} {:02}:{:02} UTC", day(at), secs / 3600, secs % 3600 / 60)
 }

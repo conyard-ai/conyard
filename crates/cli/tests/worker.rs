@@ -2,8 +2,16 @@
 
 mod own_home;
 
-use conyard_engine::{limits::Limits, queue::Queue};
-use std::{fs, path::PathBuf, process::Output};
+use conyard_engine::{
+    limits::{Limits, stamp},
+    queue::Queue,
+};
+use std::{
+    fs,
+    path::PathBuf,
+    process::Output,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 struct Home(tempfile::TempDir);
 
@@ -185,4 +193,53 @@ fn a_budget_below_one_changes_nothing() {
         home.refuse(&args);
         assert_eq!(home.limits("fast"), before, "{args:?} changed the limits");
     }
+}
+
+#[test]
+fn shows_a_rest_that_stands_and_none_when_it_is_over() {
+    let home = Home::new();
+    let q = Queue::open(&home.dir()).unwrap();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    q.set_rest("fast", now - 60).unwrap();
+    let out = home.ok(&["worker", "fast"]);
+    assert!(!out.contains("rests until:"), "{out}");
+
+    q.clear_rest("fast").unwrap();
+    q.set_rest("fast", now + 3600).unwrap();
+    let out = home.ok(&["worker", "fast"]);
+    assert!(
+        out.contains(&format!("  rests until: {}", stamp(now + 3600))),
+        "{out}"
+    );
+}
+
+#[test]
+fn on_and_clear_end_a_rest() {
+    let home = Home::new();
+    set_all(&home);
+    let q = Queue::open(&home.dir()).unwrap();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    q.set_rest("fast", now + 3600).unwrap();
+
+    let out = home.ok(&["worker", "fast", "--on"]);
+    assert!(!out.contains("rests until:"), "{out}");
+    assert!(out.contains("end date: 2030-01-01"), "{out}");
+    assert!(out.contains("requests: 12"), "{out}");
+    assert!(out.contains("tokens: 500"), "{out}");
+    let got = home.limits("fast");
+    assert_eq!(got.rests_until, None);
+    assert_eq!(got.ends_at, Some(1_893_542_399));
+    assert_eq!(got.budget_requests, Some(12));
+    assert_eq!(got.budget_tokens, Some(500));
+
+    q.set_rest("fast", now + 3600).unwrap();
+    let out = home.ok(&["worker", "fast", "--clear"]);
+    assert!(!out.contains("rests until:"), "{out}");
+    assert_eq!(home.limits("fast"), Limits::default());
 }
