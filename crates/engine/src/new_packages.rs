@@ -111,6 +111,38 @@ fn name(line: &str) -> &str {
     &line[..end]
 }
 
+/// Whether a line starts with an address, a folder or a file instead of a name. No name holds
+/// a slash or starts with a dot; what follows an `@` is not part of the name.
+fn is_place(line: &str) -> bool {
+    let end = |c: char| c.is_whitespace() || c == ';';
+    let word = line.split(end).next().unwrap_or(line);
+    let start = word.split('@').next().unwrap_or(word);
+    start.contains(['/', '\\'])
+        || ["git+", "file:", "."].iter().any(|p| start.starts_with(p))
+        || [".whl", ".zip", ".tar.gz"]
+            .iter()
+            .any(|s| start.ends_with(s))
+}
+
+/// The lines of a requirements.txt, with those joined that a backslash at the end continues.
+/// A comment line is never continued.
+fn joined(text: &str) -> String {
+    let mut out = String::new();
+    for line in text.lines() {
+        let comment = line.trim_start().starts_with('#');
+        match line.strip_suffix('\\') {
+            Some(part) if !comment => out.push_str(part),
+            _ => {
+                // The space keeps a comment apart from a line that was continued into it.
+                out.push_str(if comment { " " } else { "" });
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+    }
+    out
+}
+
 /// What identifies a requirement from an address or a folder: the name in `#egg=`, or else
 /// the place itself. Options and markers after it are left out.
 fn place(line: &str) -> String {
@@ -141,8 +173,7 @@ fn entry(line: &str) -> Option<(String, bool)> {
     if l.is_empty() || l.starts_with('#') || l.starts_with('-') {
         return None;
     }
-    let places = ["git+", "http://", "https://", "file:", "./", "../", "/"];
-    if places.iter().any(|p| l.starts_with(p)) {
+    if is_place(l) {
         return Some((place(l), true));
     }
     let requirement = l.split(';').next().unwrap_or(l);
@@ -170,8 +201,6 @@ fn diff(old: Vec<(String, bool)>, new: Vec<(String, bool)>) -> Added {
 
 /// Names added by the lines of a requirements.txt.
 pub fn requirements(old: &str, new: &str) -> Result<Added, String> {
-    // A backslash at the end of a line continues it on the next one.
-    let joined = |text: &str| text.replace("\\\r\n", "").replace("\\\n", "");
     Ok(diff(specs(joined(old).lines()), specs(joined(new).lines())))
 }
 
@@ -296,6 +325,25 @@ mod tests {
         let got = requirements("./local --hash=sha256:1\n", new).unwrap();
         assert!(got.registry.is_empty());
         assert_eq!(got.elsewhere, ["my-pkg"]);
+    }
+
+    #[test]
+    fn requirements_knows_every_place_and_does_not_continue_a_comment() {
+        let new = "hg+https://h.invalid/a\ngit://h.invalid/b@v1\n.[dev]\nlibs/tool\nc-1.0.whl\n\
+                   git+ssh://git@h.invalid/d.git\n# note \\\nfoo==1\nbar \\\n# end\nzope.event\n";
+        let got = requirements("", new).unwrap();
+        assert_eq!(got.registry, ["bar", "foo", "zope-event"]);
+        assert_eq!(
+            got.elsewhere,
+            [
+                ".[dev]",
+                "c-1.0.whl",
+                "git+ssh://git@h.invalid/d.git",
+                "git://h.invalid/b@v1",
+                "hg+https://h.invalid/a",
+                "libs/tool"
+            ]
+        );
     }
 
     #[test]
