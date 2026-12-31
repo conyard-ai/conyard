@@ -45,7 +45,7 @@ fn small_project() -> tempfile::TempDir {
     write(
         dir.path(),
         "crates/engine/src/unused.rs",
-        "// A licence.\n// Two lines.\n#![allow(dead_code)]\n//! Never used.\n",
+        "/* A\nlicence. */\n// More.\n#![cfg_attr(\n    unix,\n    allow(dead_code)\n)]\n//! Never used.\n",
     );
     write(
         dir.path(),
@@ -62,12 +62,18 @@ let s = "crate::unused::never()";
 let r = r#"crate::unused::never()"#;
 #[cfg(not(test))]
 fn open() -> crate::real::Open { crate::real::Open { a: 1 } }
+const QUOTES: [char; 3] = ['\'', '"', '\u{7b}'];
+#[cfg(any(test, unix))]
+use crate::both;
+#[cfg(all(test, not(unix)))]
+mod more { use crate::unused; }
 #[cfg(test)]
 mod tests {
     use crate::unused;
 }
 "##,
     );
+    write(dir.path(), "crates/engine/src/both.rs", "//! Both.\n");
     write(
         dir.path(),
         "crates/engine/src/real.rs",
@@ -120,6 +126,7 @@ fn a_small_project_maps_modules_and_ignores_comments_strings_and_tests() {
             "engine::a",
             "engine::b",
             "engine::b::c",
+            "engine::both",
             "engine::queue",
             "engine::real"
         ]
