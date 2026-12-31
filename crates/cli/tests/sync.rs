@@ -127,10 +127,15 @@ fn git(dir: &Path, args: &[&str]) -> String {
         .current_dir(dir)
         // Clearing everything would change PATH too. Then the standard library forks, and macOS
         // sometimes kills the child of a program with several threads before it starts.
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env_remove("GIT_CONFIG_COUNT")
         .env("HOME", env!("CARGO_TARGET_TMPDIR"));
+    // Started from a hook, git would otherwise work in the repository of the hook.
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("GIT_") {
+            cmd.env_remove(name);
+        }
+    }
+    cmd.env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null");
     for (k, v) in [
         ("GIT_AUTHOR_NAME", "Test"),
         ("GIT_AUTHOR_EMAIL", "test@example.test"),
