@@ -32,6 +32,7 @@ fn card(id: i64, state: queue::State) -> overview::Card {
         reviewers: Vec::new(),
         labels: Vec::new(),
         waits: None,
+        code_review: None,
     }
 }
 
@@ -287,35 +288,35 @@ fn a_review_card_shows_whether_its_newest_commit_was_code_reviewed() {
         .iter_mut()
         .find(|c| c.id == 304)
         .unwrap()
-        .set_code_review(Some(queue::CodeReview::Waiting));
+        .code_review = Some(queue::CodeReview::Waiting);
     check(&data, Some(("code not reviewed yet", true)));
     data.cards
         .iter_mut()
         .find(|c| c.id == 304)
         .unwrap()
-        .set_code_review(Some(queue::CodeReview::Read(None)));
+        .code_review = Some(queue::CodeReview::Read(None));
     check(&data, Some(("code reviewed", false)));
     data.cards
         .iter_mut()
         .find(|c| c.id == 304)
         .unwrap()
-        .set_code_review(Some(queue::CodeReview::Read(Some(1))));
+        .code_review = Some(queue::CodeReview::Read(Some(1)));
     check(&data, Some(("code reviewed, 1 finding", false)));
     data.cards
         .iter_mut()
         .find(|c| c.id == 304)
         .unwrap()
-        .set_code_review(Some(queue::CodeReview::Read(Some(2))));
+        .code_review = Some(queue::CodeReview::Read(Some(2)));
     check(&data, Some(("code reviewed, 2 findings", false)));
 
     // Merged and rejected cards show nothing, even with a pull request and a review.
     let url = Some("https://github.com/o/r/pull/404".into());
     let merged = data.cards.iter_mut().find(|c| c.id == 400).unwrap();
     merged.pull_request = url.clone();
-    merged.set_code_review(Some(queue::CodeReview::Waiting));
+    merged.code_review = Some(queue::CodeReview::Waiting);
     let rejected = data.cards.iter_mut().find(|c| c.id == 500).unwrap();
     rejected.pull_request = url;
-    rejected.set_code_review(Some(queue::CodeReview::Read(Some(2))));
+    rejected.code_review = Some(queue::CodeReview::Read(Some(2)));
     let html = board::page(&data).unwrap();
     assert_eq!(html.matches("code not reviewed yet").count(), 0, "{html}");
     assert_eq!(html.matches("code reviewed").count(), 1, "{html}");

@@ -252,7 +252,7 @@ pub fn from_card(card: &overview::Card) -> CardView {
     let kinds = all_kinds.iter().take(2).cloned().collect();
     let more_kinds = all_kinds.len().saturating_sub(2);
     let retry = retry(card);
-    let code_review = card.code_review();
+    let code_review = card.code_review;
     let code_review_line = code_review_line(card);
     let code_review_waiting =
         code_review == Some(queue::CodeReview::Waiting) && code_review_line.is_some();
@@ -335,7 +335,7 @@ fn code_review_line(card: &overview::Card) -> Option<String> {
     if card.state != queue::State::Review {
         return None;
     }
-    match card.code_review()? {
+    match card.code_review? {
         queue::CodeReview::Waiting => Some("code not reviewed yet".into()),
         queue::CodeReview::Read(None) => Some("code reviewed".into()),
         queue::CodeReview::Read(Some(1)) => Some("code reviewed, 1 finding".into()),
@@ -391,6 +391,7 @@ mod tests {
             reviewers: Vec::new(),
             labels: Vec::new(),
             waits: None,
+            code_review: None,
         }
     }
 
@@ -549,7 +550,7 @@ mod tests {
     fn a_review_card_says_whether_its_newest_commit_was_code_reviewed() {
         let mut c = card(queue::State::Review);
         c.pull_request = Some("https://github.com/o/r/pull/404".into());
-        c.set_code_review(Some(queue::CodeReview::Waiting));
+        c.code_review = Some(queue::CodeReview::Waiting);
         let view = from_card(&c);
         assert_eq!(
             view.code_review_line.as_deref(),
@@ -557,24 +558,24 @@ mod tests {
         );
         assert!(view.code_review_waiting);
 
-        c.set_code_review(Some(queue::CodeReview::Read(None)));
+        c.code_review = Some(queue::CodeReview::Read(None));
         let view = from_card(&c);
         assert_eq!(view.code_review_line.as_deref(), Some("code reviewed"));
         assert!(!view.code_review_waiting);
 
-        c.set_code_review(Some(queue::CodeReview::Read(Some(1))));
+        c.code_review = Some(queue::CodeReview::Read(Some(1)));
         assert_eq!(
             from_card(&c).code_review_line.as_deref(),
             Some("code reviewed, 1 finding")
         );
 
-        c.set_code_review(Some(queue::CodeReview::Read(Some(2))));
+        c.code_review = Some(queue::CodeReview::Read(Some(2)));
         assert_eq!(
             from_card(&c).code_review_line.as_deref(),
             Some("code reviewed, 2 findings")
         );
 
-        c.set_code_review(None);
+        c.code_review = None;
         assert_eq!(from_card(&c).code_review_line, None);
 
         for state in [queue::State::Merged, queue::State::Rejected] {

@@ -60,26 +60,8 @@ pub struct Card {
     pub labels: Vec<String>,
     /// What a queued task waits for, from `waits::reasons`.
     pub waits: Option<waits::Reason>,
-}
-
-// Code review status of the cards last built on this thread, from `queue::Summary`.
-std::thread_local! {
-    static CODE_REVIEWS: std::cell::RefCell<HashMap<i64, Option<queue::CodeReview>>> =
-        std::cell::RefCell::new(HashMap::new());
-}
-
-impl Card {
-    /// Whether the code review has read the commit of the current pull request.
-    pub fn code_review(&self) -> Option<queue::CodeReview> {
-        CODE_REVIEWS.with(|reviews| reviews.borrow().get(&self.id).copied().flatten())
-    }
-
-    /// Attach the code review status that came with this card's summary.
-    pub fn set_code_review(&mut self, review: Option<queue::CodeReview>) {
-        CODE_REVIEWS.with(|reviews| {
-            reviews.borrow_mut().insert(self.id, review);
-        });
-    }
+    /// Whether the code review has read the newest commit of the pull request.
+    pub code_review: Option<queue::CodeReview>,
 }
 
 #[derive(Debug, Clone)]
@@ -121,7 +103,6 @@ pub fn read(conyard_home: &Path) -> Result<Overview, String> {
         .unwrap_or_default();
     let merged = merged_issues(queue.as_ref());
     let waits = wait_reasons(&tasks, &merged, now);
-    CODE_REVIEWS.with(|reviews| reviews.borrow_mut().clear());
     let cards: Vec<Card> = summaries
         .into_iter()
         .map(|s| {
@@ -252,7 +233,7 @@ fn card(
         .unwrap_or_default();
     let waiting = (!matches!(s.state, queue::State::Running | queue::State::Checking))
         .then(|| u64::try_from(now.saturating_sub(s.changed_at)).unwrap_or(0));
-    let mut built = Card {
+    Card {
         id: s.id,
         goal: s.goal,
         done_when: s.done_when,
@@ -286,9 +267,8 @@ fn card(
         reviewers: s.reviewers,
         labels: s.labels,
         waits: wait,
-    };
-    built.set_code_review(s.code_review);
-    built
+        code_review: s.code_review,
+    }
 }
 
 fn workers(settings: &Settings, cards: &[Card]) -> Vec<WorkerInfo> {
@@ -668,6 +648,7 @@ mod tests {
             reviewers: Vec::new(),
             labels: Vec::new(),
             waits: None,
+            code_review: None,
         };
         let cards = vec![
             card(10, queue::State::Running, Some("w")),
@@ -907,7 +888,7 @@ mod tests {
         q.record_code_review(id, "commit", Some(2)).unwrap();
         drop(q);
 
-        let card = |c: &Card| (c.pull_request.is_some(), c.code_review());
+        let card = |c: &Card| (c.pull_request.is_some(), c.code_review);
         let view = read(home.path()).unwrap();
         assert_eq!(
             card(view.cards.iter().find(|c| c.id == id).unwrap()),
