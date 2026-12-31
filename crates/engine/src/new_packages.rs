@@ -73,9 +73,12 @@ fn source(t: &Table) -> String {
     if let Some(path) = t.get("path").and_then(Value::as_str) {
         parts.push(format!("path {path}"));
     }
-    for key in ["registry", "registry-index"] {
-        if let Some(v) = t.get(key).and_then(Value::as_str) {
-            parts.push(format!("{key} {v}"));
+    // Beside a `path` or `git` a registry only counts when the package is published.
+    if parts.is_empty() {
+        for key in ["registry", "registry-index"] {
+            if let Some(v) = t.get(key).and_then(Value::as_str) {
+                parts.push(format!("{key} {v}"));
+            }
         }
     }
     parts.join(" ")
@@ -389,6 +392,9 @@ mod tests {
         assert_eq!(got.moved, ["p"]);
         assert_eq!(got.elsewhere, ["q"]);
         assert!(got.registry.is_empty());
+        let old = "[dependencies]\np = { path = '../p' }\n";
+        let new = "[dependencies]\np = { path = '../p', registry = 'other' }\n";
+        assert_eq!(cargo(old, new).unwrap(), Added::default());
     }
 
     #[test]
