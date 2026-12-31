@@ -232,13 +232,15 @@ is reached. The worker then rests and starts no new task while the rest stands, 
 the reason reads `its plan is used up, it rests until the provider works again`, and
 after the next look `its plan is used up, it rests until YYYY-MM-DD HH:MM UTC`.
 
+- `conyard worker NAME` shows the rest as `rests until: YYYY-MM-DD HH:MM UTC`
+  while it stands; `--on` or `--clear` ends it early.
 - Do nothing: the task waits in the queue, and Conyard looks at it again after the
   pause and starts it once the rest ends.
 - A `conyard work --only OTHER` for another worker may take the task when it names none.
 - The rest ends when the provider works again, after at least five minutes and at most
   seven days; without a
   time from the provider, or with one more than five minutes in the past, the worker rests for an hour. It
-  needs no clearing. When the limit lasts longer, the next try is refused again and
+  needs no clearing. When the provider still refuses, the next try is refused again and
   the worker rests once more.
 
 ## A path in `paths` is not a valid pattern

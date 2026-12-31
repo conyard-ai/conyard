@@ -1,6 +1,10 @@
 //! `conyard worker NAME`: the switch, end date and budget of one approved worker.
 
-use conyard_engine::{limits::Limits, queue::Queue, settings};
+use conyard_engine::{
+    limits::{Limits, stamp},
+    queue::Queue,
+    settings,
+};
 use std::{
     path::Path,
     time::{SystemTime, UNIX_EPOCH},
@@ -25,9 +29,14 @@ pub fn run(
         return Err(format!("{name} is not an approved worker of the settings"));
     }
     let queue = Queue::open(&conyard_home)?;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_secs() as i64;
     if clear {
         queue.clear_off(name)?;
         queue.clear_ends_at(name)?;
+        queue.clear_rest(name)?;
         queue.clear_budget_requests(name)?;
         queue.clear_budget_tokens(name)?;
     } else {
@@ -43,6 +52,7 @@ pub fn run(
         }
         if on {
             queue.clear_off(name)?;
+            queue.clear_rest(name)?;
         }
         if let Some(at) = ends_at {
             queue.set_ends_at(name, at)?;
@@ -54,26 +64,32 @@ pub fn run(
             queue.set_budget_tokens(name, n)?;
         }
     }
-    for line in lines(name, &queue.limits(name)?) {
+    for line in lines(name, &queue.limits(name)?, now) {
         println!("{line}");
     }
     Ok(true)
 }
 
 /// The lines to print for one worker. Pure: no clock or database.
-fn lines(name: &str, limits: &Limits) -> Vec<String> {
+fn lines(name: &str, limits: &Limits, now: i64) -> Vec<String> {
     let switch = match &limits.off_why {
         None => "on".to_string(),
         Some(why) if why.is_empty() => "off".to_string(),
         Some(why) => format!("off ({why})"),
     };
     let end = limits.ends_at.map_or_else(|| "none".into(), end_date);
-    vec![
+    let mut out = vec![
         format!("{name}: {switch}"),
         format!("  end date: {end}"),
         format!("  requests: {}", budget(limits.budget_requests)),
         format!("  tokens: {}", budget(limits.budget_tokens)),
-    ]
+    ];
+    if let Some(until) = limits.rests_until
+        && now < until
+    {
+        out.push(format!("  rests until: {}", stamp(until)));
+    }
+    out
 }
 
 fn budget(value: Option<u64>) -> String {
