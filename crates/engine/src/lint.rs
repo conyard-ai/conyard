@@ -16,7 +16,7 @@ pub struct Finding {
 /// Reads the JSON lines of `cargo clippy --message-format=json`.
 ///
 /// Only objects with reason `compiler-message` whose message has a `code` count. The primary span
-/// gives file and line, `text[0].text` gives the line of text. The same rule, file and line twice
+/// gives file and line, and its `text[0].text` the line of text. The same rule, file and line twice
 /// counts once. A line that does not begin with `{` is skipped; a line that begins with `{` and is
 /// not JSON is an error. Clippy carries its own text, so the reader stays unused here.
 pub fn clippy(
@@ -47,14 +47,14 @@ pub fn clippy(
 
 /// One `compiler-message` of clippy, or None when it has no code, no primary span or no file.
 fn message(message: &Value) -> Option<Finding> {
-    let rule = message["code"].as_str()?;
+    let rule = message["code"]["code"].as_str()?;
     let span = message["spans"]
         .as_array()?
         .iter()
         .find(|span| span["is_primary"].as_bool().unwrap_or(false))?;
     let file = span["file_name"].as_str()?;
     let line = span["line_start"].as_u64()?;
-    let text = message["text"][0]["text"].as_str().unwrap_or_default();
+    let text = span["text"][0]["text"].as_str().unwrap_or_default();
     Some(Finding {
         rule: rule.to_string(),
         file: file.to_string(),
@@ -108,10 +108,21 @@ mod tests {
         move |_, _| Some(line.to_string())
     }
 
+    /// One line in the form that clippy really prints, shortened to what is read here.
     fn clippy_line(rule: &str, file: &str, line: usize, text: &str) -> String {
-        format!(
-            r#"{{"reason":"compiler-message","message":{{"code":"{rule}","spans":[{{"is_primary":true,"file_name":"{file}","line_start":{line}}}],"text":[{{"text":"{text}"}}]}}}}"#
-        )
+        serde_json::json!({
+            "reason": "compiler-message",
+            "message": {
+                "message": "what is wrong",
+                "code": {"code": rule, "explanation": null},
+                "level": "warning",
+                "spans": [{
+                    "file_name": file, "line_start": line, "line_end": line, "is_primary": true,
+                    "text": [{"text": text, "highlight_start": 1, "highlight_end": 2}],
+                }],
+            },
+        })
+        .to_string()
     }
 
     fn finding(rule: &str, file: &str, line: usize, text: &str) -> Finding {
@@ -141,7 +152,7 @@ mod tests {
             )]
         );
         // A non-primary span does not name the file.
-        let two = r#"{"reason":"compiler-message","message":{"code":"clippy::x","spans":[{"is_primary":false,"file_name":"src/b.rs","line_start":3},{"is_primary":true,"file_name":"src/a.rs","line_start":1}]}}"#;
+        let two = r#"{"reason":"compiler-message","message":{"code":{"code":"clippy::x","explanation":null},"spans":[{"is_primary":false,"file_name":"src/b.rs","line_start":3},{"is_primary":true,"file_name":"src/a.rs","line_start":1}]}}"#;
         assert_eq!(
             clippy(two, &missing).unwrap(),
             vec![finding("clippy::x", "src/a.rs", 1, "")]
