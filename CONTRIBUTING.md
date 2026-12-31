@@ -105,5 +105,5 @@ Every issue has exactly one of these. `idea` marks something not decided yet, an
 To sort a new issue:
 
 1. Pick exactly one priority label.
-2. Pick one `area:` label and one milestone. The versions `0.1` and `0.2` are milestones too: an issue goes there only when the promise of that version fails without it, and the owner agrees. Everything else gets one of `M2` to `M11`, by its part of Conyard. The promises are in [section 13 of the plan](docs/PLAN.md#13-versions-and-milestones).
+2. Pick one `area:` label and one milestone. The versions `0.1` and `0.2` are milestones too: an issue goes there only when the promise of that version fails without it, and the owner agrees. Everything else gets one of `M2` to `M11`, by its part of Conyard; the [milestones page](https://github.com/conyard-ai/conyard/milestones) describes each of them. The promises are in [section 13 of the plan](docs/PLAN.md#13-versions-and-milestones).
 3. If the work needs more than one pull request, split it into issues first.
