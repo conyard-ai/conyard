@@ -6,18 +6,18 @@
 /// `tokens` is `None` when the run did not report a number.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Request {
-    at: i64,
-    tokens: Option<u64>,
+    pub at: i64,
+    pub tokens: Option<u64>,
 }
 
 /// The smallest and the largest known sum of one usage window.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Size {
-    lowest: u64,
-    highest: u64,
+    pub lowest: u64,
+    pub highest: u64,
     /// True when a counted request reported no tokens, so the sums are a
     /// lower bound of the real window.
-    lower_bound: bool,
+    pub lower_bound: bool,
 }
 
 /// Refusals closer together than this count as the same refusal.
@@ -27,8 +27,8 @@ const TEN_MINUTES: i64 = 600;
 ///
 /// For each refusal the tokens of the requests in the `window_s` seconds
 /// before it are summed; a refusal within ten minutes after the one before
-/// it counts as the same one. `None` when there is no refusal, or a refusal
-/// with no request before it.
+/// it counts as the same one. A refusal with no request before it says nothing
+/// and is left out. `None` when no refusal is left.
 pub fn estimate(requests: &[Request], refused: &[i64], window_s: i64) -> Option<Size> {
     let mut refused: Vec<i64> = refused.to_vec();
     refused.sort_unstable();
@@ -55,8 +55,9 @@ pub fn estimate(requests: &[Request], refused: &[i64], window_s: i64) -> Option<
                 None => lower_bound = true,
             }
         }
+        // Nothing is known about this window, for example because older requests were deleted.
         if counted == 0 {
-            return None;
+            continue;
         }
         sums.push(sum);
     }
@@ -117,5 +118,7 @@ mod tests {
     fn no_refusal_or_no_request_before_one_gives_none() {
         assert!(estimate(&[request(1_000, Some(10))], &[], 600).is_none());
         assert!(estimate(&[request(1_000, Some(10))], &[1_000], 600).is_none());
+        let size = estimate(&[request(5_000, Some(10))], &[1_000, 5_100], 600).unwrap();
+        assert_eq!((size.lowest, size.highest), (10, 10));
     }
 }

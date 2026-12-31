@@ -15,6 +15,7 @@ from pathlib import Path
 ALLOWED = {
     "engine::leaks": "unconnected (#806)",
     "engine::lint": "unconnected (#806)",
+    "engine::meter::window": "first step of #220",
     "engine::overview::tail": "unconnected (#806)",
     "engine::plan_use": "unconnected (#806)",
     "web::view::ideas": "unconnected (#806)",
