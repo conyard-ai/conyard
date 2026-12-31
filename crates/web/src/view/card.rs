@@ -363,7 +363,7 @@ fn github(url: &Option<String>) -> Option<String> {
 }
 
 /// The number at the end of a pull request's address.
-fn pr_number(url: &Option<String>) -> Option<String> {
+pub(super) fn pr_number(url: &Option<String>) -> Option<String> {
     url.as_deref()?
         .split('/')
         .rev()
