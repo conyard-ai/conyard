@@ -18,7 +18,8 @@ fn read(text: &str) -> Result<Table, String> {
     text.parse().map_err(|e| format!("cannot be read: {e}"))
 }
 
-/// Every dependency entry in the usual Cargo.toml tables.
+/// Every dependency entry in the usual Cargo.toml tables, and every entry of `[patch]` and
+/// `[replace]`.
 fn entries(root: &Table) -> Vec<(&str, &Value)> {
     let mut tables: Vec<&Table> = KINDS
         .iter()
@@ -36,14 +37,29 @@ fn entries(root: &Table) -> Vec<(&str, &Value)> {
     if let Some(deps) = root.get("workspace").and_then(|w| w.get("dependencies")) {
         tables.extend(deps.as_table());
     }
+    // `[patch]` holds one table per source; a part that is no table is left out.
+    if let Some(patch) = root.get("patch").and_then(Value::as_table) {
+        tables.extend(patch.values().filter_map(Value::as_table));
+    }
     tables
         .into_iter()
         .flat_map(|t| t.iter().map(|(k, v)| (k.as_str(), v)))
+        // A `[replace]` key is `name:version`, so only the part before the colon is the name.
+        .chain(
+            root.get("replace")
+                .and_then(Value::as_table)
+                .into_iter()
+                .flat_map(|t| t.iter().map(|(k, v)| (name_of_key(k), v))),
+        )
         .collect()
 }
 
-/// What tells an entry apart: nothing for the registry, its `path`, or its `git` address with
-/// `branch`, `tag` and `rev`.
+fn name_of_key(key: &str) -> &str {
+    key.split_once(':').map_or(key, |(name, _)| name)
+}
+
+/// What tells an entry apart: nothing for the registry, its `path`, its `git` address with
+/// `branch`, `tag` and `rev`, or a `registry` and `registry-index` that send it elsewhere.
 fn source(t: &Table) -> String {
     let mut parts: Vec<String> = Vec::new();
     if let Some(git) = t.get("git").and_then(Value::as_str) {
@@ -56,6 +72,11 @@ fn source(t: &Table) -> String {
     }
     if let Some(path) = t.get("path").and_then(Value::as_str) {
         parts.push(format!("path {path}"));
+    }
+    for key in ["registry", "registry-index"] {
+        if let Some(v) = t.get(key).and_then(Value::as_str) {
+            parts.push(format!("{key} {v}"));
+        }
     }
     parts.join(" ")
 }
@@ -77,7 +98,8 @@ fn detail(key: &str, spec: &Value) -> Option<(String, bool, String)> {
             if t.get("workspace").and_then(Value::as_bool) == Some(true) {
                 return None;
             }
-            Some((name, false, String::new()))
+            let src = source(t);
+            Some((name, !src.is_empty(), src))
         }
         _ => None,
     }
@@ -353,6 +375,41 @@ mod tests {
         assert!(cargo(&old, &old).unwrap().moved.is_empty());
         let mixed = format!("[dependencies]\np = '1'\n[dev-dependencies]\n{git}\n");
         let got = cargo(&old, &mixed).unwrap();
+        assert_eq!(got.moved, ["p"]);
+        assert!(got.registry.is_empty() && got.elsewhere.is_empty());
+    }
+
+    #[test]
+    fn cargo_reports_a_registry_that_sends_elsewhere() {
+        let old = "[dependencies]\np = '1'\n";
+        let new = "[dependencies]\n\
+                   p = { registry = 'https://example.invalid', version = '1' }\n\
+                   q = { registry-index = 'https://example.invalid' }\n";
+        let got = cargo(old, new).unwrap();
+        assert_eq!(got.moved, ["p"]);
+        assert_eq!(got.elsewhere, ["q"]);
+        assert!(got.registry.is_empty());
+    }
+
+    #[test]
+    fn cargo_reads_every_patch_table() {
+        let old = "[dependencies]\np = '1'\n";
+        let new = "[dependencies]\np = '1'\n\
+                   [patch.crates-io]\np = { git = 'https://example.invalid/p.git' }\n\
+                   q = { package = 'renamed', git = 'https://example.invalid/q.git' }\n\
+                   [patch.\"https://example.invalid/index\"]\nr = { path = '../r' }\n";
+        let got = cargo(old, new).unwrap();
+        assert_eq!(got.moved, ["p"]);
+        assert_eq!(got.elsewhere, ["r", "renamed"]);
+        assert!(got.registry.is_empty());
+    }
+
+    #[test]
+    fn cargo_reads_a_replace_key_without_its_version() {
+        let old = "[dependencies]\np = '1'\n";
+        let new = "[dependencies]\np = '1'\n\
+                   [replace]\n\"p:1.0.0\" = { git = 'https://example.invalid/p.git' }\n";
+        let got = cargo(old, new).unwrap();
         assert_eq!(got.moved, ["p"]);
         assert!(got.registry.is_empty() && got.elsewhere.is_empty());
     }
