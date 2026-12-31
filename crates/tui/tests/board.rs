@@ -15,12 +15,11 @@ use ratatui::{
     text::Span,
 };
 
-const TITLES: [&str; 7] = [
+const TITLES: [&str; 6] = [
     "Proposed",
     "Queued",
     "In progress",
     "Needs you",
-    "Code review",
     "Ready for you",
     "Done",
 ];
@@ -516,7 +515,6 @@ fn wide_board_shows_columns_counts_cards_step_and_time() {
         "Queued (0)",
         "In progress (2)",
         "Needs you (1)",
-        "Code review (0)",
         "Ready for you (1)",
         "Done (1)",
     ] {
@@ -541,7 +539,7 @@ fn wide_board_shows_columns_counts_cards_step_and_time() {
     }
     assert!(!text.contains("Not wanted") && !text.contains("Stopped"));
     let row = text.lines().position(|l| l.contains("#12 P2")).unwrap();
-    assert!(text.lines().nth(row).unwrap()[44..66].contains("#12 P2"));
+    assert!(text.lines().nth(row).unwrap()[52..78].contains("#12 P2"));
 }
 
 #[test]
@@ -608,7 +606,7 @@ fn queued_cards_say_what_they_wait_for_and_clean_the_file_name() {
         workers: Vec::new(),
         broken: Vec::new(),
     };
-    let text = screen(210, 40, &data, None);
+    let text = screen(180, 40, &data, None);
     for want in [
         "waits for #69 (board.css)",
         "waits for issue #166",
@@ -639,7 +637,7 @@ fn selected_card_is_marked_and_narrow_shows_its_column() {
     for (w, h) in [(160, 40), (80, 24)] {
         let text = screen(w, h, &data, Some(30));
         let shown = TITLES.iter().filter(|t| text.contains(**t)).count();
-        assert_eq!(shown, if w < 100 { 1 } else { 7 });
+        assert_eq!(shown, if w < 100 { 1 } else { 6 });
         assert!(text.contains("Needs you (1)") && text.contains("> ○ #30 P1"));
         assert!(
             text.contains('┌') && text.contains('┐') && text.contains('└') && text.contains('┘')
@@ -694,7 +692,6 @@ fn state_colors_and_dots_follow_ui_md() {
         (3, Color::Yellow),
         (4, Color::Green),
         (5, Color::Green),
-        (6, Color::Green),
     ];
     for (i, color) in titles {
         let (x, y) = cell_at(&b, TITLES[*i]);
@@ -814,12 +811,15 @@ fn code_review_column_appears_only_with_a_reviewer() {
     let text = screen(160, 20, &with, None);
     assert!(text.contains("Code review (1)") && text.contains("Ready for you (0)"));
     assert!(text.contains("#20 P0"));
+    let b = buffer(160, 20, &with, None);
+    let (x, y) = cell_at(&b, "Code review");
+    assert_eq!(b[(x, y)].fg, Color::Green);
     let without = Overview {
         workers: Vec::new(),
         ..with
     };
     let text = screen(160, 20, &without, None);
-    assert!(text.contains("Code review (0)") && text.contains("Ready for you (1)"));
+    assert!(!text.contains("Code review") && text.contains("Ready for you (1)"));
 }
 
 #[test]
@@ -855,4 +855,22 @@ fn right_from_needs_you_reaches_code_review() {
     assert_eq!(app.selected, Some(10));
     assert!(!app.key(&data, KeyEvent::new(KeyCode::Right, KeyModifiers::NONE)));
     assert_eq!(app.selected, Some(20));
+}
+
+#[test]
+fn ready_for_you_is_sorted_by_priority_and_number() {
+    let mut urgent = card(42, State::Review, "Urgent");
+    urgent.priority = 0;
+    let mut late = card(41, State::Review, "Later");
+    late.priority = 2;
+    let mut early = card(40, State::Review, "Earlier");
+    early.priority = 2;
+    let data = Overview {
+        cards: vec![late, early, urgent],
+        workers: Vec::new(),
+        broken: Vec::new(),
+    };
+    let text = screen(160, 40, &data, None);
+    let row = |id: &str| text.find(id).unwrap_or_else(|| panic!("{id} in {text}"));
+    assert!(row("#42 P0") < row("#40 P2") && row("#40 P2") < row("#41 P2"));
 }

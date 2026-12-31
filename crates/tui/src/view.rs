@@ -24,6 +24,8 @@ const TITLES: [&str; 7] = [
 ];
 const AMBER: Style = Style::new().fg(Color::Yellow);
 
+/// The place of `Code review` in TITLES.
+const CODE_REVIEW: usize = 4;
 /// The states of the columns, in TITLES order.
 const TITLE_STATES: [State; 7] = [
     State::Proposed,
@@ -91,22 +93,26 @@ pub fn draw(frame: &mut Frame, data: &Overview, selected: Option<i64>) {
             .and_then(|id| groups.iter().position(|g| g.iter().any(|c| c.id == id)))
             .unwrap_or(0)
     });
-    for (i, cards) in groups.iter().enumerate() {
+    // Without a reviewer nothing can wait for one, so the other columns keep that room.
+    let shown: Vec<usize> = (0..TITLES.len())
+        .filter(|i| *i != CODE_REVIEW || data.has_reviewer())
+        .collect();
+    let base = area.width / shown.len() as u16;
+    for (at, &i) in shown.iter().enumerate() {
         if focus.is_some_and(|f| i != f) {
             continue;
         }
-        let base = area.width / TITLES.len() as u16;
         let x = if narrow {
             area.x
         } else {
-            area.x + i as u16 * base
+            area.x + at as u16 * base
         };
-        let w = if narrow || i + 1 == TITLES.len() {
+        let w = if narrow || at + 1 == shown.len() {
             area.right() - x
         } else {
             base
         };
-        draw_column(frame, body, x, i, cards, w, selected);
+        draw_column(frame, body, x, i, &groups[i], w, selected);
     }
 }
 
@@ -343,7 +349,7 @@ pub(crate) fn group(data: &Overview) -> [Vec<&Card>; 7] {
             State::NeedsYou => 3,
             State::Review => {
                 if data.waits_for_code_review(c) {
-                    4
+                    CODE_REVIEW
                 } else {
                     5
                 }

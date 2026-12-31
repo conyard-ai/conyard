@@ -99,10 +99,14 @@ impl Overview {
         card.state == queue::State::Review
             && card.review != Some(queue::Review::Approved)
             && card.code_review == Some(queue::CodeReview::Waiting)
-            && self
-                .workers
-                .iter()
-                .any(|w| w.reviews_only && w.state != "off")
+            && self.has_reviewer()
+    }
+
+    /// True when a worker that only reviews is on.
+    pub fn has_reviewer(&self) -> bool {
+        self.workers
+            .iter()
+            .any(|w| w.reviews_only && w.state != "off")
     }
 }
 
