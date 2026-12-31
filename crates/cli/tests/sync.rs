@@ -2,14 +2,29 @@
 
 use conyard_engine::{
     intake::Contract,
-    queue::{Ending, New, Owner, Queue, State},
+    queue::{CodeReview, Ending, New, Owner, Queue, State},
 };
 use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
 
 const GH: &str = r#"#!/bin/bash
+if [ "$1 $2" = "api user" ]; then echo me; exit 0; fi
 case "$3" in
   *pull/1) echo "no network" >&2; exit 1 ;;
-  *pull/2) echo '{"state":"CLOSED","reviewDecision":null,"latestReviews":[]}' ;;
+  *pull/2) echo '{"state":"CLOSED","reviewDecision":null,"latestReviews":[],"headRefOid":"c2","reviews":[]}' ;;
+  *) echo "unexpected: $*" >&2; exit 9 ;;
+esac
+"#;
+
+const REVIEW_GH: &str = r#"#!/bin/bash
+echo "$*" >> "$(dirname "$0")/../gh.log"
+case "$1 $2" in
+  "api user") echo me ;;
+  "pr view")
+    case "$3" in
+      *pull/3) echo '{"state":"OPEN","reviewDecision":null,"latestReviews":[],"headRefOid":"head3","reviews":[{"author":{"login":"me"},"body":"AI review\n<!-- conyard-review head3 findings=2 -->"}]}' ;;
+      *pull/4) echo '{"state":"OPEN","reviewDecision":null,"latestReviews":[],"headRefOid":"head4","reviews":[]}' ;;
+      *) echo "unexpected: $*" >&2; exit 9 ;;
+    esac ;;
   *) echo "unexpected: $*" >&2; exit 9 ;;
 esac
 "#;
@@ -196,4 +211,152 @@ fn a_completed_issue_frees_the_task_that_waited_for_it() {
     );
     assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 1);
     assert!(claim(&mut queue).is_some());
+}
+
+#[test]
+fn sync_records_our_review_of_the_newest_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let project = dir.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+    let project = project.canonicalize().unwrap();
+    fs::create_dir_all(&home).unwrap();
+    let mut queue = Queue::open(&home).unwrap();
+    review_task(
+        &mut queue,
+        &project,
+        "reviewed",
+        "https://example.test/pull/3",
+    );
+    review_task(
+        &mut queue,
+        &project,
+        "unread",
+        "https://example.test/pull/4",
+    );
+    drop(queue);
+
+    let bin = dir.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let gh = bin.join("gh");
+    fs::write(&gh, REVIEW_GH).unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+    let log = dir.path().join("gh.log");
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let out = Command::new(env!("CARGO_BIN_EXE_conyard"))
+        .arg("sync")
+        .current_dir(&project)
+        .env("CONYARD_HOME", &home)
+        .env("PATH", &path)
+        .output()
+        .unwrap();
+    let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "{text}");
+
+    let calls = fs::read_to_string(&log).unwrap_or_else(|e| panic!("{e}: {text}"));
+    assert_eq!(
+        calls
+            .lines()
+            .filter(|line| *line == "api user -q .login")
+            .count(),
+        1,
+        "{calls}"
+    );
+    assert_eq!(
+        calls
+            .lines()
+            .filter(|line| line.contains("state,reviewDecision,latestReviews,headRefOid,reviews"))
+            .count(),
+        2,
+        "{calls}"
+    );
+
+    let queue = Queue::open(&home).unwrap();
+    let reviews: Vec<_> = queue
+        .summaries()
+        .unwrap()
+        .into_iter()
+        .map(|s| s.code_review)
+        .collect();
+    assert_eq!(
+        reviews,
+        vec![Some(CodeReview::Read(Some(2))), Some(CodeReview::Waiting)]
+    );
+}
+
+/// Runs the real `conyard sync` in `project` with this fake `gh` and returns its errors.
+fn failing_sync(dir: &Path, project: &Path, gh_text: &str) -> String {
+    let bin = dir.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let gh = bin.join("gh");
+    fs::write(&gh, gh_text).unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let out = Command::new(env!("CARGO_BIN_EXE_conyard"))
+        .arg("sync")
+        .current_dir(project)
+        .env("CONYARD_HOME", dir.join("home"))
+        .env("PATH", &path)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+#[test]
+fn a_merge_is_recorded_also_when_our_login_is_unknown() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut queue = Queue::open(&dir.path().join("home")).unwrap();
+    let id = review_task(
+        &mut queue,
+        dir.path(),
+        "done",
+        "https://example.test/pull/2",
+    );
+    let refuses = GH.replace("then echo me; exit 0;", "then echo refused >&2; exit 1;");
+    assert_ne!(refuses, GH);
+    let said = failing_sync(dir.path(), dir.path(), &refuses);
+    assert!(said.contains("could not be recognised"), "{said}");
+    assert_eq!(queue.task(id).unwrap().state, State::Rejected);
+}
+
+#[test]
+fn a_project_that_is_gone_does_not_hide_the_reviews_of_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut queue = Queue::open(&dir.path().join("home")).unwrap();
+    let gone = dir.path().join("gone");
+    review_task(&mut queue, &gone, "gone", "https://example.test/pull/4");
+    let id = review_task(
+        &mut queue,
+        dir.path(),
+        "here",
+        "https://example.test/pull/3",
+    );
+    failing_sync(dir.path(), dir.path(), REVIEW_GH);
+    let all = queue.summaries().unwrap();
+    let here = all.iter().find(|s| s.id == id).unwrap();
+    assert_eq!(here.code_review, Some(CodeReview::Read(Some(2))));
+}
+
+#[test]
+fn each_project_recognises_the_reviews_of_its_own_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut queue = Queue::open(&dir.path().join("home")).unwrap();
+    // The fake `gh` is another person in the folder `other`, as with a second account.
+    let gh = REVIEW_GH
+        .replace("echo me ;;", "basename \"$PWD\" ;;")
+        .replace("\"login\":\"me\"", "\"login\":\"here\"");
+    let (here, other) = (dir.path().join("here"), dir.path().join("other"));
+    fs::create_dir_all(&here).unwrap();
+    fs::create_dir_all(&other).unwrap();
+    let foreign = review_task(&mut queue, &other, "other", "https://example.test/pull/3");
+    let ours = review_task(&mut queue, &here, "here", "https://example.test/pull/3");
+    let gone = dir.path().join("gone");
+    review_task(&mut queue, &gone, "gone", "https://example.test/pull/4");
+    failing_sync(dir.path(), dir.path(), &gh);
+    let all = queue.summaries().unwrap();
+    let said = |id| all.iter().find(|s| s.id == id).unwrap().code_review;
+    assert_eq!(said(foreign), Some(CodeReview::Waiting));
+    assert_eq!(said(ours), Some(CodeReview::Read(Some(2))));
 }
