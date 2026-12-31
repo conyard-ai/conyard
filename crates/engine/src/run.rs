@@ -282,6 +282,8 @@ pub enum Halt {
     Ask(String),
     /// Only the connection failed: try the same task again after a pause.
     Later(String),
+    /// The provider refused its key or its account: switch the worker off.
+    Off(&'static str),
     /// Conyard is stopping, or the task was cancelled.
     Told,
 }
@@ -337,6 +339,7 @@ pub fn execute(
     let reason = match &outcome {
         Ok(_) => None,
         Err(Halt::Ask(why)) | Err(Halt::Later(why)) => Some(why.as_str()),
+        Err(Halt::Off(why)) => Some(*why),
         Err(Halt::Told) => Some("stopped"),
     };
     let result = json!({
@@ -364,7 +367,7 @@ pub fn execute(
         Ok(accepted) => print_accepted(accepted, &run_dir.join(PATCH), claim.task.id),
         Err(Halt::Ask(reason)) => println!("\nNEEDS YOU: {reason}"),
         // `next` prints the one line about the pause and when the task goes on.
-        Err(Halt::Later(_)) => {}
+        Err(Halt::Later(_)) | Err(Halt::Off(_)) => {}
         Err(Halt::Told) => println!("\nStopped."),
     }
     println!(
@@ -651,6 +654,8 @@ fn turns(
             verifier.keep_unfinished();
             return if stop == Stop::Told {
                 Ok(Err(Halt::Told))
+            } else if let Some(why) = off_reason(&stop, progress) {
+                Ok(Err(Halt::Off(why)))
             } else if let Some(why) = later_reason(&stop, progress) {
                 Ok(Err(Halt::Later(why)))
             } else {
@@ -695,6 +700,19 @@ fn call(
     } else {
         agent.resume(prompt, progress)
     }
+}
+
+/// Sorts a refused key or an empty account into a switch-off the user must undo.
+/// Pure: no files, no state.
+fn off_reason(stop: &Stop, progress: &Progress) -> Option<&'static str> {
+    if matches!(stop, Stop::Crash(_)) {
+        return match progress.refusal {
+            Some(Refusal::WrongKey) => Some("the provider refused its key or login"),
+            Some(Refusal::NoMoney) => Some("the provider says there is no money left"),
+            _ => None,
+        };
+    }
+    None
 }
 
 /// Sorts a stop into a connection problem to retry later, or nothing to postpone.
@@ -1236,6 +1254,42 @@ mod tests {
             let mut progress = Progress::default();
             progress.refusal = Some(Refusal::ProviderDown);
             assert_eq!(later_reason(&stop, &progress), None, "{stop:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_wrong_key_or_no_money_switches_the_worker_off() {
+        let crash = || Stop::Crash("the agent failed: boom".into());
+        for (refusal, off) in [
+            (Some(Refusal::ProviderDown), None),
+            (Some(Refusal::TooFast), None),
+            (
+                Some(Refusal::WrongKey),
+                Some("the provider refused its key or login"),
+            ),
+            (Some(Refusal::UsedUp), None),
+            (
+                Some(Refusal::NoMoney),
+                Some("the provider says there is no money left"),
+            ),
+            (Some(Refusal::Unknown), None),
+            (None, None),
+        ] {
+            let mut progress = Progress::default();
+            progress.refusal = refusal;
+            assert_eq!(off_reason(&crash(), &progress), off, "{refusal:?}");
+        }
+        assert_eq!(off_reason(&Stop::Silence, &Progress::default()), None);
+        for stop in [
+            Stop::Finished,
+            Stop::Time,
+            Stop::Loop("x".into()),
+            Stop::Tokens,
+            Stop::Told,
+        ] {
+            let mut progress = Progress::default();
+            progress.refusal = Some(Refusal::WrongKey);
+            assert_eq!(off_reason(&stop, &progress), None, "{stop:?}");
         }
     }
 
