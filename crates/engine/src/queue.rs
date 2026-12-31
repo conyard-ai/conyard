@@ -29,7 +29,7 @@ const MAX_WAITING: i64 = 5;
 const CLAIM_TRIES: usize = 3;
 
 /// One step per version. Never change a step that was released; add a new one.
-const MIGRATIONS: [&str; 10] = [
+const MIGRATIONS: [&str; 11] = [
     "
 CREATE TABLE projects (
     id INTEGER PRIMARY KEY,
@@ -143,6 +143,9 @@ CREATE TABLE publications (
         number INTEGER NOT NULL,
         PRIMARY KEY (project_id, number)
     );
+    ",
+    "
+    ALTER TABLE worker_limits ADD COLUMN rests_until INTEGER;
     ",
 ];
 
@@ -2572,6 +2575,38 @@ mod tests {
         assert!(claim(&mut q).is_none());
         q.record_done_issue("/p", 10).unwrap();
         assert_eq!(claim(&mut q).unwrap().task.id, 1);
+    }
+
+    #[test]
+    fn upgrading_an_older_database_adds_rests_until_and_keeps_the_other_limits() {
+        let home = tempfile::tempdir().unwrap();
+        let mut db = Connection::open(home.path().join("conyard.db")).unwrap();
+        migrate(&mut db, &MIGRATIONS[..10], home.path()).unwrap();
+        db.execute(
+            "INSERT INTO worker_limits (name, off_why, ends_at, budget_requests, budget_tokens)
+             VALUES ('a', 'paused', 1700, 10, 500)",
+            [],
+        )
+        .unwrap();
+        migrate(&mut db, &MIGRATIONS, home.path()).unwrap();
+        drop(db);
+
+        let q = Queue::open(home.path()).unwrap();
+        let got = q.limits("a").unwrap();
+        assert_eq!(got.rests_until, None);
+        assert_eq!(
+            (
+                got.off_why.as_deref(),
+                got.ends_at,
+                got.budget_requests,
+                got.budget_tokens
+            ),
+            (Some("paused"), Some(1700), Some(10), Some(500))
+        );
+        q.set_rest("a", 1_769_868_300).unwrap();
+        assert_eq!(q.limits("a").unwrap().rests_until, Some(1_769_868_300));
+        q.clear_rest("a").unwrap();
+        assert_eq!(q.limits("a").unwrap().rests_until, None);
     }
 
     #[test]

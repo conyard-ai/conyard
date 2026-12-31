@@ -1,5 +1,5 @@
-//! What the user decides about each worker: that it is off, when it ends, and its budget
-//! (PLAN section 6). Nothing here chooses a worker; the pure `may_start` only says
+//! What the user decides about each worker: that it is off, when it ends, when it rests,
+//! and its budget (PLAN section 6). Nothing here chooses a worker; the pure `may_start` only says
 //! whether a worker may start a task now, and `used_in_meter` reads the recorded use.
 
 use crate::{meter, queue::Queue, usage::Total};
@@ -37,6 +37,8 @@ pub struct Limits {
     pub off_why: Option<String>,
     /// Unix seconds after which the worker ends, when set.
     pub ends_at: Option<i64>,
+    /// Unix second until which the worker rests after its plan is used up, when set.
+    pub rests_until: Option<i64>,
     /// Most requests it may make, when set.
     pub budget_requests: Option<u64>,
     /// Most tokens it may use, when set.
@@ -45,7 +47,8 @@ pub struct Limits {
 
 /// Whether a worker may start a task now, from its limits, its counted use and
 /// the time now. Pure: no database and no clock. The first broken limit wins,
-/// in the order off, end, requests, tokens. Unknown tokens allow the start,
+/// in the order off, end, rest, requests, tokens. A rest counts for nothing from
+/// its second on and needs no clearing. Unknown tokens allow the start,
 /// because unknown is not used up.
 pub fn may_start(limits: &Limits, used: &Total, now: i64) -> Result<(), String> {
     if let Some(why) = &limits.off_why {
@@ -58,6 +61,14 @@ pub fn may_start(limits: &Limits, used: &Total, now: i64) -> Result<(), String> 
         && now >= end
     {
         return Err(format!("the worker ended on {}", day(end)));
+    }
+    if let Some(until) = limits.rests_until
+        && now < until
+    {
+        return Err(format!(
+            "its plan is used up, it rests until {}",
+            stamp(until)
+        ));
     }
     if let Some(budget) = limits.budget_requests
         && used.requests >= budget
@@ -88,6 +99,12 @@ fn day(at: i64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     format!("{:04}-{:02}-{:02}", y + i64::from(m <= 2), m, d)
+}
+
+/// The UTC day and minute of a Unix second, as `YYYY-MM-DD HH:MM UTC`.
+fn stamp(at: i64) -> String {
+    let secs = at.rem_euclid(DAY);
+    format!("{} {:02}:{:02} UTC", day(at), secs / 3600, secs % 3600 / 60)
 }
 
 fn text(e: rusqlite::Error) -> String {
@@ -122,6 +139,7 @@ fn row(r: &Row<'_>) -> rusqlite::Result<Limits> {
         ends_at: r.get(1)?,
         budget_requests: num(2)?,
         budget_tokens: num(3)?,
+        rests_until: r.get(4)?,
     })
 }
 
@@ -131,7 +149,7 @@ impl Queue {
         check_name(worker)?;
         self.db
             .query_row(
-                "SELECT off_why, ends_at, budget_requests, budget_tokens
+                "SELECT off_why, ends_at, budget_requests, budget_tokens, rests_until
                  FROM worker_limits WHERE name = ?1",
                 params![worker],
                 row,
@@ -146,12 +164,12 @@ impl Queue {
         let mut q = self
             .db
             .prepare(
-                "SELECT off_why, ends_at, budget_requests, budget_tokens, name
+                "SELECT off_why, ends_at, budget_requests, budget_tokens, rests_until, name
                  FROM worker_limits ORDER BY name",
             )
             .map_err(text)?;
         let rows = q
-            .query_map([], |r| Ok((r.get(4)?, row(r)?)))
+            .query_map([], |r| Ok((r.get(5)?, row(r)?)))
             .map_err(text)?;
         rows.collect::<Result<_, _>>().map_err(text)
     }
@@ -174,6 +192,16 @@ impl Queue {
     /// Removes the end date.
     pub fn clear_ends_at(&self, worker: &str) -> Result<(), String> {
         self.set(worker, "ends_at", Value::Null)
+    }
+
+    /// Sets the time until which the worker rests after its plan is used up.
+    pub fn set_rest(&self, worker: &str, until: i64) -> Result<(), String> {
+        self.set(worker, "rests_until", Value::from(until))
+    }
+
+    /// Removes the rest.
+    pub fn clear_rest(&self, worker: &str) -> Result<(), String> {
+        self.set(worker, "rests_until", Value::Null)
     }
 
     /// Sets how many requests the worker may make.
@@ -400,6 +428,7 @@ mod tests {
         let all = Limits {
             off_why: Some("paused".into()),
             ends_at: Some(1_000),
+            rests_until: None,
             budget_requests: Some(1),
             budget_tokens: Some(1),
         };
@@ -426,6 +455,94 @@ mod tests {
         assert_eq!(
             may_start(&limits, &heavy, 1_000).unwrap_err(),
             "the token budget of 1 is reached"
+        );
+    }
+
+    #[test]
+    fn rest_is_set_read_changed_and_cleared_one_at_a_time() {
+        let (_home, q) = open();
+        q.set_off("a", "paused").unwrap();
+        q.set_ends_at("a", 1700).unwrap();
+        q.set_budget_requests("a", 10).unwrap();
+        q.set_budget_tokens("a", 500).unwrap();
+        q.set_rest("a", 1800).unwrap();
+        assert_eq!(q.limits("a").unwrap().rests_until, Some(1800));
+        assert_eq!(q.all_limits().unwrap()[0].1.rests_until, Some(1800));
+        q.set_rest("a", 1900).unwrap();
+        let got = q.limits("a").unwrap();
+        assert_eq!(got.rests_until, Some(1900));
+        assert_eq!(
+            (
+                got.off_why.as_deref(),
+                got.ends_at,
+                got.budget_requests,
+                got.budget_tokens
+            ),
+            (Some("paused"), Some(1700), Some(10), Some(500))
+        );
+        q.clear_rest("a").unwrap();
+        let got = q.limits("a").unwrap();
+        assert_eq!(got.rests_until, None);
+        assert_eq!(
+            (
+                got.off_why.as_deref(),
+                got.ends_at,
+                got.budget_requests,
+                got.budget_tokens
+            ),
+            (Some("paused"), Some(1700), Some(10), Some(500))
+        );
+        q.clear_rest("nobody").unwrap();
+        assert_eq!(q.limits("nobody").unwrap(), Limits::default());
+        assert!(q.all_limits().unwrap().len() == 1);
+        for name in ["", "   "] {
+            assert!(q.set_rest(name, 100).is_err());
+            assert!(q.clear_rest(name).is_err());
+        }
+    }
+
+    #[test]
+    fn a_rest_stops_work_until_its_second_and_then_counts_for_nothing() {
+        // 2026-01-31 14:05 UTC.
+        let until = 1_769_868_300;
+        let limits = Limits {
+            rests_until: Some(until),
+            ..Limits::default()
+        };
+        assert_eq!(
+            may_start(&limits, &used(0, None, None), until - 1).unwrap_err(),
+            "its plan is used up, it rests until 2026-01-31 14:05 UTC"
+        );
+        assert!(may_start(&limits, &used(0, None, None), until).is_ok());
+        assert!(may_start(&limits, &used(0, None, None), until + 1).is_ok());
+    }
+
+    #[test]
+    fn off_and_end_win_over_a_rest_and_a_rest_wins_over_budgets() {
+        let all = Limits {
+            off_why: Some("paused".into()),
+            ends_at: Some(1_000),
+            rests_until: Some(2_000),
+            budget_requests: Some(1),
+            budget_tokens: Some(1),
+        };
+        let heavy = used(1, Some(1), Some(1));
+        assert_eq!(may_start(&all, &heavy, 500).unwrap_err(), "paused");
+        let mut limits = all.clone();
+        limits.off_why = None;
+        assert_eq!(
+            may_start(&limits, &heavy, 1_000).unwrap_err(),
+            "the worker ended on 1970-01-01"
+        );
+        limits.ends_at = None;
+        assert_eq!(
+            may_start(&limits, &heavy, 1_000).unwrap_err(),
+            "its plan is used up, it rests until 1970-01-01 00:33 UTC"
+        );
+        limits.rests_until = None;
+        assert_eq!(
+            may_start(&limits, &heavy, 1_000).unwrap_err(),
+            "the request budget of 1 is reached"
         );
     }
 
