@@ -103,7 +103,7 @@ pub fn ruff(
 /// counted. For each such key, the findings of `after` beyond their number in `before` are new,
 /// the last ones by line. A finding whose file does not occur in `after` at all may match one with
 /// the same rule and trimmed text in a file that does not occur in `before`, so a renamed file
-/// gives nothing new. The result is sorted by file and line.
+/// gives nothing new. The result is sorted by file, line and rule.
 pub fn new_ones(before: &[Finding], after: &[Finding]) -> Vec<Finding> {
     let before_files: HashSet<&str> = before.iter().map(|f| f.file.as_str()).collect();
     let after_files: HashSet<&str> = after.iter().map(|f| f.file.as_str()).collect();
@@ -131,7 +131,8 @@ pub fn new_ones(before: &[Finding], after: &[Finding]) -> Vec<Finding> {
         findings.sort_by_key(|f| f.line);
         new.extend(findings.into_iter().skip(known).cloned());
     }
-    new.sort_by(|a, b| a.file.cmp(&b.file).then_with(|| a.line.cmp(&b.line)));
+    // The rule too, because two findings of one line come out of the map in any order.
+    new.sort_by(|a, b| (&a.file, a.line, &a.rule).cmp(&(&b.file, b.line, &b.rule)));
     new
 }
 
@@ -310,6 +311,14 @@ mod tests {
             new_ones(&before, &after_above),
             vec![after_above[1].clone()]
         );
+    }
+
+    #[test]
+    fn new_ones_of_one_line_always_come_in_the_same_order() {
+        let after: Vec<_> = (0..20)
+            .map(|n| finding(&format!("rule-{n:02}"), "src/a.rs", 4, "one"))
+            .collect();
+        assert_eq!(new_ones(&[], &after), after);
     }
 
     #[test]
