@@ -206,3 +206,45 @@ or `dir/` for all of a folder.
 
 - Fix the entry in `paths` in the task file.
 - Add the task again with `conyard add task.toml`.
+
+## A task waits for issue #N
+
+The issue named in the task's `after` is not done yet, so the task stays
+queued. It can start only when that issue is merged by Conyard or closed as
+completed on GitHub.
+
+- Merge that issue by Conyard, or close the GitHub issue as completed.
+- Run `conyard sync`; it looks at once and records the issue as done, so the
+  waiting task can then start.
+
+## No worker is working:
+
+This line on the board appears when no task is running or checking, and the
+words after the colon say why nothing starts. That reason can be results
+waiting for review, no task ready to start, or queued tasks waiting for a
+limit, an earlier issue or files that another task changes.
+
+- Act on the reason after the colon on the board, such as reviewing the
+  waiting results or waiting for the limit, issue or files it names.
+- When a task could start but no worker took it, run `conyard work` so a
+  worker can take it.
+
+## In the history: the computer slept for about N minutes
+
+During an attempt, this line is written to the task history when the computer
+sleeps and the wall clock jumps by more than a minute. The attempt goes on
+by itself when the computer wakes, so no action is needed for the sleep.
+
+- Do nothing; the attempt goes on by itself after the computer wakes, and
+  the slept line stays in the history as a note.
+- `conyard show <id>` shows the line in the history.
+
+## Your checked-out commit ... is not part of this check.
+
+`conyard check` prints this line when the checked-out commit differs from
+the base commit it checks. The check runs on a clean copy of the main
+branch, so commits on another branch are not included in its result.
+
+- Check out the commit named in the first `Checking ...` line, then run
+  `conyard check` again.
+- Merge your commits into the checked branch first if you want them checked.
