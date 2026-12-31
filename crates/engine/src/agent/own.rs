@@ -12,6 +12,7 @@ use crate::{
     refusal::Refusal,
     runner::{Progress, Stop, is_over},
     secrets::Secrets,
+    usage,
 };
 use serde_json::{Value, json};
 use std::{
@@ -261,6 +262,14 @@ impl Own<'_> {
             let pause = pause.filter(|p| again && *p < most);
             let Some(pause) = pause else {
                 progress.refusal = Some(failure.refusal);
+                progress.resets_at = if failure.refusal == Refusal::UsedUp {
+                    let now = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs() as i64);
+                    usage::left(&failure.headers, now).resets_at
+                } else {
+                    None
+                };
                 return Ok(Err(Stop::Crash(self.secrets.hide(&failure.why))));
             };
             let start = Instant::now();
@@ -843,10 +852,56 @@ mod tests {
             panic!("{stop:?}")
         };
         assert!(!why.contains("made-up-key"), "{why}");
-        // After the last pause the reason is kept, so that the task can wait for later.
+        // After the last pause the reason and any reset time are kept, so that the task can wait for later.
         let (stop, progress, ..) = run((0..3).map(|_| fails(Refusal::TooFast)).collect());
         assert!(matches!(stop, Stop::Crash(_)));
         assert_eq!(progress.refusal, Some(Refusal::TooFast));
+    }
+
+    #[test]
+    fn a_used_up_plan_with_retry_after_says_when_it_works_again() {
+        let now = || {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_secs() as i64
+        };
+        let before = now();
+        let used = Err(Failure {
+            refusal: Refusal::UsedUp,
+            why: "plan used up".into(),
+            headers: vec![("retry-after".into(), "60".into())],
+        });
+        let (stop, progress, ..) = run(vec![used]);
+        let after = now();
+        assert!(matches!(stop, Stop::Crash(_)));
+        assert_eq!(progress.refusal, Some(Refusal::UsedUp));
+        assert!(
+            (before + 60..=after + 60).contains(&progress.resets_at.unwrap()),
+            "{:?}",
+            progress.resets_at
+        );
+    }
+
+    #[test]
+    fn a_used_up_plan_without_a_header_has_no_reset_time() {
+        let (stop, progress, ..) = run(vec![fails(Refusal::UsedUp)]);
+        assert!(matches!(stop, Stop::Crash(_)));
+        assert_eq!(progress.refusal, Some(Refusal::UsedUp));
+        assert_eq!(progress.resets_at, None);
+    }
+
+    #[test]
+    fn another_refusal_with_retry_after_keeps_no_reset_time() {
+        let wrong = Err(Failure {
+            refusal: Refusal::WrongKey,
+            why: "refused with made-up-key".into(),
+            headers: vec![("retry-after".into(), "60".into())],
+        });
+        let (stop, progress, ..) = run(vec![wrong]);
+        assert!(matches!(stop, Stop::Crash(_)));
+        assert_eq!(progress.refusal, Some(Refusal::WrongKey));
+        assert_eq!(progress.resets_at, None);
     }
 
     #[test]
