@@ -44,7 +44,6 @@ fn entries(root: &Table) -> Vec<(&str, &Value)> {
     tables
         .into_iter()
         .flat_map(|t| t.iter().map(|(k, v)| (k.as_str(), v)))
-        // A `[replace]` key is `name:version`, so only the part before the colon is the name.
         .chain(
             root.get("replace")
                 .and_then(Value::as_table)
@@ -54,8 +53,10 @@ fn entries(root: &Table) -> Vec<(&str, &Value)> {
         .collect()
 }
 
+/// The name in `name:version`, `name@version` or `address#name:version`.
 fn name_of_key(key: &str) -> &str {
-    key.split_once(':').map_or(key, |(name, _)| name)
+    let spec = key.rsplit_once('#').map_or(key, |(_, spec)| spec);
+    spec.split_once([':', '@']).map_or(spec, |(name, _)| name)
 }
 
 /// What tells an entry apart: nothing for the registry, its `path`, its `git` address with
@@ -76,7 +77,10 @@ fn source(t: &Table) -> String {
     // Beside a `path` or `git` a registry only counts when the package is published.
     if parts.is_empty() {
         for key in ["registry", "registry-index"] {
-            if let Some(v) = t.get(key).and_then(Value::as_str) {
+            // `crates-io` is the usual registry by its name.
+            if let Some(v) = t.get(key).and_then(Value::as_str)
+                && v != "crates-io"
+            {
                 parts.push(format!("{key} {v}"));
             }
         }
@@ -395,6 +399,9 @@ mod tests {
         let old = "[dependencies]\np = { path = '../p' }\n";
         let new = "[dependencies]\np = { path = '../p', registry = 'other' }\n";
         assert_eq!(cargo(old, new).unwrap(), Added::default());
+        let old = "[dependencies]\np = '1'\n";
+        let new = "[dependencies]\np = { version = '1', registry = 'crates-io' }\n";
+        assert_eq!(cargo(old, new).unwrap(), Added::default());
     }
 
     #[test]
@@ -413,11 +420,15 @@ mod tests {
     #[test]
     fn cargo_reads_a_replace_key_without_its_version() {
         let old = "[dependencies]\np = '1'\n";
-        let new = "[dependencies]\np = '1'\n\
-                   [replace]\n\"p:1.0.0\" = { git = 'https://example.invalid/p.git' }\n";
-        let got = cargo(old, new).unwrap();
-        assert_eq!(got.moved, ["p"]);
-        assert!(got.registry.is_empty() && got.elsewhere.is_empty());
+        let address = "https://example.invalid/index#p:1.0.0";
+        for key in ["p", "p:1.0.0", "p@1.0.0", address] {
+            let new = format!(
+                "{old}[replace]\n\"{key}\" = {{ git = 'https://example.invalid/p.git' }}\n"
+            );
+            let got = cargo(old, &new).unwrap();
+            assert_eq!(got.moved, ["p"], "{key}");
+            assert!(got.registry.is_empty() && got.elsewhere.is_empty(), "{key}");
+        }
     }
 
     #[test]
