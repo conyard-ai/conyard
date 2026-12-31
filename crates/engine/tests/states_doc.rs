@@ -4,38 +4,33 @@ use std::{collections::BTreeMap, path::Path};
 
 use conyard_engine::queue::State;
 
-/// Every state as `State::name` writes it. The match has no catch-all arm,
-/// so a new state does not compile until somebody adds its name here.
-fn state_names() -> Vec<&'static str> {
-    let states = [
-        State::Proposed,
-        State::Queued,
-        State::Running,
-        State::Checking,
-        State::Review,
-        State::Merged,
-        State::Rejected,
-        State::NeedsYou,
-        State::Cancelled,
-    ];
-    states
-        .iter()
-        .map(|state| {
-            let name = match state {
-                State::Proposed => "proposed",
-                State::Queued => "queued",
-                State::Running => "running",
-                State::Checking => "checking",
-                State::Review => "review",
-                State::Merged => "merged",
-                State::Rejected => "rejected",
-                State::NeedsYou => "needs_you",
-                State::Cancelled => "cancelled",
+/// Makes the list of states and a match without a catch-all arm from the same lines. So a new
+/// state does not compile until somebody adds it here, and then the guide needs its row too.
+macro_rules! states {
+    ($($state:ident => $name:literal,)*) => {
+        fn state_names() -> Vec<&'static str> {
+            let expected = |state: State| match state {
+                $(State::$state => $name,)*
             };
-            assert_eq!(state.name(), name, "State::name and the test differ");
-            name
-        })
-        .collect()
+            vec![$({
+                let name = State::$state.name();
+                assert_eq!(name, expected(State::$state), "State::name and the test differ");
+                name
+            },)*]
+        }
+    };
+}
+
+states! {
+    Proposed => "proposed",
+    Queued => "queued",
+    Running => "running",
+    Checking => "checking",
+    Review => "review",
+    Merged => "merged",
+    Rejected => "rejected",
+    NeedsYou => "needs_you",
+    Cancelled => "cancelled",
 }
 
 /// The backticked names in the first column of the table in `## The states of a task`.

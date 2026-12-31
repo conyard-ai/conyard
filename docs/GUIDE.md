@@ -48,14 +48,14 @@ Every change of state is written by `queue` alone, with an event.
 | State | Meaning | What comes next |
 |---|---|---|
 | `proposed` | Work Conyard suggests itself, **planned**: no command creates such tasks yet. | Only you can move it to `queued` with `conyard retry`. |
-| `queued` | Waiting its turn for `conyard work` to claim an attempt. | `conyard work` claims it by priority when nothing holds it back, or you can `conyard cancel`. |
-| `running` | An approved worker is making one attempt with a lease renewed while it runs. | Checks run next; a pause puts it back in `queued`, or you can `conyard cancel`. |
+| `queued` | Waiting its turn in priority order for `conyard work` to claim it. | `conyard work` claims it when nothing holds it back, or you can `conyard cancel`. |
+| `running` | An approved worker is making one attempt with a lease renewed while it runs. | Checks run next. A pause puts it back in `queued`; too many pauses or a question of the agent lead to `needs_you`. You can `conyard cancel`. |
 | `checking` | Conyard is proving that attempt's diff with its own checks, not the agent's words. | Proof moves it to `review`; a rejected check sends it back to `running` or to `needs_you`. |
 | `review` | The patch is proven and waits for your review, with a pull request when publish ran. | `conyard publish` opens a pull request; `conyard apply` or a merge on GitHub reaches `merged`, and `conyard reject` or a closed pull request reaches `rejected`. |
 | `merged` | You accepted the result on GitHub or applied the patch locally. | The task is finished and cannot change state. |
-| `rejected` | You turned the result down, or GitHub closed the pull request. | The task is finished; a GitHub issue can be added again with a new contract. |
+| `rejected` | You turned the result down, or GitHub closed the pull request. | The task is finished, unless you add its GitHub issue again: then the same task goes back to `queued`. |
 | `needs_you` | Conyard stopped with one question or reason and waits for you. | `conyard retry` puts it back in `queued`, or `conyard cancel` ends it. |
-| `cancelled` | You cancelled the task, also while an attempt was running. | The task is finished; adding the same task again starts a new one. |
+| `cancelled` | You cancelled the task, also while an attempt was running. | The task is finished, unless you add it again: then the same task goes back to `queued` with the contract given now. |
 
 ## 1. Idea
 
