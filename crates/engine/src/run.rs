@@ -734,7 +734,6 @@ fn used_up(stop: &Stop, progress: &Progress) -> bool {
 /// wrong keys, loops and limits need the user, and a used-up plan rests the worker.
 /// The reason is fixed wording, never the provider's message, which may hold a key.
 /// Pure: no files, no state.
-/// wording, never the provider's message, which may hold a key. Pure: no files, no state.
 fn later_reason(stop: &Stop, progress: &Progress) -> Option<String> {
     if *stop == Stop::Silence {
         return Some(stop.reason());

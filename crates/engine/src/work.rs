@@ -909,7 +909,10 @@ fn end_attempt_with(
     )
     .then(|| {
         let until = unix_now().saturating_add(REST_SECS as i64);
-        if let Err(err) = queue.set_rest(&name, until) {
+        // As above: only the owner of the attempt may say something about the worker.
+        if queue.renew(claim).is_ok()
+            && let Err(err) = queue.set_rest(&name, until)
+        {
             println!("Could not rest {name}: {err}");
         }
         until
@@ -2136,6 +2139,16 @@ mod tests {
         };
         assert!(!end_attempt(&mut f.queue, &c, Ok(off), None).unwrap());
         assert_eq!(f.queue.limits("w").unwrap().off_why, None);
+
+        let id = f.add("used up");
+        let c = f.claim(id);
+        f.queue.decide(id, State::Cancelled, None).unwrap();
+        let used_up = run::Done {
+            outcome: Err(Halt::UsedUp),
+            progress: runner::Progress::default(),
+        };
+        assert!(!end_attempt(&mut f.queue, &c, Ok(used_up), None).unwrap());
+        assert_eq!(f.queue.limits("w").unwrap().rests_until, None);
     }
 
     #[test]
