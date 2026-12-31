@@ -339,9 +339,27 @@ fn builder_lines(built: &[missing::Built]) -> Vec<String> {
         .collect()
 }
 
+/// The `Hint:` line for existing test files the task's `paths` does not name. Pure.
+fn protected_line(files: &[String]) -> Option<String> {
+    if files.is_empty() {
+        return None;
+    }
+    let more = files.len().saturating_sub(3);
+    let shown: Vec<&str> = files.iter().take(3).map(String::as_str).collect();
+    let tail = if more > 0 {
+        format!(" and {more} more")
+    } else {
+        String::new()
+    };
+    Some(format!(
+        "Hint: these existing tests stay protected, name each file in paths to let it change: {}{tail}.",
+        shown.join(", ")
+    ))
+}
+
 /// Hints about files of the main branch that the contract did not name.
 /// Any error leaves it empty, so a warning never changes the add.
-fn missing_hints(contract: &Contract, root: &Path) -> Vec<String> {
+fn missing_hints(contract: &Contract, root: &Path, tests: &[String]) -> Vec<String> {
     let Ok(main) = crate::workspace::main_ref(root) else {
         return Vec::new();
     };
@@ -365,6 +383,10 @@ fn missing_hints(contract: &Contract, root: &Path) -> Vec<String> {
         .collect();
     let mut lines = missing_lines(&found);
     lines.extend(builder_lines(&built));
+    let paths: Vec<String> = files.iter().map(|(p, _)| p.clone()).collect();
+    if let Some(line) = protected_line(&missing::still_protected(&contract.paths, tests, &paths)) {
+        lines.push(line);
+    }
     lines
 }
 
@@ -408,7 +430,7 @@ pub fn add(file: &Path, dir: &Path, worker: Option<&str>, priority: i64) -> Resu
     if let Some(line) = hint_line(&contract) {
         println!("{line}");
     }
-    for line in missing_hints(&contract, &project.root) {
+    for line in missing_hints(&contract, &project.root, &project.config.tests) {
         println!("{line}");
     }
     Ok(())
@@ -468,7 +490,7 @@ pub fn add_issue(number: u64, dir: &Path, worker: Option<&str>) -> Result<(), St
     if let Some(line) = hint_line(&issue.contract) {
         println!("{line}");
     }
-    for line in missing_hints(&issue.contract, &project.root) {
+    for line in missing_hints(&issue.contract, &project.root, &project.config.tests) {
         println!("{line}");
     }
     Ok(())
@@ -2849,6 +2871,34 @@ mod tests {
     }
 
     #[test]
+    fn the_protected_test_line_names_three_files_and_counts_the_rest() {
+        let three = ["a.rs".to_string(), "b.rs".to_string(), "c.rs".to_string()];
+        assert_eq!(
+            protected_line(&three),
+            Some(
+                "Hint: these existing tests stay protected, name each file in paths to let it \
+                 change: a.rs, b.rs, c.rs."
+                    .to_string()
+            )
+        );
+        let five = [
+            "a.rs".to_string(),
+            "b.rs".to_string(),
+            "c.rs".to_string(),
+            "d.rs".to_string(),
+            "e.rs".to_string(),
+        ];
+        assert_eq!(
+            protected_line(&five),
+            Some(
+                "Hint: these existing tests stay protected, name each file in paths to let it \
+                 change: a.rs, b.rs, c.rs and 2 more."
+                    .to_string()
+            )
+        );
+    }
+
+    #[test]
     fn a_test_that_builds_the_struct_is_hinted_once() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -2877,7 +2927,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            missing_hints(&contract, root),
+            missing_hints(&contract, root, &[]),
             ["Hint: a new field on WidgetKind also changes: crates/x/tests/y.rs."]
         );
     }
@@ -2911,11 +2961,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            missing_hints(&contract, root),
+            missing_hints(&contract, root, &[]),
             ["Hint: crates/x/tests/y.rs uses foo_bar, but the task may not change it."]
         );
         assert!(
-            missing_hints(&contract, Path::new("/no/such/project")).is_empty(),
+            missing_hints(&contract, Path::new("/no/such/project"), &[]).is_empty(),
             "an error prints nothing"
         );
     }

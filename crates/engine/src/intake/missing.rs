@@ -212,6 +212,26 @@ where
         .collect()
 }
 
+/// Existing test files that the task's `paths` does not name, so they stay protected.
+/// In the order of the alphabet, and empty when a pattern is broken.
+pub fn still_protected(paths: &[String], tests: &[String], files: &[String]) -> Vec<String> {
+    let named = match crate::project::globs(paths) {
+        Ok(set) => set,
+        Err(_) => return Vec::new(),
+    };
+    let allowed = match crate::project::globs(tests) {
+        Ok(set) => set,
+        Err(_) => return Vec::new(),
+    };
+    let mut found: Vec<String> = files
+        .iter()
+        .filter(|f| allowed.is_match(f) && !named.is_match(f))
+        .cloned()
+        .collect();
+    found.sort();
+    found
+}
+
 fn words(text: &str) -> impl Iterator<Item = &str> {
     text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
         .filter(|w| is_name(w))
@@ -717,5 +737,33 @@ mod tests {
                 want_built("BetaKind", &["src/d.rs"], 0),
             ]
         );
+    }
+
+    #[test]
+    fn still_protected_keeps_test_files_the_paths_do_not_name() {
+        let files = vec![
+            "crates/x/tests/d.rs".to_string(),
+            "crates/x/tests/a.rs".to_string(),
+            "crates/x/tests/b.rs".to_string(),
+            "crates/x/tests/c.rs".to_string(),
+        ];
+        let tests = vec!["crates/x/tests/**".to_string()];
+        let paths = vec!["crates/x/tests/a.rs".to_string()];
+        assert_eq!(
+            still_protected(&paths, &tests, &files),
+            [
+                "crates/x/tests/b.rs",
+                "crates/x/tests/c.rs",
+                "crates/x/tests/d.rs"
+            ]
+        );
+    }
+
+    #[test]
+    fn still_protected_leaves_out_files_no_test_pattern_covers() {
+        let files = vec!["crates/x/src/lib.rs".to_string()];
+        let tests = vec!["crates/x/tests/**".to_string()];
+        assert!(still_protected(&[], &tests, &files).is_empty());
+        assert!(still_protected(&["[".to_string()], &tests, &files).is_empty());
     }
 }
