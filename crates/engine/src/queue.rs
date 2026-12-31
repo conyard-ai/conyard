@@ -29,7 +29,7 @@ pub(crate) const MAX_WAITING: i64 = 5;
 const CLAIM_TRIES: usize = 3;
 
 /// One step per version. Never change a step that was released; add a new one.
-const MIGRATIONS: [&str; 13] = [
+const MIGRATIONS: [&str; 14] = [
     "
 CREATE TABLE projects (
     id INTEGER PRIMARY KEY,
@@ -161,8 +161,16 @@ CREATE TABLE publications (
         PRIMARY KEY (project_id, commit_sha)
     );
     ",
+    "
+    ALTER TABLE publications ADD COLUMN reading_commit TEXT;
+    ALTER TABLE publications ADD COLUMN reading_by TEXT;
+    ALTER TABLE publications ADD COLUMN reading_since INTEGER;
+    ALTER TABLE publications ADD COLUMN reading_pid INTEGER;
+    ALTER TABLE publications ADD COLUMN reading_started TEXT;
+    ",
 ];
 
+const READING_SINCE: i64 = 14;
 /// The version of the database that knows which commit the code review read.
 const CODE_REVIEW_SINCE: i64 = 12;
 /// The version of the database that brought the table `broken_bases`.
@@ -376,6 +384,14 @@ pub enum CodeReview {
     Read(Option<u32>),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reading {
+    pub by: String,
+    pub since: i64,
+    pub pid: u32,
+    pub started: String,
+}
+
 /// Read-only task fields for the board.
 #[derive(Debug, Clone)]
 pub struct Summary {
@@ -397,6 +413,8 @@ pub struct Summary {
     pub labels: Vec<String>,
     /// Whether the code review has read the commit of the current pull request.
     pub code_review: Option<CodeReview>,
+    /// Who is reading the commit of the current pull request.
+    pub reading: Option<Reading>,
 }
 
 /// One recorded attempt, read only (for the task panel).
@@ -606,6 +624,12 @@ impl Queue {
         } else {
             "publications.commit_sha, NULL, NULL"
         };
+        let reading = if version(&self.db)? >= READING_SINCE {
+            "publications.reading_commit, publications.reading_by,
+             publications.reading_since, publications.reading_pid, publications.reading_started"
+        } else {
+            "NULL, NULL, NULL, NULL, NULL"
+        };
         let mut q = self
             .db
             .prepare(&format!(
@@ -613,7 +637,8 @@ impl Queue {
                         COALESCE((SELECT MAX(e.at) FROM events e WHERE e.task_id = t.id), t.created_at),
                         publications.review, publications.reviewers, t.labels, t.not_before,
                         publications.pr_url,
-                        {code_review}
+                        {code_review},
+                        {reading}
                  FROM tasks t JOIN projects p ON p.id = t.project_id
                  LEFT JOIN publications ON publications.task_id = t.id
                  ORDER BY t.priority, t.id",
@@ -633,12 +658,25 @@ impl Queue {
             let commit: Option<String> = r.get(13).map_err(text)?;
             let reviewed_commit: Option<String> = r.get(14).map_err(text)?;
             let findings: Option<i64> = r.get(15).map_err(text)?;
-            let code_review = pr_url.map(|_| match (&reviewed_commit, &commit) {
+            let code_review = pr_url.as_ref().map(|_| match (&reviewed_commit, &commit) {
                 (Some(reviewed), Some(commit)) if reviewed == commit => {
                     CodeReview::Read(findings.and_then(|n| u32::try_from(n).ok()))
                 }
                 _ => CodeReview::Waiting,
             });
+            let reading = match (
+                pr_url.as_ref(),
+                r.get::<_, Option<String>>(16).map_err(text)?,
+                &commit,
+            ) {
+                (Some(_), Some(rc), Some(c)) if &rc == c => Some(Reading {
+                    by: r.get(17).map_err(text)?,
+                    since: r.get(18).map_err(text)?,
+                    pid: r.get(19).map_err(text)?,
+                    started: r.get(20).map_err(text)?,
+                }),
+                _ => None,
+            };
             out.push(Summary {
                 id: r.get(0).map_err(text)?,
                 goal: field("goal"),
@@ -658,6 +696,7 @@ impl Queue {
                     .unwrap_or_default(),
                 labels: labels(&raw_labels),
                 code_review,
+                reading,
             });
         }
         Ok(out)
@@ -1440,6 +1479,53 @@ impl Queue {
         tx.commit().map_err(text)
     }
 
+    /// Records that `reading.by` started reading `commit`, replacing any older one.
+    /// Writes no event and changes no state; the caller must end the reading.
+    pub fn start_reading(
+        &mut self,
+        id: i64,
+        commit: &str,
+        reading: &Reading,
+    ) -> Result<(), String> {
+        let tx = self.write()?;
+        let changed = tx
+            .execute(
+                "UPDATE publications SET reading_commit = ?1, reading_by = ?2,
+                        reading_since = ?3, reading_pid = ?4, reading_started = ?5
+                 WHERE task_id = ?6",
+                params![
+                    commit,
+                    reading.by,
+                    reading.since,
+                    reading.pid,
+                    reading.started,
+                    id
+                ],
+            )
+            .map_err(text)?;
+        if changed == 0 {
+            return Err(format!("task {id} has no publication yet"));
+        }
+        tx.commit().map_err(text)
+    }
+
+    /// Forgets a reading of this commit, if that is still the one recorded.
+    pub fn end_reading(&mut self, id: i64, commit: &str) -> Result<(), String> {
+        let tx = self.write()?;
+        let changed = tx
+            .execute(
+                "UPDATE publications SET reading_commit = NULL, reading_by = NULL,
+                        reading_since = NULL, reading_pid = NULL, reading_started = NULL
+                 WHERE task_id = ?1 AND reading_commit = ?2",
+                params![id, commit],
+            )
+            .map_err(text)?;
+        if changed == 0 {
+            return Err(format!("task {id} is not reading {commit}"));
+        }
+        tx.commit().map_err(text)
+    }
+
     /// Records which commit the code review read and how many findings it gave.
     /// Writes one event when the recorded answer changed.
     pub fn record_code_review(
@@ -1464,7 +1550,13 @@ impl Queue {
             return Ok(());
         }
         tx.execute(
-            "UPDATE publications SET reviewed_commit = ?1, review_findings = ?2 WHERE task_id = ?3",
+            "UPDATE publications SET reviewed_commit = ?1, review_findings = ?2,
+                    reading_commit = CASE WHEN reading_commit = ?1 THEN NULL ELSE reading_commit END,
+                    reading_by = CASE WHEN reading_commit = ?1 THEN NULL ELSE reading_by END,
+                    reading_since = CASE WHEN reading_commit = ?1 THEN NULL ELSE reading_since END,
+                    reading_pid = CASE WHEN reading_commit = ?1 THEN NULL ELSE reading_pid END,
+                    reading_started = CASE WHEN reading_commit = ?1 THEN NULL ELSE reading_started END
+             WHERE task_id = ?3",
             params![commit, found, id],
         )
         .map_err(text)?;
@@ -3992,5 +4084,114 @@ mod tests {
         );
         assert!(now() - got.at < 60);
         assert_eq!(q.all_broken().unwrap().len(), 1);
+    }
+
+    fn published(q: &mut Queue) -> i64 {
+        let id = add(q, "a", "'a'", 2);
+        let c = claim(q).unwrap();
+        q.step(&c, Checking).unwrap();
+        q.finish(&c, &ending(Review)).unwrap();
+        q.reserve(id, "b", "c").unwrap();
+        q.record_pull_request(id, "https://github.com/o/r/pull/7")
+            .unwrap();
+        id
+    }
+
+    fn reading() -> Reading {
+        Reading {
+            by: "w".into(),
+            since: 100,
+            pid: 42,
+            started: "2026-01-01".into(),
+        }
+    }
+
+    #[test]
+    fn a_reading_is_started_shown_and_ended_without_events_or_state_change() {
+        let (_home, mut q) = open();
+        let id = published(&mut q);
+        let events = q.events(id).unwrap().len();
+        assert!(q.start_reading(id + 1, "c", &reading()).is_err());
+        q.start_reading(id, "c", &reading()).unwrap();
+        assert_eq!(q.summaries().unwrap()[0].reading, Some(reading()));
+        assert_eq!(q.events(id).unwrap().len(), events);
+        assert_eq!(q.task(id).unwrap().state, Review);
+
+        let other = Reading {
+            by: "other".into(),
+            ..reading()
+        };
+        q.start_reading(id, "c", &other).unwrap();
+        assert_eq!(q.summaries().unwrap()[0].reading, Some(other));
+
+        assert!(q.end_reading(id, "old").is_err());
+        q.end_reading(id, "c").unwrap();
+        assert_eq!(q.summaries().unwrap()[0].reading, None);
+        assert_eq!(q.events(id).unwrap().len(), events);
+        assert_eq!(q.task(id).unwrap().state, Review);
+    }
+
+    #[test]
+    fn a_new_commit_hides_the_reading_and_end_reading_only_clears_its_own_commit() {
+        let (_home, mut q) = open();
+        let id = published(&mut q);
+        q.start_reading(id, "c", &reading()).unwrap();
+        q.record_newest_commit(id, "fix").unwrap();
+        assert_eq!(q.summaries().unwrap()[0].reading, None);
+        assert!(q.end_reading(id, "fix").is_err());
+        let by: Option<String> =
+            q.db.query_row(
+                "SELECT reading_by FROM publications WHERE task_id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(by.as_deref(), Some("w"), "another commit did not clear it");
+        q.end_reading(id, "c").unwrap();
+        assert_eq!(q.summaries().unwrap()[0].reading, None);
+        q.start_reading(id, "fix", &reading()).unwrap();
+        assert_eq!(q.summaries().unwrap()[0].reading, Some(reading()));
+    }
+
+    #[test]
+    fn recording_a_code_review_clears_the_reading_of_that_commit() {
+        let (_home, mut q) = open();
+        let id = published(&mut q);
+        let events = q.events(id).unwrap().len();
+        q.start_reading(id, "c", &reading()).unwrap();
+        q.record_code_review(id, "other", None).unwrap();
+        assert_eq!(q.summaries().unwrap()[0].reading, Some(reading()));
+        q.record_code_review(id, "c", Some(2)).unwrap();
+        assert_eq!(q.summaries().unwrap()[0].reading, None);
+        assert_eq!(
+            q.summaries().unwrap()[0].code_review,
+            Some(CodeReview::Read(Some(2)))
+        );
+        assert_eq!(q.events(id).unwrap().len(), events + 2);
+    }
+
+    #[test]
+    fn upgrading_a_version_13_database_adds_reading_columns_and_keeps_its_rows() {
+        let home = tempfile::tempdir().unwrap();
+        let mut db = Connection::open(home.path().join("conyard.db")).unwrap();
+        migrate(&mut db, &MIGRATIONS[..13], home.path()).unwrap();
+        db.execute_batch(
+            "INSERT INTO projects (path) VALUES ('/p');
+             INSERT INTO tasks (project_id, source, source_key, contract_json, state, priority, created_at)
+             VALUES (1, 'test', 'old', '{}', 'review', 0, 1);
+             INSERT INTO publications (task_id, branch, commit_sha, pr_url)
+             VALUES (1, 'b', 'c', 'https://github.com/o/r/pull/7');",
+        )
+        .unwrap();
+        drop(db);
+        let old = Queue::open_read_only(home.path()).unwrap();
+        assert_eq!(old.summaries().unwrap()[0].reading, None);
+        drop(old);
+
+        let mut q = Queue::open(home.path()).unwrap();
+        assert_eq!(q.summaries().unwrap().len(), 1);
+        assert_eq!(q.summaries().unwrap()[0].reading, None);
+        q.start_reading(1, "c", &reading()).unwrap();
+        assert_eq!(q.summaries().unwrap()[0].reading, Some(reading()));
     }
 }
