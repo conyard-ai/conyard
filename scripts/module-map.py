@@ -225,24 +225,29 @@ def use_end(code, j):
 def candidates(code, source, crates, children):
     """Module paths named by use trees and by ordinary paths."""
     found, rest = [], list(code)
+    child_paths = {child: source + (child,) for child in children}
     for m in USE.finditer(code):
         j = m.end()
         while j < len(code) and code[j].isspace():
             j += 1
         w = IDENT.match(code, j)
-        if w and (w.group() in ("crate", "super", "self") or
-                  (w.group().startswith("conyard_") and root(w.group(), source, crates))):
-            k = use_end(code, j)
-            toks = TOKEN.findall(code[j:k])
-            base = root(toks[0], source, crates)
-            if base and len(toks) > 1 and toks[1] == "::":
-                parse_use(toks, 2, base, found)
-            blank(rest, code, m.start(), k)
+        if not w:
+            continue
+        base = root(w.group(), source, crates)
+        if base is None:
+            base = child_paths.get(w.group())
+        if base is None:
+            continue
+        k = use_end(code, j)
+        toks = TOKEN.findall(code[j:k])
+        if len(toks) > 1 and toks[1] == "::":
+            parse_use(toks, 2, base, found)
+        blank(rest, code, m.start(), k)
     rest = "".join(rest)
     # A name brought in by `use`, and a child module, start a path without any root:
     # `view::board::page()` after `use crate::view`, or `up::status()` after `mod up`.
     short = {cand[-1]: cand for cand in found if cand}
-    short.update({child: source + (child,) for child in children})
+    short.update(child_paths)
     for m in SHORT.finditer(rest):
         if m.group(1) in short:
             found.append(short[m.group(1)] + tuple(IDENT.findall(m.group(2))))

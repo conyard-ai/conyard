@@ -309,3 +309,63 @@ fn the_real_project_has_engine_queue_used_by_engine_work() {
     assert!(purpose(&data, "engine::queue").len() > 10);
     assert_eq!(run(&[]), run(&[root.to_str().unwrap()]));
 }
+
+fn brace_project(body: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let p = |name: &str, text: &str| write(dir.path(), name, text);
+    p(
+        "crates/engine/src/lib.rs",
+        "//! Engine.\npub mod use_it;\npub mod solo;\n",
+    );
+    p(
+        "crates/engine/src/use_it.rs",
+        &format!("//! Uses.\npub mod child;\n{body}\n"),
+    );
+    p(
+        "crates/engine/src/use_it/child.rs",
+        "//! Child.\npub mod inner;\n",
+    );
+    p("crates/engine/src/use_it/child/inner.rs", "//! Inner.\n");
+    p("crates/engine/src/solo.rs", "//! Solo.\n");
+    dir
+}
+
+#[test]
+fn a_braced_use_of_a_child_counts_as_a_use() {
+    for body in [
+        "use child::{first, second};",
+        "pub use child::{first, second};",
+        "pub(crate) use child::{\n    first,\n    second,\n};",
+    ] {
+        let dir = brace_project(body);
+        let data = run(&[dir.path().to_str().unwrap(), "--json"]);
+        assert_eq!(
+            field(&data, "engine::use_it", "uses"),
+            ["engine::use_it::child"],
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn a_nested_braced_use_of_a_child_counts_as_a_use() {
+    let dir = brace_project("use child::{first::{deep, deeper}, second};");
+    let data = run(&[dir.path().to_str().unwrap(), "--json"]);
+    assert_eq!(
+        field(&data, "engine::use_it", "uses"),
+        ["engine::use_it::child"]
+    );
+}
+
+#[test]
+fn a_braced_use_in_a_comment_does_not_count() {
+    let dir = brace_project(
+        "// use child::{first, second};\n/* use child::inner; */\nlet s = \"use child::first\";",
+    );
+    let folder = dir.path().to_str().unwrap();
+    let data = run(&[folder, "--json"]);
+    assert!(field(&data, "engine::use_it", "uses").is_empty(), "{data}");
+    let (code, text) = check_run(&[folder, "--check"]);
+    assert_eq!(code, 1);
+    assert!(text.lines().any(|l| l == "engine::solo"), "{text}");
+}
