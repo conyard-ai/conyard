@@ -105,9 +105,9 @@ pub struct Explanation {
     pub next: String,
 }
 
-/// Fixed wording from run.rs, runner.rs, verify.rs and work.rs, in the order they
-/// are matched. Reason strings may carry logs or agent words after the fixed part.
-/// Anything else gets a general explanation, and no reason text is shown back.
+/// Fixed wording from run.rs, runner.rs, verify.rs, work.rs and limits.rs, in the
+/// order they are matched. Reason strings may carry logs or agent words after the
+/// fixed part. Anything else gets a general explanation, and no reason text is shown back.
 const REASONS: &[(&str, &str, &str, &str)] = &[
     (
         "the checks already fail before any change",
@@ -121,12 +121,60 @@ const REASONS: &[(&str, &str, &str, &str)] = &[
         "The check output has no test names to compare with later runs.",
         "Add -v to the unittest or pytest check, then run `conyard retry ID`.",
     ),
+    (
+        "this project is new or its",
+        "The project's checks are not approved.",
+        "The project is new, or its settings changed since they were approved.",
+        "Review and approve the checks with `conyard enable`.",
+    ),
+    (
+        "stopped, because it wrote more than",
+        "A check wrote too much output.",
+        "Its output went past the limit Conyard can read.",
+        "Make the check quieter, then run `conyard retry ID`.",
+    ),
+    (
+        "the tidy command failed",
+        "The tidy step failed.",
+        "The command that prepares the files before the checks did not pass.",
+        "Fix what tidy reported, then run `conyard retry ID`.",
+    ),
+    (
+        "the checks pass even with a planted test",
+        "The checks could not be trusted.",
+        "They passed even with a test that had to fail.",
+        "Fix the checks, approve them with `conyard enable`, then run `conyard retry ID`.",
+    ),
+    (
+        "a bug fix needs a new test",
+        "The fix has no new test.",
+        "A bug fix must add a test that fails without the change.",
+        "Add a new test in a test file, then run `conyard retry ID`.",
+    ),
+    (
+        "no new test ran and passed",
+        "No new test passed.",
+        "The task needs a test that runs and passes on the result.",
+        "Add a new test in a test file, then run `conyard retry ID`.",
+    ),
     // Repeated tries come before the underlying stop, which may be silence.
     (
         "times in a row",
         "The task failed several times in a row.",
         "The worker kept failing or staying silent on repeated tries.",
         "Check the connection, then run `conyard retry ID`.",
+    ),
+    (
+        "the agent repeated the same step",
+        "The agent got stuck repeating itself.",
+        "It sent the same step again and again without getting anywhere.",
+        "Split the task: run `conyard cancel ID`, then add smaller tasks.",
+    ),
+    (
+        "the agent used too many tokens",
+        "The agent used too many tokens.",
+        "The worker hit its token limit for this task.",
+        "Split the task: run `conyard cancel ID`, then add smaller tasks.",
     ),
     (
         "the agent reached its time limit",
@@ -164,6 +212,13 @@ const REASONS: &[(&str, &str, &str, &str)] = &[
         "Protected files cannot be changed by a task.",
         "Keep the change out of protected files, then run `conyard retry ID`.",
     ),
+    // More specific path rules before the general check verdict.
+    (
+        "links to a place outside the project",
+        "The change links outside the project.",
+        "A task may only point to files inside the project.",
+        "Remove that link, then run `conyard retry ID`.",
+    ),
     (
         "the checks fail",
         "The checks failed on the result.",
@@ -187,6 +242,61 @@ const REASONS: &[(&str, &str, &str, &str)] = &[
         "The worker refused the login.",
         "Its provider key is missing or not accepted by the local model.",
         "Check the provider key, then test the worker with `conyard doctor`.",
+    ),
+    // Specific key and config stops before general worker and agent errors.
+    (
+        "is not in the key store any more",
+        "A provider key is missing.",
+        "The key for this worker is no longer in the local key store.",
+        "Store the key again with `conyard key add`, then run `conyard retry ID`.",
+    ),
+    (
+        "opencode.json",
+        "The local model's config is missing or broken.",
+        "Conyard needs a valid config with the provider's address.",
+        "Fix the config with `conyard setup`, then run `conyard retry ID`.",
+    ),
+    (
+        "no approved model can work now",
+        "No approved worker can start.",
+        "None of the approved models is ready for tasks.",
+        "Choose a working model with `conyard setup`.",
+    ),
+    (
+        "it is switched off",
+        "The worker is switched off.",
+        "Its switch in the local settings is off.",
+        "Turn it on with `conyard worker NAME --on`, then run `conyard retry ID`.",
+    ),
+    (
+        "the worker ended on",
+        "The worker's end date passed.",
+        "The date set for this worker is in the past.",
+        "Set a new date with `conyard worker NAME --until YYYY-MM-DD`, then run `conyard retry ID`.",
+    ),
+    (
+        "budget of",
+        "The worker used up its budget.",
+        "It reached its request or token limit for the last 30 days.",
+        "Clear the budget with `conyard worker NAME --clear`, then run `conyard retry ID`.",
+    ),
+    (
+        "is not installed",
+        "The agent program is not installed.",
+        "The program this worker needs is missing on the local machine.",
+        "Install the program, then check it with `conyard doctor`.",
+    ),
+    (
+        "cannot start the agent:",
+        "Conyard could not start the agent.",
+        "The agent program failed to launch.",
+        "Check it with `conyard doctor`, then run `conyard retry ID`.",
+    ),
+    (
+        "the agent failed:",
+        "The agent program ended with an error.",
+        "The program running the model stopped before finishing the task.",
+        "Check it with `conyard doctor`, then run `conyard retry ID`.",
     ),
     (
         "the agent changed nothing",
@@ -898,6 +1008,36 @@ mod tests {
                 Some("conyard retry ID"),
             ),
             (
+                "this project is new or its project.toml changed. Run `conyard enable` to see and approve its checks",
+                "The project's checks are not approved.",
+                Some("conyard enable"),
+            ),
+            (
+                "the check stopped, because it wrote more than 16 MB",
+                "A check wrote too much output.",
+                Some("conyard retry ID"),
+            ),
+            (
+                "the tidy command failed: gofmt returned 2",
+                "The tidy step failed.",
+                Some("conyard retry ID"),
+            ),
+            (
+                "the checks pass even with a planted test that must fail, so their output is forged",
+                "The checks could not be trusted.",
+                Some("conyard enable"),
+            ),
+            (
+                "a bug fix needs a new test, and none ran",
+                "The fix has no new test.",
+                Some("conyard retry ID"),
+            ),
+            (
+                "no new test ran and passed",
+                "No new test passed.",
+                Some("conyard retry ID"),
+            ),
+            (
                 "the agent reached its time limit",
                 "The agent ran out of time.",
                 Some("conyard cancel ID"),
@@ -911,6 +1051,16 @@ mod tests {
                 "the agent stopped answering; tried 3 times in a row, so check the connection and retry",
                 "The task failed several times in a row.",
                 Some("conyard retry ID"),
+            ),
+            (
+                "the agent repeated the same step 3 times: bash",
+                "The agent got stuck repeating itself.",
+                Some("conyard cancel ID"),
+            ),
+            (
+                "the agent used too many tokens in this task",
+                "The agent used too many tokens.",
+                Some("conyard cancel ID"),
             ),
             (
                 "the change has 500 lines, the limit is 400",
@@ -933,6 +1083,11 @@ mod tests {
                 Some("conyard retry ID"),
             ),
             (
+                "crates/x.rs links to a place outside the project",
+                "The change links outside the project.",
+                Some("conyard retry ID"),
+            ),
+            (
                 "the checks fail",
                 "The checks failed on the result.",
                 Some("conyard retry ID"),
@@ -950,6 +1105,51 @@ mod tests {
             (
                 "local runs, but refused the login. Check the key of this provider in your opencode.json",
                 "The worker refused the login.",
+                Some("conyard doctor"),
+            ),
+            (
+                "the key anon is not in the key store any more. Add it again",
+                "A provider key is missing.",
+                Some("conyard key add"),
+            ),
+            (
+                "local runs, but cannot read your opencode.json",
+                "The local model's config is missing or broken.",
+                Some("conyard setup"),
+            ),
+            (
+                "no approved model can work now. Choose one with `conyard setup`",
+                "No approved worker can start.",
+                Some("conyard setup"),
+            ),
+            (
+                "it is switched off",
+                "The worker is switched off.",
+                Some("conyard worker NAME --on"),
+            ),
+            (
+                "the worker ended on 2026-01-01",
+                "The worker's end date passed.",
+                Some("conyard worker NAME --until YYYY-MM-DD"),
+            ),
+            (
+                "the request budget of 2 is reached, reset at 2026-03-01",
+                "The worker used up its budget.",
+                Some("conyard worker NAME --clear"),
+            ),
+            (
+                "the agent program is not installed: claude",
+                "The agent program is not installed.",
+                Some("conyard doctor"),
+            ),
+            (
+                "cannot start the agent: permission denied",
+                "Conyard could not start the agent.",
+                Some("conyard doctor"),
+            ),
+            (
+                "the agent failed: exit code 1",
+                "The agent program ended with an error.",
                 Some("conyard doctor"),
             ),
             (
@@ -990,5 +1190,90 @@ mod tests {
             assert!(text.chars().count() <= 160, "{text} is over 160 characters");
         }
         assert!(other.next.contains("conyard retry ID"));
+    }
+
+    #[test]
+    fn real_fixed_wordings_do_not_get_the_general_explanation() {
+        let general = explain("a reason no one wrote down yet");
+        let wordings: &[&str] = &[
+            "the checks already fail before any change, so nothing was started.\n1 test failed",
+            "no test names could be read. unittest and pytest need -v in the check",
+            "this project is new or its project.toml changed. Run `conyard enable` to see and approve its checks",
+            "the check stopped, because it wrote more than 16 MB",
+            "the tidy command failed: gofmt returned 2",
+            "the checks pass even with a planted test that must fail, so their output is forged",
+            "a bug fix needs a new test, and none ran",
+            "no new test ran and passed",
+            "the agent stopped answering; tried 3 times in a row, so check the connection and retry",
+            "the agent repeated the same step 3 times: bash",
+            "the agent used too many tokens in this task",
+            "the agent reached its time limit",
+            "the agent stopped answering",
+            "the change has 500 lines, the limit is 400",
+            "src/other.rs is outside the task's paths",
+            "tests/old.rs is an existing test the task does not name",
+            ".conyard/project.toml is protected",
+            "crates/x.rs links to a place outside the project",
+            "the checks fail\nThe agent's last words: x is protected",
+            "the change contains the login of the agent. Take it out everywhere",
+            "local does not answer. Is it running?",
+            "local runs, but refused the login. Check the key of this provider in your opencode.json",
+            "the key anon is not in the key store any more. Add it again",
+            "local runs, but cannot read your opencode.json",
+            "no approved model can work now. Choose one with `conyard setup`",
+            "it is switched off",
+            "the worker ended on 2026-01-01",
+            "the request budget of 2 is reached, reset at 2026-03-01",
+            "the agent program is not installed: claude",
+            "cannot start the agent: permission denied",
+            "the agent failed: exit code 1",
+            "the agent changed nothing",
+        ];
+        for reason in wordings {
+            let e = explain(reason);
+            assert_ne!(e.what, general.what, "{reason}");
+            assert!(e.next.contains("conyard "), "{reason}: {}", e.next);
+        }
+    }
+
+    #[test]
+    fn explanations_that_exist_today_stay_the_same() {
+        let today: &[(&str, Explanation)] = &[
+            (
+                "the checks already fail before any change, so nothing was started.\n1 test failed",
+                Explanation {
+                    what: "The checks failed before the task started.".into(),
+                    cause: "The project's checks do not pass on the untouched code.".into(),
+                    next: "Fix the checks, approve them with `conyard enable`, then run `conyard retry ID`.".into(),
+                },
+            ),
+            (
+                "the agent stopped answering; tried 3 times in a row, so check the connection and retry",
+                Explanation {
+                    what: "The task failed several times in a row.".into(),
+                    cause: "The worker kept failing or staying silent on repeated tries.".into(),
+                    next: "Check the connection, then run `conyard retry ID`.".into(),
+                },
+            ),
+            (
+                "the checks fail\nThe agent's last words: x is protected",
+                Explanation {
+                    what: "The checks failed on the result.".into(),
+                    cause: "The changed code did not pass the project's checks.".into(),
+                    next: "Fix what failed, then run `conyard retry ID`.".into(),
+                },
+            ),
+            (
+                "local runs, but refused the login. Check the key of this provider in your opencode.json",
+                Explanation {
+                    what: "The worker refused the login.".into(),
+                    cause: "Its provider key is missing or not accepted by the local model.".into(),
+                    next: "Check the provider key, then test the worker with `conyard doctor`.".into(),
+                },
+            ),
+        ];
+        for (reason, expected) in today {
+            assert_eq!(&explain(reason), expected, "{reason}");
+        }
     }
 }
