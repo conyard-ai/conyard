@@ -22,6 +22,7 @@ pub mod lint;
 pub mod lock;
 pub mod login;
 pub mod meter;
+pub mod new_packages;
 pub mod overview;
 pub mod package;
 pub mod phases;
