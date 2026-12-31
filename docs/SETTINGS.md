@@ -34,7 +34,7 @@ out, and then the usual value in the code is used.
 | `own_agent` | Conyard's own agent does tasks with this model, only those that name it. | `false` | `true` |
 | `room` | Letters of one conversation before old tool results are left out, at least 10 000. | 160 000 | `50000` |
 | `answer_tokens` | Longest answer in tokens, with its thinking, at least 500. | 16 000 | `8000` |
-| `thinking` | How much a direct model thinks, in the provider's own word such as `low`. | none, the provider decides | `low` |
+| `thinking` | How much the model thinks when Conyard asks it itself (`direct` or `own_agent`), in the provider's own word such as `low`. | none, the provider decides | `low` |
 | `program` | Full path of the agent program, when it is not the one on PATH. | the one on PATH | `/full/path/to/opencode` |
 | `sign_in` | The folder of the Claude Code settings in which you signed in for this worker. | `claude` in Conyard's own folder | `/full/path/to/sign-in` |
 | `time_limit_s` | Longest run of the worker, in seconds. | 900, or 2400 when `local` | `1200` |
@@ -59,7 +59,7 @@ the key comes from `conyard key add`, never from this file.
 | `part` | Letters of one change that a single reading holds. | 60 000 | `40000` |
 | `small_part` | The same for a model on your own machine and for a direct one. | 14 000 | `10000` |
 | `parts` | More parts than this are left unread, and the review says so. | 8 | `5` |
-| `findings` | Longest number of findings one review keeps. | 10 | `6` |
+| `findings` | Most findings that one review keeps. | 10 | `6` |
 | `answer_tokens` | Longest answer of a model that is asked directly, with its thinking. | 4 000 | `3000` |
 | `wait_s` | Longest pause for a provider that asks to slow down; then the review gives up. | 90 | `60` |
 
@@ -89,4 +89,4 @@ do there; it never widens the settings of the computer.
 
 `conyard init` writes this file from what it finds in the project, without using a model, and
 then you change it. The file is read from the main branch, never from the working folder, and
-the approval of a task is tied to its exact content.
+your approval with `conyard enable` is tied to its exact content.
