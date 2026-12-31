@@ -65,7 +65,7 @@ def tests(root, files):
     found = []
     for path in files:
         try:
-            text = code_only(path.read_text(errors="replace"))
+            text = code_only(path.read_text("utf-8", "replace"))
         except OSError as error:
             fail(f"Cannot read {path}: {error.strerror}")
         for test in TEST.finditer(text):
