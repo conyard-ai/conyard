@@ -68,10 +68,10 @@ Every step below works today unless it says **planned**.
 
 - **Starts:** `conyard work` asks the queue for the next task it may run.
 - **Checks:** The queue reads the task, asks whether the base branch can be used, takes the write lock, and checks that the same task, contract and worker are still first.
-  For a GitHub issue it also asks whether another open or merged pull request says that it closes the issue.
+  For a GitHub issue it also asks whether the issue is still open, and whether another open or merged pull request says that it closes it.
   It then writes one attempt with a lease token, renewed while the attempt runs.
 - **If it fails:** A changed queue means a new look.
-  A missing base, or another pull request for the same issue, goes to `needs_you`.
+  A missing base, a closed issue, or another pull request for the same issue goes to `needs_you`.
   A busy worker or limit postpones the task.
 - **See:** [conyard work](COMMANDS.md#conyard-work), [The task page](BOARD.md#the-task-page), [a worker that does not answer](TROUBLESHOOTING.md#a-worker-does-not-answer-and-the-task-tries-again-later).
 
