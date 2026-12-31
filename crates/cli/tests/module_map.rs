@@ -45,7 +45,7 @@ fn small_project() -> tempfile::TempDir {
     write(
         dir.path(),
         "crates/engine/src/unused.rs",
-        "/* A\nlicence. */\n// More.\n#![cfg_attr(\n    unix,\n    allow(dead_code)\n)]\n//! Never used.\n",
+        "/* A\n//! licence. */\n// More.\n#![cfg_attr(\n    unix,\n    allow(dead_code)\n)]\n//! Never used.\n",
     );
     write(
         dir.path(),

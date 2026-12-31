@@ -122,12 +122,17 @@ def without_tests(code):
 def purpose_of(text):
     # A licence and attributes may stand before the first line that starts with `//!`.
     code, at = plain(text), 0
-    while True:
-        while at < len(text) and code[at].isspace() and not text.startswith("//!", at):
+    while at < len(text) and not text.startswith("//!", at):
+        if text.startswith("//", at):
+            at = (text.find("\n", at) + 1) or len(text)
+        elif m := re.compile(r"/\*.*?\*/", re.S).match(text, at):
+            at = m.end()
+        elif code.startswith("#![", at):
+            at = match_delim(code, at + 2, "[", "]")
+        elif code[at].isspace():
             at += 1
-        if not code.startswith("#![", at):
+        else:
             break
-        at = match_delim(code, at + 2, "[", "]")
     lines = []
     for s in map(str.strip, text[at:].splitlines()):
         if not s.startswith("//!"):
