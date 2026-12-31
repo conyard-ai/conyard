@@ -9,7 +9,10 @@ use crate::{
     slots::Slots,
     workspace::Workspace,
 };
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Component, Path, PathBuf},
+};
 
 /// Checks each derived break of a task's patch in one clean copy and prints what the tests saw.
 /// Returns false when at least one break was not noticed.
@@ -30,18 +33,12 @@ pub fn run(id: i64, max: usize) -> Result<bool, String> {
     }
     let project = run::open_enabled(Path::new(&task.project), &place.conyard_home)?;
     place.locks_hold()?;
-    let work = place
-        .conyard_home
-        .join("work")
-        .join(run::new_id())
-        .join("breaks");
-    let result = judge_breaks(&work, &project, &base, Path::new(&patch), &place, &breaks);
-    let cleaned = fs::remove_dir_all(&work);
-    let judged = match (result, cleaned) {
-        (Ok(judged), Ok(())) => judged,
-        (Err(why), _) => return Err(why),
-        (Ok(_), Err(e)) => return Err(format!("cannot remove {}: {e}", work.display())),
-    };
+    let own = place.conyard_home.join("work").join(run::new_id());
+    let work = own.join("breaks");
+    // The copy goes when its workspace is dropped, also after an error. Its folder is empty then.
+    let judged = judge_breaks(&work, &project, &base, Path::new(&patch), &place, &breaks);
+    let _ = fs::remove_dir(&own);
+    let judged = judged?;
     let mut noticed = 0;
     let mut unnoticed = 0;
     let mut not_counted = 0;
@@ -99,6 +96,25 @@ fn judge_breaks(
     Ok(judged)
 }
 
+/// The file of a break inside the copy. An absolute path would replace the folder of the copy,
+/// and `..` or a link would leave it, so the break would land in a real file.
+fn inside(files: &Path, file: &str) -> Result<PathBuf, String> {
+    let unsafe_path = || format!("break names an unsafe path: {file}");
+    let parts = Path::new(file).components();
+    if !{ parts }.all(|part| matches!(part, Component::Normal(_))) {
+        return Err(unsafe_path());
+    }
+    let real = |path: &Path| {
+        path.canonicalize()
+            .map_err(|e| format!("cannot find {file}: {e}"))
+    };
+    let path = real(&files.join(file))?;
+    if !path.starts_with(real(files)?) {
+        return Err(unsafe_path());
+    }
+    Ok(path)
+}
+
 /// Writes one broken line, runs the checks, and always puts the old text back.
 fn one(
     b: &Break,
@@ -108,13 +124,7 @@ fn one(
     tmp: &Path,
     slots: &Slots,
 ) -> Result<Outcome, String> {
-    if b.file
-        .split('/')
-        .any(|part| part == ".." || part.starts_with('/'))
-    {
-        return Err(format!("break names an unsafe path: {}", b.file));
-    }
-    let path = files.join(&b.file);
+    let path = inside(files, &b.file)?;
     let old = fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", b.file))?;
     let broken = breaks::apply(&old, b)?;
     let checked = (|| -> Result<Outcome, String> {
@@ -127,5 +137,33 @@ fn one(
         (Ok(outcome), Ok(())) => Ok(outcome),
         (Err(why), _) => Err(why),
         (Ok(_), Err(why)) => Err(why),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_break_never_leaves_the_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = dir.path().join("copy");
+        fs::create_dir_all(files.join("src")).unwrap();
+        fs::write(files.join("src/a.rs"), "a").unwrap();
+        let outside = dir.path().join("real.rs");
+        fs::write(&outside, "real").unwrap();
+        std::os::unix::fs::symlink(&outside, files.join("src/link.rs")).unwrap();
+        assert!(inside(&files, "src/a.rs").unwrap().ends_with("src/a.rs"));
+        let absolute = outside.display().to_string();
+        for file in [
+            absolute.as_str(),
+            "../real.rs",
+            "src/../../real.rs",
+            "src/link.rs",
+        ] {
+            let why = inside(&files, file).unwrap_err();
+            assert!(why.contains("unsafe path"), "{file}: {why}");
+        }
+        assert!(inside(&files, "src/gone.rs").is_err());
     }
 }

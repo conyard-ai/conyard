@@ -46,7 +46,7 @@ fi
             git(&["init", "-q", "-b", "main"]);
             git(&["add", "-A"]);
             git(&["commit", "-q", "-m", "base"]);
-            let base = s.git_out(&["rev-parse", "HEAD"]);
+            let base = s.git_out(&["rev-parse", "HEAD"]).trim().to_string();
 
             s.write("project/src/lib.rs", PATCHED);
             let patch = s.dir.path().join("changes.patch");
@@ -155,18 +155,8 @@ fi
             fs::read_to_string(s.dir.path().join("project/src/lib.rs")).unwrap(),
             BASE
         );
-        let work = s.home().join("work");
-        if work.exists() {
-            for entry in fs::read_dir(work).unwrap().flatten() {
-                if entry.path().is_dir() {
-                    assert_eq!(
-                        fs::read_dir(entry.path()).unwrap().count(),
-                        0,
-                        "a working folder was left behind"
-                    );
-                }
-            }
-        }
+        let left = fs::read_dir(s.home().join("work")).unwrap().count();
+        assert_eq!(left, 0, "a working folder was left behind");
         let queue = Queue::open_read_only(&s.home()).unwrap();
         assert_eq!(queue.task(1).unwrap().state, State::Review);
     }
