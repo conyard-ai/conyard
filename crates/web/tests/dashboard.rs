@@ -216,7 +216,7 @@ async fn whole_board() {
     let html = board.split_once("\r\n\r\n").unwrap().1;
     let head = &html[html.find("<span class=\"head-counts\">").unwrap()
         ..html.find("<div class=\"board\"").unwrap()];
-    for count in ["1 running", "1 need you", "1 ready for review"] {
+    for count in ["1 running", "1 need you", "1 ready for you"] {
         assert!(head.contains(count), "{head}");
     }
     assert!(html.contains(QUESTION), "{html}");

@@ -35,7 +35,7 @@ fn live_carries_the_head_counts() {
     let html = board::live(&data(2, 3, 1)).unwrap();
     assert!(html.starts_with("<div class=\"view-head\">"), "{html}");
     assert_eq!(html.matches("class=\"head-counts\"").count(), 1);
-    for count in ["2 running", "3 need you", "1 ready for review"] {
+    for count in ["2 running", "3 need you", "1 ready for you"] {
         assert_eq!(html.matches(count).count(), 1, "{count} in {html}");
     }
     assert!(html.contains("<span class=\"tag flag\">3 need you</span>"));
@@ -45,10 +45,10 @@ fn live_carries_the_head_counts() {
 fn head_counts_change_with_the_columns() {
     let first = board::live(&data(2, 3, 1)).unwrap();
     let second = board::live(&data(1, 0, 4)).unwrap();
-    for count in ["1 running", "0 need you", "4 ready for review"] {
+    for count in ["1 running", "0 need you", "4 ready for you"] {
         assert_eq!(second.matches(count).count(), 1, "{count} in {second}");
     }
-    for count in ["2 running", "3 need you", "1 ready for review"] {
+    for count in ["2 running", "3 need you", "1 ready for you"] {
         assert!(!second.contains(count), "{count} in {second}");
     }
     assert!(first.contains("class=\"tag flag\""));
@@ -61,7 +61,7 @@ fn full_page_has_each_count_once() {
     let page = board::page(&data).unwrap();
     assert_eq!(page.matches("class=\"view-head\"").count(), 1);
     assert_eq!(page.matches("class=\"head-counts\"").count(), 1);
-    for count in ["2 running", "3 need you", "1 ready for review"] {
+    for count in ["2 running", "3 need you", "1 ready for you"] {
         assert_eq!(page.matches(count).count(), 1, "{count} in {page}");
     }
     assert!(page.contains(&board::live(&data).unwrap()));

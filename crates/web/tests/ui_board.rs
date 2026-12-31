@@ -121,7 +121,7 @@ fn fixture() -> overview::Overview {
 }
 
 #[test]
-fn seven_columns_in_docs_order_with_counts_and_folded_done() {
+fn eight_columns_in_docs_order_with_counts_and_folded_done() {
     let html = board::page(&fixture()).unwrap();
     let keys = [
         "proposed",

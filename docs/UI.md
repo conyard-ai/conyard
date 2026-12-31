@@ -1,7 +1,7 @@
 # Conyard UI
 
 ## Goal
-When many tasks run, the user sees at a glance what runs, who does it, what needs them, and what is ready for review.
+When many tasks run, the user sees at a glance what runs, who does it, what needs them, and what is ready for them.
 The board is calm and dense, like a control room.
 Amber marks what needs a person.
 Colour is never the only sign.
@@ -46,8 +46,8 @@ Tasks sit in columns by state, ordered by priority (0 runs first), then id.
 | Queued | queued | Waiting to run. Order inside is priority. |
 | In progress | running, checking | An attempt holds a lease. |
 | Needs you | needs_you | One plain question. Always visible, also when empty. |
-| Code review | review (code review waiting) | Checks passed, no approval yet, and the newest commit has not been read by a reviewer. Locked; a worker that only reviews must be enabled. |
-| Ready for you | review | Checks passed, no approval yet, and the code review read the newest commit. At most five pull requests wait. |
+| Code review | review (code review waiting) | Checks passed, no approval yet, and the newest commit has not been read by a reviewer. Locked. Only used while a worker that only reviews is approved and not switched off. |
+| Ready for you | review | Checks passed, no approval yet, and the code review read the newest commit, or there is no reviewer. At most five pull requests wait. |
 | Approved | review (approved) | GitHub shows an approval; ready to merge. Only the user merges. |
 | Done | merged | Rejected and cancelled are folded away. |
 Each column shows its count. Eight columns fit at 1440 px and scroll sideways below 1280 px.
@@ -94,7 +94,7 @@ Every drag has a menu button and a keyboard way.
 | Most cards | Cancel | Yes | Ask queue to cancel; the attempt loses its lease. |
 | Any | In progress | No | Dimmed. Proof and the lease decide. |
 | Any | Code review | No | Dimmed. The code review reads the newest commit. |
-| Any | Ready for you | No | Dimmed. Checks decide. |
+| Any | Ready for you | No | Dimmed. Checks and the code review decide. |
 | Any | Approved | No | Dimmed. GitHub reviews decide. |
 | Any | Done | No | Dimmed. GitHub and the user decide. |
 

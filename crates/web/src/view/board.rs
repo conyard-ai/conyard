@@ -48,7 +48,11 @@ pub fn board(data: &overview::Overview) -> Board {
         .iter()
         .map(|w| (w.name.as_str(), worker::mark(w.own_agent, w.reviews_only)))
         .collect();
-    let has_reviewer = data.workers.iter().any(|w| w.reviews_only);
+    // One that is switched off reads nothing, so no card may wait for it.
+    let has_reviewer = data
+        .workers
+        .iter()
+        .any(|w| w.reviews_only && w.state != "off");
     let mut proposed = Vec::new();
     let mut queued = Vec::new();
     let mut active = Vec::new();
@@ -361,7 +365,7 @@ mod tests {
     }
 
     #[test]
-    fn seven_columns_follow_docs_order() {
+    fn eight_columns_follow_docs_order() {
         let view = board(&overview::Overview {
             cards: Vec::new(),
             workers: Vec::new(),
@@ -551,14 +555,18 @@ mod tests {
         let mut waiting = card(1, queue::State::Review, 1, 10);
         waiting.code_review = Some(queue::CodeReview::Waiting);
         let unknown = card(2, queue::State::Review, 1, 10);
-        let view = board(&overview::Overview {
-            cards: vec![waiting, unknown],
-            workers: vec![reviewer(false)],
-            broken: Vec::new(),
-        });
-        assert_eq!(ids(&view, "code-review"), Vec::<i64>::new());
-        assert_eq!(ids(&view, "review"), [1, 2]);
-        assert_eq!(view.review, 2);
+        let mut off = reviewer(true);
+        off.state = "off";
+        for workers in [vec![reviewer(false)], vec![off]] {
+            let view = board(&overview::Overview {
+                cards: vec![waiting.clone(), unknown.clone()],
+                workers,
+                broken: Vec::new(),
+            });
+            assert_eq!(ids(&view, "code-review"), Vec::<i64>::new());
+            assert_eq!(ids(&view, "review"), [1, 2]);
+            assert_eq!(view.review, 2);
+        }
     }
 
     #[test]
