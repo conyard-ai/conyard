@@ -4,10 +4,7 @@
 //! wording in a source file names a part of that wording, and a heading that
 //! only describes a situation gets `None`.
 
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{fs, path::Path};
 
 /// The headings of the page in their order, each with a fixed part of the
 /// message the code prints, or `None` when the heading describes a situation.
@@ -123,46 +120,41 @@ fn page() -> String {
     fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {path:?}: {e}"))
 }
 
-/// The text of every `*.rs` file below `crates/*/src`.
+/// The program text of every `*.rs` file below `crates/*/src`.
 fn sources() -> Vec<String> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut out = Vec::new();
-    for entry in folders(&root.join("crates")) {
-        rust_files(&entry.join("src"), &mut out);
+    for entry in fs::read_dir(root).unwrap() {
+        rust_files(&entry.unwrap().path().join("src"), &mut out);
     }
     out
 }
 
-/// The folders of one folder, in order.
-fn folders(dir: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            out.push(path);
-        }
-    }
-    out
-}
-
-/// Reads every Rust file below `dir` and everything under it.
 fn rust_files(dir: &Path, out: &mut Vec<String>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
+    for path in entries.map(|entry| entry.unwrap().path()) {
+        let name = path.file_stem().unwrap_or_default();
+        if name == "tests" {
+            continue;
+        } else if path.is_dir() {
             rust_files(&path, out);
         } else if path.extension().is_some_and(|ext| ext == "rs") {
-            let text =
-                fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {path:?}: {e}"));
-            out.push(text);
+            out.push(program(&fs::read_to_string(&path).unwrap()));
         }
     }
+}
+
+/// A source file without its comment lines and its tests: both can keep words that the
+/// program no longer prints.
+fn program(text: &str) -> String {
+    let end = text.find("#[cfg(test)]\nmod tests {").unwrap_or(text.len());
+    let lines = text[..end].lines();
+    let code: Vec<&str> = lines
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect();
+    code.join("\n")
 }
 
 /// The headings of the page are exactly the headings of the list.
