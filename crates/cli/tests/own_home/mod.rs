@@ -7,7 +7,9 @@ fn own_git(cmd: &mut Command) {
     // Removing everything would also remove PATH. Then the standard library forks, and on
     // macOS it sometimes kills the child of a program with several threads before it starts.
     for (name, _) in std::env::vars_os() {
-        if name.to_string_lossy().starts_with("GIT_") {
+        let text = name.to_string_lossy();
+        // Git also finds a list of ignored files through XDG_CONFIG_HOME.
+        if text.starts_with("GIT_") || text.starts_with("XDG_") {
             cmd.env_remove(name);
         }
     }

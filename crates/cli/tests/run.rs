@@ -300,6 +300,7 @@ mod needs_lock {
                 }
             });
             let out = own_home::conyard(s.dir.path())
+                .env("CONYARD_HOME", s.dir.path().join("home"))
                 .args(["run", "../task.toml", "--worker", "fake"])
                 .current_dir(s.dir.path().join("project"))
                 .env(keystore::FILE_ENV, &file)
@@ -739,6 +740,7 @@ mod needs_lock {
     /// Starts `conyard work`, waits until its agent runs, and returns it.
     fn start_work(s: &Setup) -> std::process::Child {
         let child = own_home::conyard(s.dir.path())
+            .env("CONYARD_HOME", s.dir.path().join("home"))
             .arg("work")
             .current_dir(s.dir.path().join("project"))
             .stdout(std::process::Stdio::null())
@@ -871,6 +873,7 @@ mod needs_lock {
 
         fs::remove_dir_all(s.dir.path().join("home/runs/1/1")).unwrap();
         let mut child = own_home::conyard(s.dir.path())
+            .env("CONYARD_HOME", s.dir.path().join("home"))
             .arg("work")
             .current_dir(s.dir.path().join("project"))
             .stdout(std::process::Stdio::null())
@@ -939,6 +942,7 @@ esac
         );
         let conyard = |args: &[&str]| {
             let out = own_home::conyard(s.dir.path())
+                .env("CONYARD_HOME", s.dir.path().join("home"))
                 .args(args)
                 .current_dir(s.dir.path().join("project"))
                 .env("PATH", &path)
@@ -1001,6 +1005,7 @@ esac
         let conyard = |args: &[&str]| {
             text(
                 &own_home::conyard(s.dir.path())
+                    .env("CONYARD_HOME", s.dir.path().join("home"))
                     .args(args)
                     .current_dir(s.dir.path().join("project"))
                     .env("PATH", &path)
@@ -1058,6 +1063,7 @@ esac
         );
         let conyard = |args: &[&str]| {
             own_home::conyard(s.dir.path())
+                .env("CONYARD_HOME", s.dir.path().join("home"))
                 .args(args)
                 .current_dir(s.dir.path().join("project"))
                 .output()
@@ -1148,6 +1154,7 @@ esac
             ),
         );
         let out = own_home::conyard(s.dir.path())
+            .env("CONYARD_HOME", s.dir.path().join("home"))
             .args(["review", "7", "--worker", "reader"])
             .current_dir(s.dir.path().join("project"))
             .env("PATH", &path)
@@ -1196,6 +1203,7 @@ esac
         let (s, path) = with_pull_request();
         let review = || {
             let out = own_home::conyard(s.dir.path())
+                .env("CONYARD_HOME", s.dir.path().join("home"))
                 .arg("review")
                 .current_dir(s.dir.path().join("project"))
                 .env("PATH", &path)
