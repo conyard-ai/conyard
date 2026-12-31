@@ -671,7 +671,7 @@ fn a_postponed_queued_card_shows_why_it_waits_and_when_it_goes_on() {
         .unwrap()
         .unwrap();
     let until = 14 * 3600 + 32 * 60;
-    q.postpone(&claim, "Connection lost", until, None, None, None)
+    q.postpone(&claim, "Connection lost", until, None, None, None, true)
         .unwrap();
     drop(q);
 
