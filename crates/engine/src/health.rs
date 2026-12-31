@@ -4,7 +4,7 @@
 use crate::{
     limits::Limits,
     overview, process,
-    queue::{MAX_WAITING, Queue, State},
+    queue::{CodeReview, MAX_WAITING, Queue, State},
     services,
     settings::Settings,
     story, work,
@@ -95,12 +95,19 @@ pub struct Task {
     pub pull_request: Option<String>,
     /// Seconds since the result was proven.
     pub proven: Option<u64>,
+    /// The worker the task asks for, or None for any.
+    pub worker: Option<String>,
+    /// Its pull request has code that waits for a code review.
+    pub waits_for_review: bool,
 }
 
 /// Everything the rules need. A `None` fact could not be checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Facts {
     pub programs: Vec<Program>,
+    /// Programs that ended by themselves, as `services::ended` remembers them. For these only
+    /// kind and worker count, not `since`.
+    pub ended: Vec<Program>,
     pub workers: Vec<Worker>,
     pub tasks: Vec<Task>,
     pub free_bytes: Option<u64>,
@@ -144,6 +151,14 @@ fn uptime(now: i64, since: i64) -> String {
 }
 fn minutes(s: u64) -> String {
     format!("{} min", s / 60)
+}
+/// "1 task waits" for one, `many` for more.
+fn many(n: usize, one: &str, many: &str) -> String {
+    if n == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{n} {many}")
+    }
 }
 fn start_command(w: &Worker) -> String {
     if w.reviews_only {
@@ -195,6 +210,12 @@ pub fn lines(facts: &Facts) -> Vec<Line> {
     if facts.workers.is_empty() && !facts.unread.contains(&WORKERS) {
         out.push(problem("No worker is approved", "Run: conyard setup"));
     }
+    let queued: Vec<&Task> = (facts.tasks.iter())
+        .filter(|t| t.state == State::Queued)
+        .collect();
+    let review_waiting = facts.tasks.iter().filter(|t| t.waits_for_review).count();
+    // Rule (1) gives one line for all workers, so it counts them instead of naming them.
+    let (mut idle_work, mut idle_review) = (0, 0);
     for w in &facts.workers {
         if w.off || w.resting {
             continue;
@@ -205,16 +226,56 @@ pub fn lines(facts: &Facts) -> Vec<Line> {
         } else {
             Kind::Work
         };
-        let served = (programs.iter())
-            .any(|p| p.kind == kind && p.worker.as_deref().is_none_or(|name| name == w.name));
-        if !served {
-            out.push(problem(
-                format!("Worker {} is not running", w.name),
-                start_command(w),
-            ));
-        } else {
-            out.push(fine(format!("Worker {} is running", w.name)));
+        let name = w.name.as_str();
+        let served = |p: &Program| p.kind == kind && p.worker.as_deref().is_none_or(|n| n == name);
+        if programs.iter().any(served) {
+            out.push(fine(format!("Worker {name} is running")));
+            continue;
         }
+        // A worker that does not run is a problem only when somebody misses it.
+        let waiting = if w.reviews_only {
+            review_waiting
+        } else {
+            queued.len()
+        };
+        if waiting > 0 && !programs.iter().any(|p| p.kind == kind) {
+            if w.reviews_only {
+                idle_review += 1
+            } else {
+                idle_work += 1
+            }
+        } else if let Some(t) = (queued.iter())
+            .filter(|t| t.worker.as_deref() == Some(name))
+            .min_by_key(|t| t.id)
+        {
+            let what = format!(
+                "Task {} waits for worker {name}, which is not running",
+                t.id
+            );
+            out.push(problem(what, start_command(w)));
+        } else if (facts.ended.iter()).any(|p| p.kind == kind && p.worker.as_deref() == Some(name))
+        {
+            let what = format!("Worker {name} ended by itself");
+            out.push(problem(what, start_command(w)));
+        } else {
+            out.push(fine(format!(
+                "Worker {name} is not running, and no task needs it"
+            )));
+        }
+    }
+    if idle_work > 0 {
+        let what = many(queued.len(), "task waits", "tasks wait");
+        let line = format!("{what}, and no worker for tasks is running");
+        out.push(problem(line, "Run: conyard work --watch"));
+    }
+    if idle_review > 0 {
+        let what = many(
+            review_waiting,
+            "pull request waits for a code review",
+            "pull requests wait for a code review",
+        );
+        let line = format!("{what}, and no reviewer is running");
+        out.push(problem(line, "Run: conyard review --watch"));
     }
 
     let open: Vec<_> = facts
@@ -387,8 +448,10 @@ fn gather_with(conyard_home: &Path, started: impl Fn(u32) -> Option<String>) -> 
     if !readable && !new {
         unread.push("The tasks");
     }
+    // The running programs are read first: that notes the ones that just ended.
     Facts {
         programs: programs(conyard_home, now, &started),
+        ended: ended_programs(conyard_home, now),
         workers,
         tasks: tasks(conyard_home, now),
         free_bytes: disk(conyard_home),
@@ -407,12 +470,7 @@ fn programs(
     services::read(conyard_home, started)
         .into_iter()
         .filter_map(|s| {
-            let kind = match s.kind.as_str() {
-                services::WEB => Kind::Web,
-                services::WORK => Kind::Work,
-                services::REVIEW => Kind::Review,
-                _ => return None,
-            };
+            let kind = kind_of(&s.kind)?;
             // Its file was written when it started. The recorded start is text in local time.
             let since = fs::metadata(services::file(conyard_home, s.pid))
                 .ok()
@@ -423,6 +481,28 @@ fn programs(
                 kind,
                 worker: s.worker,
                 since,
+            })
+        })
+        .collect()
+}
+
+fn kind_of(kind: &str) -> Option<Kind> {
+    match kind {
+        services::WEB => Some(Kind::Web),
+        services::WORK => Some(Kind::Work),
+        services::REVIEW => Some(Kind::Review),
+        _ => None,
+    }
+}
+
+/// The programs that ended by themselves. A `since` means nothing for them.
+fn ended_programs(conyard_home: &Path, now: i64) -> Vec<Program> {
+    (services::ended(conyard_home).into_iter())
+        .filter_map(|s| {
+            Some(Program {
+                kind: kind_of(&s.kind)?,
+                worker: s.worker,
+                since: now,
             })
         })
         .collect()
@@ -463,18 +543,25 @@ fn tasks(conyard_home: &Path, now: i64) -> Vec<Task> {
     };
     view.cards
         .into_iter()
-        .map(|card| Task {
-            id: card.id,
-            state: card.state,
-            reason: card.reason,
-            sign_of_life: work::newest_run(conyard_home, card.id)
-                .and_then(|dir| fs::metadata(dir.join("events.jsonl")).ok())
-                .and_then(|m| m.modified().ok())
-                .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_secs())
-                .map(|at| now.saturating_sub(at as i64).max(0) as u64),
-            pull_request: card.pull_request,
-            proven: u64::try_from(now.saturating_sub(card.changed_at)).ok(),
+        .map(|card| {
+            // Code that waits for a review needs a pull request to be read.
+            let waits_for_review =
+                card.pull_request.is_some() && card.code_review == Some(CodeReview::Waiting);
+            Task {
+                id: card.id,
+                state: card.state,
+                reason: card.reason,
+                sign_of_life: work::newest_run(conyard_home, card.id)
+                    .and_then(|dir| fs::metadata(dir.join("events.jsonl")).ok())
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs())
+                    .map(|at| now.saturating_sub(at as i64).max(0) as u64),
+                pull_request: card.pull_request,
+                proven: u64::try_from(now.saturating_sub(card.changed_at)).ok(),
+                worker: card.worker,
+                waits_for_review,
+            }
         })
         .collect()
 }
@@ -556,6 +643,7 @@ mod tests {
     fn facts() -> Facts {
         Facts {
             programs: vec![program(Kind::Web, None)],
+            ended: vec![],
             // Switched off, so it needs no program and gets no line.
             workers: vec![Worker {
                 off: true,
@@ -591,6 +679,8 @@ mod tests {
             sign_of_life: None,
             pull_request: None,
             proven: None,
+            worker: None,
+            waits_for_review: false,
         }
     }
     fn find<'a>(got: &'a [Line], needle: &str) -> Option<&'a Line> {
@@ -639,17 +729,12 @@ mod tests {
     }
 
     #[test]
-    fn an_active_worker_without_a_program_is_a_problem_that_names_it() {
+    fn a_worker_is_running_only_with_a_program() {
         let mut f = facts();
         f.workers.push(worker("fast"));
-        check(
-            &lines(&f),
-            "Worker fast",
-            Mark::Problem,
-            Some("Run: conyard work --watch --only fast"),
-        );
+        check(&lines(&f), "Worker fast is not running", Mark::Fine, None);
         f.programs.push(program(Kind::Work, Some("fast")));
-        check(&lines(&f), "Worker fast", Mark::Fine, None);
+        check(&lines(&f), "Worker fast is running", Mark::Fine, None);
     }
 
     #[test]
@@ -660,7 +745,9 @@ mod tests {
         let mut resting = worker("rest");
         resting.resting = true;
         f.workers.extend([off, resting]);
-        assert!(lines(&f).iter().all(|l| l.mark == Mark::Fine));
+        let got = lines(&f);
+        assert!(got.iter().all(|l| l.mark == Mark::Fine));
+        assert!(find(&got, "is not running").is_none());
     }
 
     #[test]
@@ -669,21 +756,12 @@ mod tests {
         let mut direct = worker("reviewer");
         direct.reviews_only = true;
         f.workers.push(direct);
-        check(
-            &lines(&f),
-            "Worker reviewer",
-            Mark::Problem,
-            Some("Run: conyard review --watch --worker reviewer"),
-        );
+        let missing = "Worker reviewer is not running";
+        check(&lines(&f), missing, Mark::Fine, None);
         f.programs.push(program(Kind::Work, Some("reviewer")));
-        check(
-            &lines(&f),
-            "Worker reviewer",
-            Mark::Problem,
-            Some("Run: conyard review --watch --worker reviewer"),
-        );
+        check(&lines(&f), missing, Mark::Fine, None);
         f.programs.push(program(Kind::Review, Some("reviewer")));
-        check(&lines(&f), "Worker reviewer", Mark::Fine, None);
+        check(&lines(&f), "Worker reviewer is running", Mark::Fine, None);
     }
 
     #[test]
@@ -694,11 +772,134 @@ mod tests {
         f.workers.extend([worker("a"), worker("b"), reviewer]);
         f.programs.push(program(Kind::Work, None));
         let got = lines(&f);
-        check(&got, "Worker a", Mark::Fine, None);
-        check(&got, "Worker b", Mark::Fine, None);
-        assert_eq!(find(&got, "Worker reviewer").unwrap().mark, Mark::Problem);
+        check(&got, "Worker a is running", Mark::Fine, None);
+        check(&got, "Worker b is running", Mark::Fine, None);
+        check(&got, "Worker reviewer is not running", Mark::Fine, None);
         f.programs.push(program(Kind::Review, None));
-        check(&lines(&f), "Worker reviewer", Mark::Fine, None);
+        check(&lines(&f), "Worker reviewer is running", Mark::Fine, None);
+    }
+
+    #[test]
+    fn waiting_tasks_without_a_worker_program_make_one_problem() {
+        // Also with nothing ended: after a restart the tasks still need a worker.
+        let mut f = facts();
+        f.workers.extend([worker("a"), worker("b")]);
+        f.tasks
+            .extend([task(1, State::Queued), task(2, State::Queued)]);
+        let got = lines(&f);
+        check(
+            &got,
+            "2 tasks wait, and no worker for tasks is running",
+            Mark::Problem,
+            Some("Run: conyard work --watch"),
+        );
+        assert_eq!(
+            got.iter()
+                .filter(|l| l.what.contains("no worker for"))
+                .count(),
+            1
+        );
+        assert!(find(&got, "ended by itself").is_none());
+
+        let mut f = facts();
+        let mut reader = worker("reader");
+        reader.reviews_only = true;
+        let mut reader2 = worker("reader2");
+        reader2.reviews_only = true;
+        f.workers.extend([reader, reader2]);
+        let mut t = task(3, State::Review);
+        t.pull_request = Some("https://github.com/o/r/pull/1".into());
+        t.waits_for_review = true;
+        f.tasks.push(t);
+        let got = lines(&f);
+        check(
+            &got,
+            "1 pull request waits for a code review, and no reviewer is running",
+            Mark::Problem,
+            Some("Run: conyard review --watch"),
+        );
+        assert_eq!(
+            got.iter()
+                .filter(|l| l.what.contains("no reviewer"))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn no_program_for_tasks_wins_over_a_named_task_and_an_ended_program() {
+        let mut f = facts();
+        f.workers.extend([worker("a"), worker("b")]);
+        f.ended.push(program(Kind::Work, Some("a")));
+        let mut t = task(5, State::Queued);
+        t.worker = Some("b".into());
+        f.tasks.push(t);
+        let got = lines(&f);
+        check(
+            &got,
+            "1 task waits, and no worker for tasks is running",
+            Mark::Problem,
+            Some("Run: conyard work --watch"),
+        );
+        assert!(find(&got, "ended by itself").is_none());
+        assert!(find(&got, "Task 5 waits for worker").is_none());
+    }
+
+    #[test]
+    fn a_queued_task_names_the_worker_that_is_not_running() {
+        let mut f = facts();
+        f.workers.extend([worker("fast"), worker("other")]);
+        f.programs.push(program(Kind::Work, Some("other")));
+        for id in [7, 3] {
+            let mut t = task(id, State::Queued);
+            t.worker = Some("fast".into());
+            f.tasks.push(t);
+        }
+        let got = lines(&f);
+        check(
+            &got,
+            "Task 3 waits for worker fast, which is not running",
+            Mark::Problem,
+            Some("Run: conyard work --watch --only fast"),
+        );
+        assert!(find(&got, "Task 7 waits").is_none());
+    }
+
+    #[test]
+    fn a_worker_whose_program_ended_by_itself_is_named() {
+        let mut f = facts();
+        f.workers.push(worker("fast"));
+        f.ended.push(program(Kind::Work, Some("fast")));
+        // An end of a worker that is not in the settings, and of the board, gives no line.
+        f.ended.push(program(Kind::Work, Some("gone")));
+        f.ended.push(program(Kind::Web, None));
+        // A reviewer of the same name is another program.
+        f.workers.push(worker("calm"));
+        f.ended.push(program(Kind::Review, Some("calm")));
+        let got = lines(&f);
+        check(
+            &got,
+            "Worker fast ended by itself",
+            Mark::Problem,
+            Some("Run: conyard work --watch --only fast"),
+        );
+        assert!(find(&got, "gone").is_none());
+        check(&got, "Worker calm is not running", Mark::Fine, None);
+        assert_eq!(got.iter().filter(|l| l.what.contains("(web)")).count(), 1);
+    }
+
+    #[test]
+    fn a_worker_that_nobody_misses_leaves_all_well() {
+        let mut f = facts();
+        f.workers.push(worker("fast"));
+        let got = lines(&f);
+        check(
+            &got,
+            "Worker fast is not running, and no task needs it",
+            Mark::Fine,
+            None,
+        );
+        assert_eq!(top(&got), fine("All is well"));
     }
 
     #[test]
