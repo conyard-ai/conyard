@@ -1232,7 +1232,8 @@ fn broken_main_branches_are_shown_above_the_columns_on_page_and_live() {
         )
     );
     assert!(one.find("broken-base").unwrap() < one.find("data-column=\"proposed\"").unwrap());
-    assert!(one.contains(&board::live(&data).unwrap()));
+    let live = board::live(&data).unwrap();
+    assert!(live.contains("demo-shop fails its checks") && one.contains(&live));
 
     data.broken
         .push("The main branch of <repo> fails its checks at 9999aaaa: cargo test failed".into());

@@ -135,16 +135,17 @@ pub fn read(conyard_home: &Path) -> Result<Overview, String> {
 fn broken_line(broken: &queue::Broken) -> String {
     let name = broken.project.rsplit('/').next().unwrap_or(&broken.project);
     let commit: String = broken.commit.chars().take(8).collect();
-    let last = broken
-        .why
-        .lines()
-        .rev()
+    // The output of a check may hold colours and signs that turn a line around.
+    let last: String = (broken.why.lines().rev())
+        .map(crate::story::plain)
         .find(|line| !line.trim().is_empty())
         .unwrap_or_default()
-        .trim();
-    let text = format!("The main branch of {name} fails its checks at {commit}: {last}");
-    // The output of a check may hold colours and other signs for a terminal.
-    text.chars().filter(|c| !c.is_control()).take(160).collect()
+        .trim()
+        .chars()
+        .filter(|c| !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        .take(160)
+        .collect();
+    format!("The main branch of {name} fails its checks at {commit}: {last}")
 }
 
 /// Source keys of merged github issues, grouped by their project path.
@@ -1241,15 +1242,13 @@ mod tests {
         q.set_broken(
             "/projects/demo-shop",
             "abcdef1234567890",
-            &format!("head\n{}", "x".repeat(300)),
+            &format!("head\n\u{1b}[31m\u{202e}{}\u{1b}[0m", "x".repeat(300)),
         )
         .unwrap();
+        let long = &read(home.path()).unwrap().broken[0];
         assert!(
-            read(home.path())
-                .unwrap()
-                .broken
-                .iter()
-                .all(|l| l.chars().count() <= 160)
+            long.ends_with(&format!("abcdef12: {}", "x".repeat(160))),
+            "{long}"
         );
     }
 }
