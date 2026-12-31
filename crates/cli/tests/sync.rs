@@ -112,9 +112,23 @@ fn project_with_origin(dir: &Path, name: &str) -> (PathBuf, String) {
     (project.canonicalize().unwrap(), newest)
 }
 
+/// The program with an empty home folder. It gives `git` that folder but no other settings from
+/// outside (`PASSED_ON` in process.rs), and inside
+/// the lock of the checks nobody can read the git settings of the person.
+fn conyard() -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_conyard"));
+    cmd.env("HOME", env!("CARGO_TARGET_TMPDIR"));
+    cmd
+}
+
 fn git(dir: &Path, args: &[&str]) -> String {
     let mut cmd = Command::new("git");
-    cmd.args(args).current_dir(dir);
+    cmd.args(args)
+        .current_dir(dir)
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("HOME", env!("CARGO_TARGET_TMPDIR"));
     for (k, v) in [
         ("GIT_AUTHOR_NAME", "Test"),
         ("GIT_AUTHOR_EMAIL", "test@example.test"),
@@ -150,7 +164,7 @@ fn a_broken_first_pull_request_does_not_stop_the_second() {
     fs::write(&gh, GH).unwrap();
     fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-    let out = Command::new(env!("CARGO_BIN_EXE_conyard"))
+    let out = conyard()
         .arg("sync")
         .current_dir(&project)
         .env("CONYARD_HOME", &home)
@@ -210,7 +224,7 @@ fn a_completed_issue_frees_the_task_that_waited_for_it() {
     let log = dir.path().join("gh.log");
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     let sync = || {
-        let out = Command::new(env!("CARGO_BIN_EXE_conyard"))
+        let out = conyard()
             .arg("sync")
             .current_dir(&project)
             .env("CONYARD_HOME", &home)
@@ -304,7 +318,7 @@ fn sync_records_our_review_of_the_newest_commit() {
     fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
     let log = dir.path().join("gh.log");
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-    let out = Command::new(env!("CARGO_BIN_EXE_conyard"))
+    let out = conyard()
         .arg("sync")
         .current_dir(&project)
         .env("CONYARD_HOME", &home)
@@ -354,7 +368,7 @@ fn failing_sync(dir: &Path, project: &Path, gh_text: &str) -> String {
     fs::write(&gh, gh_text).unwrap();
     fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-    let out = Command::new(env!("CARGO_BIN_EXE_conyard"))
+    let out = conyard()
         .arg("sync")
         .current_dir(project)
         .env("CONYARD_HOME", dir.join("home"))
@@ -445,7 +459,7 @@ fn an_issue_is_not_done_before_its_code_could_be_fetched() {
 
     // Without `origin` the task starts from the project's own main branch, so it need not wait.
     git(&project, &["remote", "remove", "origin"]);
-    let out = Command::new(env!("CARGO_BIN_EXE_conyard"))
+    let out = conyard()
         .arg("sync")
         .current_dir(&project)
         .env("CONYARD_HOME", dir.path().join("home"))
