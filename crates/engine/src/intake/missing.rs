@@ -354,10 +354,12 @@ fn builds(line: &str, name: &str) -> bool {
             after = rest;
         }
         let after = after.trim_start_matches([' ', '\t']);
-        // An odd number of quotes before it: it stands in a text.
-        let is_code = !before.contains("//")
-            && !before.contains("/*")
-            && before.matches('"').count() % 2 == 0;
+        // An odd number of quotes before a place: it stands in a text.
+        let in_text = |at: usize| before[..at].matches('"').count() % 2 == 1;
+        let in_comment = ["//", "/*"]
+            .iter()
+            .any(|sign| before.match_indices(sign).any(|(at, _)| !in_text(at)));
+        let is_code = !in_comment && !in_text(before.len());
         let ends = before.trim_end();
         // Its definition, the block of an `impl`, and the type that a function returns.
         let defines = ends.ends_with("->")
@@ -644,6 +646,7 @@ mod tests {
                 ("src/i.rs", "fn f(a: impl Fn()) { WidgetKind { x: 1 }; }"),
                 ("src/j.rs", "impl<T> WidgetKind { }"),
                 ("src/k.rs", "let x = 1; // WidgetKind { x: 1 }"),
+                ("src/n.rs", "f(\"https://a.test\", WidgetKind { x: 1 });"),
                 ("src/m.rs", "let s = \"WidgetKind { x: 1 }\";"),
                 ("src/l.rs", "let w = WidgetKind::<u8> { x: 1 };"),
             ],
@@ -653,7 +656,8 @@ mod tests {
             vec![want_built(
                 "WidgetKind",
                 &[
-                    "src/a.rs", "src/f.rs", "src/g.rs", "src/h.rs", "src/i.rs", "src/l.rs"
+                    "src/a.rs", "src/f.rs", "src/g.rs", "src/h.rs", "src/i.rs", "src/n.rs",
+                    "src/l.rs"
                 ],
                 0
             )]
