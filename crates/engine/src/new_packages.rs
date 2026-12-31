@@ -111,6 +111,21 @@ fn name(line: &str) -> &str {
     &line[..end]
 }
 
+/// What identifies a requirement from an address or a folder: the name in `#egg=`, or else
+/// the place itself. Options and markers after it are left out.
+fn place(line: &str) -> String {
+    let place = line.split(" --").next().unwrap_or(line);
+    let place = place.split(" ;").next().unwrap_or(place).trim();
+    let egg = place.split_once('#').and_then(|(_, fragment)| {
+        let mut parts = fragment.split('&');
+        parts.find_map(|part| part.strip_prefix("egg="))
+    });
+    match egg.map(name) {
+        Some(egg) if !egg.is_empty() => norm(egg),
+        _ => place.into(),
+    }
+}
+
 /// One requirement line: its identifying name and whether it comes from elsewhere.
 fn entry(line: &str) -> Option<(String, bool)> {
     let l = line.split(" #").next().unwrap_or(line).trim();
@@ -119,7 +134,7 @@ fn entry(line: &str) -> Option<(String, bool)> {
         if let Some(rest) = l.strip_prefix(flag)
             && rest.starts_with([' ', '\t', '='])
         {
-            return Some((rest[1..].trim().into(), true));
+            return Some((place(rest[1..].trim()), true));
         }
     }
     if l.is_empty() || l.starts_with('#') || l.starts_with('-') {
@@ -127,7 +142,7 @@ fn entry(line: &str) -> Option<(String, bool)> {
     }
     let places = ["git+", "http://", "https://", "file:", "./", "../", "/"];
     if places.iter().any(|p| l.starts_with(p)) {
-        return Some((l.into(), true));
+        return Some((place(l), true));
     }
     let requirement = l.split(';').next().unwrap_or(l);
     Some((norm(name(l)), requirement.contains('@')))
@@ -271,6 +286,15 @@ mod tests {
         let got = requirements("A_B\n", new).unwrap();
         assert_eq!(got.registry, ["foo", "httpx"]);
         assert_eq!(got.elsewhere, ["../next", "./local", "near"]);
+    }
+
+    #[test]
+    fn requirements_from_an_address_are_known_by_name_without_options() {
+        let new = "-e git+https://example.invalid/r.git@v1#subdirectory=a&egg=My_Pkg[x]\n\
+                   ./local --hash=sha256:2\n";
+        let got = requirements("./local --hash=sha256:1\n", new).unwrap();
+        assert!(got.registry.is_empty());
+        assert_eq!(got.elsewhere, ["my-pkg"]);
     }
 
     #[test]
