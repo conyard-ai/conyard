@@ -8,11 +8,11 @@ from pathlib import Path
 
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 TOKEN = re.compile(r"::|\{|\}|,|\*|[A-Za-z_][A-Za-z0-9_]*")
-ROOT = re.compile(r"(?<![A-Za-z0-9_:])(crate|super|conyard_[A-Za-z_][A-Za-z0-9_]*)(?=\s*::)")
+ROOT = re.compile(r"(?<![A-Za-z0-9_:])(crate|super|self|conyard_[A-Za-z_][A-Za-z0-9_]*)(?=\s*::)")
 SHORT = re.compile(r"(?<![A-Za-z0-9_:.])([a-z_][A-Za-z0-9_]*)((?:\s*::\s*[A-Za-z_][A-Za-z0-9_]*)+)")
 CHAIN = re.compile(r"\s*::\s*([A-Za-z_][A-Za-z0-9_]*)")
 USE = re.compile(r"\buse\b")
-CFG_TEST = re.compile(r"#\[cfg\([^]]*\btest\b[^]]*\)\]")
+CFG_TEST = re.compile(r"#\[cfg\((?![^]]*\bnot\b)[^]]*\btest\b[^]]*\)\]")
 SENTENCE = re.compile(r'[.!?](?=["\')\]]*(?:\s|$))')
 RAW_STRING = re.compile(r'(?:[bc]?r|r[bc])(#*)"')
 PLAIN_STRING = re.compile(r'[bc]?"')
@@ -103,10 +103,10 @@ def purpose_of(text):
     for s in map(str.strip, text.splitlines()):
         if s.startswith("//!"):
             lines.append(s[3:].strip())
-        elif s and lines:
+        elif lines:
             break
-        else:
-            lines.append("")
+        elif s and not s.startswith(("//", "#![")):
+            break
     text = re.sub(r"\s+", " ", " ".join(lines)).strip()
     m = SENTENCE.search(text)
     return text[: m.end()].strip() if m else text
@@ -118,6 +118,8 @@ def root(word, source, crates):
         return (source[0],)
     if word == "super":
         return source[:-1]
+    if word == "self":
+        return source
     if word.startswith("conyard_") and word[8:] in crates and word[8:] != source[0]:
         return (word[8:],)
     return None
@@ -162,7 +164,7 @@ def candidates(code, source, crates, children):
         while j < len(code) and code[j].isspace():
             j += 1
         w = IDENT.match(code, j)
-        if w and (w.group() in ("crate", "super") or
+        if w and (w.group() in ("crate", "super", "self") or
                   (w.group().startswith("conyard_") and root(w.group(), source, crates))):
             k = use_end(code, j)
             toks = TOKEN.findall(code[j:k])
@@ -186,14 +188,10 @@ def candidates(code, source, crates, children):
         while cm := CHAIN.match(rest, j):
             chain.append(cm.group(1))
             j = cm.end()
-        k = j
-        while k < len(rest) and rest[k].isspace():
-            k += 1
-        if rest[k : k + 1] not in ("{", "*"):
-            segs = list(base)
-            for part in chain:
-                segs = segs[:-1] if part == "super" else segs if part == "self" else segs + [part]
-            found.append(tuple(segs))
+        segs = list(base)
+        for part in chain:
+            segs = segs[:-1] if part == "super" else segs if part == "self" else segs + [part]
+        found.append(tuple(segs))
     return found
 
 

@@ -31,7 +31,11 @@ fn small_project() -> tempfile::TempDir {
         "//! The engine: runs tasks. It owns the queue.\npub mod a;\npub mod b;\npub mod queue;\npub mod unused;\npub mod work;\n",
     );
     write(dir.path(), "crates/engine/src/a.rs", "//! Module a.\n");
-    write(dir.path(), "crates/engine/src/b.rs", "//! Module b.\n");
+    write(
+        dir.path(),
+        "crates/engine/src/b.rs",
+        "//! Module b.\npub mod c;\n",
+    );
     write(dir.path(), "crates/engine/src/b/c.rs", "//! Module c.\n");
     write(
         dir.path(),
@@ -41,7 +45,7 @@ fn small_project() -> tempfile::TempDir {
     write(
         dir.path(),
         "crates/engine/src/unused.rs",
-        "//! Never used.\n",
+        "// A licence.\n// Two lines.\n#![allow(dead_code)]\n//! Never used.\n",
     );
     write(
         dir.path(),
@@ -56,12 +60,15 @@ crate::queue::push();
 /* crate::unused::never(); */
 let s = "crate::unused::never()";
 let r = r#"crate::unused::never()"#;
+#[cfg(not(test))]
+fn open() -> crate::real::Open { crate::real::Open { a: 1 } }
 #[cfg(test)]
 mod tests {
     use crate::unused;
 }
 "##,
     );
+    write(dir.path(), "crates/engine/src/real.rs", "//! Real.\n");
     write(
         dir.path(),
         "crates/cli/src/main.rs",
@@ -105,7 +112,13 @@ fn a_small_project_maps_modules_and_ignores_comments_strings_and_tests() {
     );
     assert_eq!(
         field(&data, "engine::work", "uses"),
-        ["engine::a", "engine::b", "engine::b::c", "engine::queue"]
+        [
+            "engine::a",
+            "engine::b",
+            "engine::b::c",
+            "engine::queue",
+            "engine::real"
+        ]
     );
     assert_eq!(
         field(&data, "engine::queue", "used_by"),
@@ -119,6 +132,7 @@ fn a_small_project_maps_modules_and_ignores_comments_strings_and_tests() {
         ["cli", "engine::work"]
     );
     assert!(field(&data, "engine::unused", "used_by").is_empty());
+    assert_eq!(purpose(&data, "engine::unused"), "Never used.");
     assert_eq!(
         list(&data, "  \"unused\": ["),
         ["engine::unused", "engine::work"]
