@@ -4,6 +4,7 @@
   replay.py pick 41 46 ...        write down the tasks, once, before the first run
   replay.py run --worker NAME     run each task --times times, each in a Conyard of its own
   replay.py report                show what was measured
+  replay.py report --compare A B   compare two rounds on their common tasks
 
 Nothing here touches the real queue: it is only read, and each run has its own copy of the
 project and its own Conyard folder. No pull request is made. All results stay on this computer.
@@ -189,7 +190,50 @@ def report(_):
             print(f"{'':24} {len(all_runs) - len(good)} runs could not start and are left out")
 
 
+def compare(args):
+    """Two rounds, weighted by task: every task counts once for each label."""
+    a, b = args.compare
+    by_label = {a: [], b: []}
+    for row in rows():
+        if row["label"] in by_label:
+            by_label[row["label"]].append(row)
+    good = {label: [r for r in all_runs if not r.get("broken")] for label, all_runs in by_label.items()}
+    started = {label: {r["task"] for r in good_runs} for label, good_runs in good.items()}
+    common = sorted(started[a] & started[b])
+    fields = ("first_try", "proven", "seconds", "tokens_in", "tokens_cached", "tokens_out", "calls")
+
+    print(f"compare {a} {b}")
+    print(
+        f"{'label':16} {'tasks':>5} {'runs':>4} {'first':>5} {'proven':>6} {'seconds':>8}"
+        f" {'tokens_in':>9} {'tokens_cached':>13} {'tokens_out':>10} {'calls':>5}"
+    )
+    for label in (a, b):
+        runs = [r for r in good[label] if r["task"] in common]
+        # Average a task's runs first, then the tasks, so a task ran more often gains no weight.
+        per_task = []
+        for task in common:
+            task_runs = [r for r in runs if r["task"] == task]
+            per_task.append({f: sum(r.get(f, 0) for r in task_runs) / len(task_runs) for f in fields})
+        mean = {f: sum(t[f] for t in per_task) / len(common) if common else 0 for f in fields}
+        print(
+            f"{label:16} {len(common):5} {len(runs):4} {mean['first_try'] * len(common):5.1f}"
+            f" {mean['proven'] * len(common):6.1f} {mean['seconds']:8.1f} {mean['tokens_in']:9.1f}"
+            f" {mean['tokens_cached']:13.1f} {mean['tokens_out']:10.1f} {mean['calls']:5.1f}"
+        )
+    print("first and proven count tasks; the other columns are averaged over tasks.")
+    for label, other in ((a, b), (b, a)):
+        only = sorted(started[label] - started[other])
+        if only:
+            print(f"Only {label}: {', '.join(map(str, only))}")
+    broken = sorted({(r["label"], r["task"]) for label in (a, b) for r in by_label[label] if r.get("broken")})
+    if broken:
+        print("Could not start: " + ", ".join(f"{label} {task}" for label, task in broken))
+    if len(common) < 5:
+        print("Fewer than five common tasks: these numbers decide nothing.")
+
+
 def main():
+    global RESULTS
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(required=True)
     one = commands.add_parser("pick")
@@ -203,8 +247,14 @@ def main():
     one.add_argument("--only", type=int, nargs="*")
     one.add_argument("--conyard", default="conyard")
     one.set_defaults(call=run)
-    commands.add_parser("report").set_defaults(call=report)
+    one = commands.add_parser("report")
+    one.add_argument("--compare", nargs=2, metavar=("A", "B"))
+    one.add_argument("--results", help="folder with results.jsonl")
+    one.set_defaults(call=lambda a: compare(a) if a.compare else report(a))
     args = parser.parse_args()
+    if getattr(args, "results", None):
+        path = Path(args.results)
+        RESULTS = path / "results.jsonl" if path.is_dir() else path
     args.call(args)
 
 
