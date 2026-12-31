@@ -138,8 +138,9 @@ fn draw_column(
     }
 }
 
-/// One line: kind symbol, worker name, local or hosted, state, and current task.
-/// A short key at the end explains the symbols when more than one kind is on the line.
+/// One line: kind symbol, worker name, local or hosted, state, and current task
+/// for each working worker, then how many others are idle.
+/// A short key at the end explains the symbols when more than one kind is shown.
 /// While nothing runs or checks, the row below says why no queued task can start: at the
 /// end of the first one it would be cut off as soon as there are a few workers.
 fn workers(data: &Overview) -> String {
@@ -147,42 +148,51 @@ fn workers(data: &Overview) -> String {
     if list.is_empty() {
         return "Workers: none".into();
     }
-    let own = list.iter().any(|w| w.own_agent);
-    let reviews = list.iter().any(|w| !w.own_agent && w.reviews_only);
-    let other = list.iter().any(|w| !w.own_agent && !w.reviews_only);
+    let working: Vec<_> = list.iter().filter(|w| w.state == "working").collect();
     let mut s = String::from("Workers: ");
-    for (i, w) in list.iter().enumerate() {
-        if i > 0 {
-            s.push_str("  |  ");
+    if working.is_empty() {
+        s.push_str(&format!("{} idle", list.len()));
+    } else {
+        for (i, w) in working.iter().enumerate() {
+            if i > 0 {
+                s.push_str("  |  ");
+            }
+            let tier = if w.local { "local" } else { "hosted" };
+            let tasks: Vec<String> = w.tasks.iter().map(|id| format!("#{id}")).collect();
+            let task = if tasks.is_empty() {
+                "-".to_string()
+            } else {
+                tasks.join(" ")
+            };
+            s.push_str(&format!(
+                "{}{} {} {} {}",
+                kind(w),
+                clean(&w.name),
+                tier,
+                clean(w.state),
+                task
+            ));
         }
-        let tier = if w.local { "local" } else { "hosted" };
-        let tasks: Vec<String> = w.tasks.iter().map(|id| format!("#{id}")).collect();
-        let task = if tasks.is_empty() {
-            "-".to_string()
-        } else {
-            tasks.join(" ")
-        };
-        s.push_str(&format!(
-            "{}{} {} {} {}",
-            kind(w),
-            clean(&w.name),
-            tier,
-            clean(w.state),
-            task
-        ));
-    }
-    let kinds = [
-        (own, "◆ own agent"),
-        (other, "↗ other program"),
-        (reviews, "◇ only reviews"),
-    ];
-    let shown: Vec<&str> = kinds
-        .iter()
-        .filter(|(on, _)| *on)
-        .map(|(_, text)| *text)
-        .collect();
-    if shown.len() > 1 {
-        s.push_str(&format!(" · {}", shown.join("  ")));
+        let own = working.iter().any(|w| w.own_agent);
+        let reviews = working.iter().any(|w| !w.own_agent && w.reviews_only);
+        let other = working.iter().any(|w| !w.own_agent && !w.reviews_only);
+        let kinds = [
+            (own, "◆ own agent"),
+            (other, "↗ other program"),
+            (reviews, "◇ only reviews"),
+        ];
+        let shown: Vec<&str> = kinds
+            .iter()
+            .filter(|(on, _)| *on)
+            .map(|(_, text)| *text)
+            .collect();
+        if shown.len() > 1 {
+            s.push_str(&format!(" · {}", shown.join("  ")));
+        }
+        let others = list.len() - working.len();
+        if others > 0 {
+            s.push_str(&format!(" | {others} others idle"));
+        }
     }
     if let Some(line) = idle_line(&data.cards) {
         s.push('\n');
