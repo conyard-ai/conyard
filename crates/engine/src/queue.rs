@@ -29,7 +29,7 @@ const MAX_WAITING: i64 = 5;
 const CLAIM_TRIES: usize = 3;
 
 /// One step per version. Never change a step that was released; add a new one.
-const MIGRATIONS: [&str; 11] = [
+const MIGRATIONS: [&str; 12] = [
     "
 CREATE TABLE projects (
     id INTEGER PRIMARY KEY,
@@ -147,8 +147,15 @@ CREATE TABLE publications (
     "
     ALTER TABLE worker_limits ADD COLUMN rests_until INTEGER;
     ",
+    "
+    ALTER TABLE publications ADD COLUMN reviewed_commit TEXT;
+    ALTER TABLE publications ADD COLUMN review_findings INTEGER;
+    ALTER TABLE publications ADD COLUMN newest_commit TEXT;
+    ",
 ];
 
+/// The version of the database that knows which commit the code review read.
+const CODE_REVIEW_SINCE: i64 = 12;
 /// The version of the database that brought the table `done_issues`.
 const DONE_ISSUES_SINCE: i64 = 10;
 
@@ -351,6 +358,13 @@ pub struct Reviewer {
     pub said: String,
 }
 
+/// What the code review has done for the current pull request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodeReview {
+    Waiting,
+    Read(Option<u32>),
+}
+
 /// Read-only task fields for the board.
 #[derive(Debug, Clone)]
 pub struct Summary {
@@ -370,6 +384,8 @@ pub struct Summary {
     pub review: Option<Review>,
     pub reviewers: Vec<Reviewer>,
     pub labels: Vec<String>,
+    /// Whether the code review has read the commit of the current pull request.
+    pub code_review: Option<CodeReview>,
 }
 
 /// One recorded attempt, read only (for the task panel).
@@ -504,16 +520,26 @@ impl Queue {
 
     /// Every task with its goal and the time it last changed.
     pub fn summaries(&self) -> Result<Vec<Summary>, String> {
+        // The board only reads, and right after an update nobody may have changed the
+        // database yet. Then it shows all cards, without what the code review said.
+        let code_review = if version(&self.db)? >= CODE_REVIEW_SINCE {
+            "COALESCE(publications.newest_commit, publications.commit_sha),
+             publications.reviewed_commit, publications.review_findings"
+        } else {
+            "publications.commit_sha, NULL, NULL"
+        };
         let mut q = self
             .db
-            .prepare(
+            .prepare(&format!(
                 "SELECT t.id, t.contract_json, p.path, t.worker, t.state, t.reason, t.priority,
                         COALESCE((SELECT MAX(e.at) FROM events e WHERE e.task_id = t.id), t.created_at),
-                        publications.review, publications.reviewers, t.labels, t.not_before
+                        publications.review, publications.reviewers, t.labels, t.not_before,
+                        publications.pr_url,
+                        {code_review}
                  FROM tasks t JOIN projects p ON p.id = t.project_id
                  LEFT JOIN publications ON publications.task_id = t.id
                  ORDER BY t.priority, t.id",
-            )
+            ))
             .map_err(text)?;
         let mut rows = q.query([]).map_err(text)?;
         let mut out = Vec::new();
@@ -525,6 +551,16 @@ impl Queue {
             let review: Option<String> = r.get(8).map_err(text)?;
             let reviewers: Option<String> = r.get(9).map_err(text)?;
             let raw_labels: String = r.get(10).map_err(text)?;
+            let pr_url: Option<String> = r.get(12).map_err(text)?;
+            let commit: Option<String> = r.get(13).map_err(text)?;
+            let reviewed_commit: Option<String> = r.get(14).map_err(text)?;
+            let findings: Option<i64> = r.get(15).map_err(text)?;
+            let code_review = pr_url.map(|_| match (&reviewed_commit, &commit) {
+                (Some(reviewed), Some(commit)) if reviewed == commit => {
+                    CodeReview::Read(findings.and_then(|n| u32::try_from(n).ok()))
+                }
+                _ => CodeReview::Waiting,
+            });
             out.push(Summary {
                 id: r.get(0).map_err(text)?,
                 goal: field("goal"),
@@ -543,6 +579,7 @@ impl Queue {
                     .and_then(|s| serde_json::from_str::<Vec<Reviewer>>(s).ok())
                     .unwrap_or_default(),
                 labels: labels(&raw_labels),
+                code_review,
             });
         }
         Ok(out)
@@ -1300,6 +1337,58 @@ impl Queue {
         tx.commit().map_err(text)
     }
 
+    /// Records the newest commit of the pull request, as GitHub tells it. The commit that
+    /// Conyard published stays as it is, because it names our own pull request.
+    pub fn record_newest_commit(&mut self, id: i64, commit: &str) -> Result<(), String> {
+        let tx = self.write()?;
+        let changed = tx
+            .execute(
+                "UPDATE publications SET newest_commit = ?1 WHERE task_id = ?2",
+                params![commit, id],
+            )
+            .map_err(text)?;
+        if changed == 0 {
+            return Err(format!("task {id} has no publication yet"));
+        }
+        tx.commit().map_err(text)
+    }
+
+    /// Records which commit the code review read and how many findings it gave.
+    /// Writes one event when the recorded answer changed.
+    pub fn record_code_review(
+        &mut self,
+        id: i64,
+        commit: &str,
+        findings: Option<u32>,
+    ) -> Result<(), String> {
+        let tx = self.write()?;
+        let old: Option<(Option<String>, Option<i64>)> = tx
+            .query_row(
+                "SELECT reviewed_commit, review_findings FROM publications WHERE task_id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(text)?;
+        let (old_commit, old_findings) =
+            old.ok_or_else(|| format!("task {id} has no publication yet"))?;
+        let found = findings.map(i64::from);
+        if old_commit.as_deref() == Some(commit) && old_findings == found {
+            return Ok(());
+        }
+        tx.execute(
+            "UPDATE publications SET reviewed_commit = ?1, review_findings = ?2 WHERE task_id = ?3",
+            params![commit, found, id],
+        )
+        .map_err(text)?;
+        let data = match findings {
+            Some(n) => format!("{n} findings"),
+            None => "read".into(),
+        };
+        event(&tx, id, None, "reviewed", &data)?;
+        tx.commit().map_err(text)
+    }
+
     pub fn publication(&self, id: i64) -> Result<Option<Publication>, String> {
         publication(&self.db, id)
     }
@@ -1434,6 +1523,11 @@ fn select(db: &Connection, rest: &str, with: impl rusqlite::Params) -> Result<Ve
     Ok(tasks)
 }
 
+fn version(db: &Connection) -> Result<i64, String> {
+    db.pragma_query_value(None, "user_version", |r| r.get(0))
+        .map_err(text)
+}
+
 /// Project path and source key of every merged github task and recorded done issue.
 fn merged_issues(db: &Connection) -> Result<Vec<(String, String)>, String> {
     let mut sql = "SELECT p.path, t.source_key FROM tasks t JOIN projects p ON p.id = t.project_id
@@ -1441,10 +1535,7 @@ fn merged_issues(db: &Connection) -> Result<Vec<(String, String)>, String> {
         .to_string();
     // The board only reads. Right after an update it may see a database that no other
     // program has changed yet, and must not lose the merged tasks because of that.
-    let version: i64 = db
-        .pragma_query_value(None, "user_version", |r| r.get(0))
-        .map_err(text)?;
-    if version >= DONE_ISSUES_SINCE {
+    if version(db)? >= DONE_ISSUES_SINCE {
         sql += " UNION SELECT p.path, CAST(d.number AS TEXT) FROM done_issues d
              JOIN projects p ON p.id = d.project_id";
     }
@@ -2979,6 +3070,153 @@ mod tests {
         let summary = q.summaries().unwrap().remove(0);
         assert_eq!(summary.review, Some(Review::Changes));
         assert_eq!(summary.reviewers, vec![bob]);
+    }
+
+    #[test]
+    fn a_code_review_waits_for_the_pull_request_and_is_read_once() {
+        let (_home, mut q) = open();
+        let id = add(&mut q, "a", "'a'", 2);
+        let c = claim(&mut q).unwrap();
+        q.step(&c, Checking).unwrap();
+        q.finish(&c, &ending(Review)).unwrap();
+        q.reserve(id, "b", "c").unwrap();
+        assert_eq!(q.summaries().unwrap()[0].code_review, None);
+
+        q.record_pull_request(id, "https://github.com/o/r/pull/7")
+            .unwrap();
+        assert_eq!(
+            q.summaries().unwrap()[0].code_review,
+            Some(CodeReview::Waiting)
+        );
+
+        q.record_code_review(id, "c", Some(3)).unwrap();
+        assert_eq!(
+            q.summaries().unwrap()[0].code_review,
+            Some(CodeReview::Read(Some(3)))
+        );
+        let reviewed: Vec<_> = q
+            .events(id)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.1 == "reviewed")
+            .collect();
+        assert_eq!(reviewed.len(), 1);
+        assert_eq!(reviewed[0].2, "3 findings");
+
+        // The same record twice writes no second event.
+        q.record_code_review(id, "c", Some(3)).unwrap();
+        assert_eq!(
+            q.events(id)
+                .unwrap()
+                .into_iter()
+                .filter(|e| e.1 == "reviewed")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_code_review_without_findings_is_read_and_an_older_commit_waits() {
+        let (_home, mut q) = open();
+        let id = add(&mut q, "a", "'a'", 2);
+        let c = claim(&mut q).unwrap();
+        q.step(&c, Checking).unwrap();
+        q.finish(&c, &ending(Review)).unwrap();
+        q.reserve(id, "b", "c").unwrap();
+        q.record_pull_request(id, "https://github.com/o/r/pull/7")
+            .unwrap();
+
+        q.record_code_review(id, "old", None).unwrap();
+        assert_eq!(
+            q.summaries().unwrap()[0].code_review,
+            Some(CodeReview::Waiting),
+            "the review read an older commit"
+        );
+        let last = q.events(id).unwrap().pop().unwrap();
+        assert_eq!((last.1.as_str(), last.2.as_str()), ("reviewed", "read"));
+
+        q.record_code_review(id, "c", None).unwrap();
+        assert_eq!(
+            q.summaries().unwrap()[0].code_review,
+            Some(CodeReview::Read(None))
+        );
+        let last = q.events(id).unwrap().pop().unwrap();
+        assert_eq!((last.1.as_str(), last.2.as_str()), ("reviewed", "read"));
+    }
+
+    #[test]
+    fn a_code_review_belongs_to_the_newest_commit_of_the_pull_request() {
+        let (_home, mut q) = open();
+        let id = add(&mut q, "a", "'a'", 2);
+        assert!(q.record_newest_commit(id, "fix").is_err());
+        let c = claim(&mut q).unwrap();
+        q.step(&c, Checking).unwrap();
+        q.finish(&c, &ending(Review)).unwrap();
+        q.reserve(id, "b", "c").unwrap();
+        q.record_pull_request(id, "https://github.com/o/r/pull/7")
+            .unwrap();
+        q.record_code_review(id, "c", Some(1)).unwrap();
+
+        // Somebody pushed a fix: the old review says nothing about it.
+        q.record_newest_commit(id, "fix").unwrap();
+        assert_eq!(
+            q.summaries().unwrap()[0].code_review,
+            Some(CodeReview::Waiting)
+        );
+        q.record_code_review(id, "fix", Some(0)).unwrap();
+        assert_eq!(
+            q.summaries().unwrap()[0].code_review,
+            Some(CodeReview::Read(Some(0)))
+        );
+        // The published commit still names our own pull request.
+        assert_eq!(q.publication(id).unwrap().unwrap().commit, "c");
+    }
+
+    #[test]
+    fn the_cards_can_be_read_before_the_database_was_upgraded() {
+        let home = tempfile::tempdir().unwrap();
+        let mut db = Connection::open(home.path().join("conyard.db")).unwrap();
+        migrate(&mut db, &MIGRATIONS[..11], home.path()).unwrap();
+        db.execute_batch(
+            "INSERT INTO projects (path) VALUES ('/p');
+             INSERT INTO tasks (project_id, source, source_key, contract_json, state, priority, created_at)
+             VALUES (1, 'test', 'old', '{}', 'review', 0, 1);
+             INSERT INTO publications (task_id, branch, commit_sha, pr_url)
+             VALUES (1, 'b', 'c', 'https://github.com/o/r/pull/7');",
+        )
+        .unwrap();
+        drop(db);
+        let q = Queue::open_read_only(home.path()).unwrap();
+        let cards = q.summaries().unwrap();
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].code_review, Some(CodeReview::Waiting));
+    }
+
+    #[test]
+    fn upgrading_an_older_database_adds_code_review_columns() {
+        let home = tempfile::tempdir().unwrap();
+        let mut db = Connection::open(home.path().join("conyard.db")).unwrap();
+        migrate(&mut db, &MIGRATIONS[..11], home.path()).unwrap();
+        db.execute_batch(
+            "INSERT INTO projects (path) VALUES ('/p');
+             INSERT INTO tasks (project_id, source, source_key, contract_json, state, priority, created_at)
+             VALUES (1, 'test', 'old', '{}', 'review', 0, 1);
+             INSERT INTO publications (task_id, branch, commit_sha, pr_url, review)
+             VALUES (1, 'b', 'c', 'https://github.com/o/r/pull/7', 'approved');",
+        )
+        .unwrap();
+        migrate(&mut db, &MIGRATIONS, home.path()).unwrap();
+        drop(db);
+
+        let mut q = Queue::open(home.path()).unwrap();
+        let summary = q.summaries().unwrap().remove(0);
+        assert_eq!(summary.review, Some(Review::Approved));
+        assert_eq!(summary.code_review, Some(CodeReview::Waiting));
+        q.record_code_review(1, "c", Some(2)).unwrap();
+        assert_eq!(
+            q.summaries().unwrap()[0].code_review,
+            Some(CodeReview::Read(Some(2)))
+        );
     }
 
     #[test]
