@@ -2,11 +2,17 @@
 
 use conyard_engine::{meter, queue::Queue, reasons::step_ins, settings};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     io::{self, Write},
     path::Path,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+
+/// The step-ins of one merged task, read from its events.
+type History = Vec<(i64, step_ins::StepIn)>;
+/// One merged task with the worker of its newest attempt, or none when it has
+/// no attempt at all.
+type MergedTask = (Option<String>, History);
 
 const WATCH_EVERY: Duration = Duration::from_secs(5);
 const HOUR: i64 = 3_600;
@@ -63,28 +69,101 @@ fn snapshot(conyard_home: &Path, now: i64) -> Result<Vec<String>, String> {
         Ok(line) => out.extend(line),
         Err(why) => out.push(format!("The merged tasks could not be counted: {why}")),
     }
+    match recent_worker_merged_lines(conyard_home, now) {
+        Ok(lines) => out.extend(lines),
+        Err(why) => out.push(format!(
+            "The merged tasks could not be counted per worker: {why}"
+        )),
+    }
     Ok(out)
 }
 
 /// The merged-tasks line for the last 30 days, or nothing without a database
 /// or without tasks merged in that span.
 fn recent_merged_line(conyard_home: &Path, now: i64) -> Result<Option<String>, String> {
+    let tasks = merged_tasks(conyard_home, now)?;
+    let histories = histories_of(&tasks);
+    Ok(merged_text(&step_ins::tally(&histories)))
+}
+
+/// One line per worker for the merged tasks of the last 30 days, and nothing
+/// without merged tasks in that span.
+fn recent_worker_merged_lines(conyard_home: &Path, now: i64) -> Result<Vec<String>, String> {
+    let tasks = merged_tasks(conyard_home, now)?;
+    Ok(worker_merged_text(&per_worker(&tasks)))
+}
+
+/// The merged tasks of the last 30 days with their step-ins. The worker of a
+/// task is the one of its newest attempt; a task without an attempt has none.
+fn merged_tasks(conyard_home: &Path, now: i64) -> Result<Vec<MergedTask>, String> {
     if !conyard_home.join("conyard.db").exists() {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     let queue = Queue::open_read_only(conyard_home)?;
     let from = now - 30 * DAY;
-    let mut histories = Vec::new();
+    let mut out = Vec::new();
     for task in queue.tasks()? {
         let events = queue.events(task.id)?;
         let merged_recently = events
             .last()
             .is_some_and(|(at, kind, _)| kind == "merged" && (from..=now).contains(at));
         if merged_recently {
-            histories.push(step_ins::of_task(&events));
+            let worker = queue.attempts(task.id)?.last().map(|a| a.worker.clone());
+            out.push((worker, step_ins::of_task(&events)));
         }
     }
-    Ok(merged_text(&step_ins::tally(&histories)))
+    Ok(out)
+}
+
+/// The step-ins of the merged tasks in order, for one `step_ins::tally`.
+fn histories_of(tasks: &[MergedTask]) -> Vec<History> {
+    tasks.iter().map(|(_, history)| history.clone()).collect()
+}
+
+/// The merged tasks per worker: the worker with its number of merged tasks and
+/// its number of tasks that needed nobody, counted with one `step_ins::tally`.
+fn per_worker(tasks: &[MergedTask]) -> Vec<(Option<&str>, usize, usize)> {
+    let mut histories: BTreeMap<Option<&str>, Vec<History>> = BTreeMap::new();
+    for (worker, history) in tasks {
+        histories
+            .entry(worker.as_deref())
+            .or_default()
+            .push(history.clone());
+    }
+    histories
+        .into_iter()
+        .map(|(worker, list)| {
+            let summary = step_ins::tally(&list);
+            (worker, summary.total, summary.nobody)
+        })
+        .collect()
+}
+
+/// One line per worker, the one with the most merged tasks first, equal ones by name.
+/// Pure: no clock, no files. Nothing without any worker at all.
+fn worker_merged_text(workers: &[(Option<&str>, usize, usize)]) -> Vec<String> {
+    if workers.is_empty() {
+        return Vec::new();
+    }
+    let mut sorted = workers.to_vec();
+    sorted.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| worker_name(a.0).cmp(worker_name(b.0)))
+    });
+    sorted
+        .iter()
+        .map(|(worker, merged, nobody)| {
+            format!(
+                "  {}: {merged} merged, {nobody} needed nobody",
+                worker_name(*worker)
+            )
+        })
+        .collect()
+}
+
+/// The name of the worker of a task. A task without an attempt has no worker.
+fn worker_name(worker: Option<&str>) -> &str {
+    worker.unwrap_or("without a worker")
 }
 
 /// The merged-tasks line from step-in counts. Pure: no clock, no files.
@@ -432,5 +511,47 @@ mod tests {
                     .into()
             )
         );
+    }
+
+    #[test]
+    fn two_workers_get_one_line_each() {
+        let workers = [(Some("small"), 3, 1), (Some("own-coder"), 12, 11)];
+        assert_eq!(
+            worker_merged_text(&workers),
+            [
+                "  own-coder: 12 merged, 11 needed nobody",
+                "  small: 3 merged, 1 needed nobody",
+            ]
+        );
+    }
+
+    #[test]
+    fn one_worker_gets_one_line() {
+        assert_eq!(
+            worker_merged_text(&[(Some("own-coder"), 5, 5)]),
+            ["  own-coder: 5 merged, 5 needed nobody"]
+        );
+    }
+
+    #[test]
+    fn equal_numbers_sort_by_name_and_a_task_without_a_worker_reads_without_a_worker() {
+        let workers = [
+            (Some("own-coder"), 4, 2),
+            (None, 4, 4),
+            (Some("strong"), 4, 0),
+        ];
+        assert_eq!(
+            worker_merged_text(&workers),
+            [
+                "  own-coder: 4 merged, 2 needed nobody",
+                "  strong: 4 merged, 0 needed nobody",
+                "  without a worker: 4 merged, 4 needed nobody",
+            ]
+        );
+    }
+
+    #[test]
+    fn no_merged_worker_prints_nothing() {
+        assert!(worker_merged_text(&[]).is_empty());
     }
 }
