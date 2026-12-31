@@ -96,8 +96,9 @@ impl Place {
 
     /// The named worker, or the first approved one that `may` allows and that answers.
     /// `may` is asked before the worker is asked whether it answers. A refused login
-    /// still stops the choice; when no worker is left and `may` refused at least one,
-    /// the task waits with the first refusal (`Wait::Limited`).
+    /// stops the choice, and so does a worker that Conyard switched off after a refused key
+    /// or for an empty account: no other model steps in for it. When no worker is left and
+    /// `may` refused at least one, the task waits with the first refusal (`Wait::Limited`).
     pub fn worker_or_wait(
         &self,
         name: Option<&str>,
@@ -178,6 +179,10 @@ impl Place {
         let mut limited = None;
         for worker in self.settings.workers.iter().filter(|w| able(w)) {
             if let Err(why) = may(worker) {
+                // The same mistake as a refused login below: the task waits for this worker.
+                if off_by_itself(&why) {
+                    return Err(Wait::Limited(why));
+                }
                 limited.get_or_insert(why);
                 continue;
             }
@@ -773,13 +778,22 @@ fn call(
     }
 }
 
+const KEY_REFUSED: &str = "the provider refused its key or login";
+const NO_MONEY: &str = "the provider says there is no money left";
+
+/// Whether Conyard itself switched a worker off for this reason, because its key was refused
+/// or its account is empty. A person who switches a worker off gives another reason.
+fn off_by_itself(why: &str) -> bool {
+    why.starts_with(KEY_REFUSED) || why.starts_with(NO_MONEY)
+}
+
 /// Sorts a refused key or an empty account into a switch-off the user must undo.
 /// Pure: no files, no state.
 fn off_reason(stop: &Stop, progress: &Progress) -> Option<&'static str> {
     if matches!(stop, Stop::Crash(_)) {
         return match progress.refusal {
-            Some(Refusal::WrongKey) => Some("the provider refused its key or login"),
-            Some(Refusal::NoMoney) => Some("the provider says there is no money left"),
+            Some(Refusal::WrongKey) => Some(KEY_REFUSED),
+            Some(Refusal::NoMoney) => Some(NO_MONEY),
             _ => None,
         };
     }
