@@ -150,6 +150,7 @@ CREATE TABLE publications (
     "
     ALTER TABLE publications ADD COLUMN reviewed_commit TEXT;
     ALTER TABLE publications ADD COLUMN review_findings INTEGER;
+    ALTER TABLE publications ADD COLUMN newest_commit TEXT;
     ",
 ];
 
@@ -523,7 +524,8 @@ impl Queue {
                 "SELECT t.id, t.contract_json, p.path, t.worker, t.state, t.reason, t.priority,
                         COALESCE((SELECT MAX(e.at) FROM events e WHERE e.task_id = t.id), t.created_at),
                         publications.review, publications.reviewers, t.labels, t.not_before,
-                        publications.pr_url, publications.commit_sha,
+                        publications.pr_url,
+                        COALESCE(publications.newest_commit, publications.commit_sha),
                         publications.reviewed_commit, publications.review_findings
                  FROM tasks t JOIN projects p ON p.id = t.project_id
                  LEFT JOIN publications ON publications.task_id = t.id
@@ -1323,6 +1325,22 @@ impl Queue {
         )
         .map_err(text)?;
         event(&tx, id, None, "reviewed", name.unwrap_or(""))?;
+        tx.commit().map_err(text)
+    }
+
+    /// Records the newest commit of the pull request, as GitHub tells it. The commit that
+    /// Conyard published stays as it is, because it names our own pull request.
+    pub fn record_newest_commit(&mut self, id: i64, commit: &str) -> Result<(), String> {
+        let tx = self.write()?;
+        let changed = tx
+            .execute(
+                "UPDATE publications SET newest_commit = ?1 WHERE task_id = ?2",
+                params![commit, id],
+            )
+            .map_err(text)?;
+        if changed == 0 {
+            return Err(format!("task {id} has no publication yet"));
+        }
         tx.commit().map_err(text)
     }
 
@@ -3113,6 +3131,34 @@ mod tests {
         );
         let last = q.events(id).unwrap().pop().unwrap();
         assert_eq!((last.1.as_str(), last.2.as_str()), ("reviewed", "read"));
+    }
+
+    #[test]
+    fn a_code_review_belongs_to_the_newest_commit_of_the_pull_request() {
+        let (_home, mut q) = open();
+        let id = add(&mut q, "a", "'a'", 2);
+        assert!(q.record_newest_commit(id, "fix").is_err());
+        let c = claim(&mut q).unwrap();
+        q.step(&c, Checking).unwrap();
+        q.finish(&c, &ending(Review)).unwrap();
+        q.reserve(id, "b", "c").unwrap();
+        q.record_pull_request(id, "https://github.com/o/r/pull/7")
+            .unwrap();
+        q.record_code_review(id, "c", Some(1)).unwrap();
+
+        // Somebody pushed a fix: the old review says nothing about it.
+        q.record_newest_commit(id, "fix").unwrap();
+        assert_eq!(
+            q.summaries().unwrap()[0].code_review,
+            Some(CodeReview::Waiting)
+        );
+        q.record_code_review(id, "fix", Some(0)).unwrap();
+        assert_eq!(
+            q.summaries().unwrap()[0].code_review,
+            Some(CodeReview::Read(Some(0)))
+        );
+        // The published commit still names our own pull request.
+        assert_eq!(q.publication(id).unwrap().unwrap().commit, "c");
     }
 
     #[test]
