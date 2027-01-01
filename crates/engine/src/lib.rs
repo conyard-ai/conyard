@@ -49,6 +49,3 @@ pub mod verify;
 pub mod waits;
 pub mod work;
 pub mod workspace;
-
-/// The look of issues by one label, named at the root so callers need no path.
-pub use pull::{Look, look};

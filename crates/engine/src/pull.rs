@@ -21,9 +21,10 @@ pub fn look(found: Vec<Found>, label: &str, known: &[String]) -> Vec<Look> {
     if label.is_empty() {
         return Vec::new();
     }
+    let label = label.to_lowercase();
     found
         .into_iter()
-        .filter(|f| f.labels.iter().any(|l| l.eq_ignore_ascii_case(label)))
+        .filter(|f| f.labels.iter().any(|l| l.to_lowercase() == label))
         .map(|f| {
             let skip = skip_of(&f, known);
             Look { skip, found: f }
@@ -109,6 +110,8 @@ mod tests {
                 .all(|l| l.skip.is_none())
         );
         assert_eq!(look(mine(), "CoNyArD", &[]).len(), 1);
+        let found = vec![issue("7", &["Öffnen"], true, ready())];
+        assert_eq!(look(found, "öffnen", &[]).len(), 1);
     }
 
     #[test]
