@@ -46,3 +46,5 @@ protected = [
 ]
 timeout_s = 300
 max_diff_lines = 400
+# A trial: files of tests are counted apart. Without this line they count in the limit above.
+max_test_lines = 400
