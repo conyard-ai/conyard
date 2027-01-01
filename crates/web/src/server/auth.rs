@@ -70,6 +70,8 @@ pub struct Auth {
     sources: Sources,
     sessions: Arc<Sessions>,
     attempts: Arc<Mutex<Attempts>>,
+    /// Counted apart, so nobody elsewhere can lock out the person at this computer.
+    further_attempts: Arc<Mutex<Attempts>>,
 }
 
 // A derived Debug would print the token.
@@ -85,14 +87,23 @@ impl Auth {
             token: Arc::new(token),
             sources,
             sessions: Arc::new(Sessions::new(home)),
-            attempts: Arc::new(Mutex::new(Attempts::default())),
+            attempts: Arc::default(),
+            further_attempts: Arc::default(),
         }
     }
 
-    /// Checks the token in constant time, then issues a fresh session id.
+    /// Signs in from this computer.
     pub fn login(&self, given: &str) -> Result<LoginOutcome, String> {
+        self.login_from(given, Way::ThisComputer)
+    }
+
+    /// Checks the token in constant time, then issues a fresh session id.
+    pub(crate) fn login_from(&self, given: &str, from: Way) -> Result<LoginOutcome, String> {
         let now = (self.sources.now)();
-        let mut attempts = lock(&self.attempts);
+        let mut attempts = lock(match from {
+            Way::ThisComputer => &self.attempts,
+            Way::Further => &self.further_attempts,
+        });
         if !attempts.can_try(now) {
             return Ok(LoginOutcome::Locked);
         }
@@ -214,7 +225,7 @@ pub(super) async fn login(
     Extension(from): Extension<Way>,
     Form(form): Form<LoginForm>,
 ) -> Response {
-    match state.auth.login(&form.token) {
+    match state.auth.login_from(&form.token, from) {
         Ok(LoginOutcome::Ok(id)) => (
             StatusCode::SEE_OTHER,
             [

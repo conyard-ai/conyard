@@ -204,7 +204,10 @@ impl Board {
             !before.is_empty() && last.starts_with(|c: char| c.is_ascii_lowercase())
         });
         let port_ok = port.is_none_or(|p| {
-            p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|p| p > 0)
+            // A browser leaves 443 out and never sends a zero in front.
+            p.bytes().all(|b| b.is_ascii_digit())
+                && !p.starts_with('0')
+                && p.parse::<u16>().is_ok_and(|p| p != 443)
         });
         if !name.chars().all(plain) || !named || name.ends_with(".localhost") || !port_ok {
             return Err(wrong());
@@ -329,6 +332,8 @@ mod tests {
             "https://Board.example.net",
             "https://board.example.net:",
             "https://board.example.net:0",
+            "https://board.example.net:443",
+            "https://board.example.net:08443",
             "https://board.example.net:+443",
             "https://board.example.net:99999",
             "https://board.example.net, https://b.example.net",

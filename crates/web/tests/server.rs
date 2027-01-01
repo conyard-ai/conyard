@@ -366,6 +366,34 @@ async fn only_the_exact_further_address_gets_in_and_signs_in_over_https() {
 }
 
 #[tokio::test]
+async fn wrong_tries_from_elsewhere_do_not_lock_out_this_computer() {
+    let h = with_further();
+    let origin = format!("https://{FURTHER}");
+    let wrong = || {
+        Request::builder()
+            .method(Method::POST)
+            .uri("/login")
+            .header(header::HOST, FURTHER)
+            .header(header::ORIGIN, &origin)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from("token=wrong"))
+            .unwrap()
+    };
+    for _ in 0..5 {
+        assert_eq!(h.call(wrong()).await.status(), StatusCode::UNAUTHORIZED);
+    }
+    let there = send(
+        &h,
+        (Method::POST, "/login"),
+        FURTHER,
+        &[("origin", &origin)],
+    )
+    .await;
+    assert_eq!(there.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(h.login(TOKEN).await.status(), StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
 async fn over_the_further_address_the_board_only_shows() {
     let h = with_further();
     let cookie = h.signed_in().await;
@@ -399,7 +427,13 @@ async fn a_request_that_was_passed_on_never_counts_as_this_computer() {
     let own: &[(&str, &str)] = &[("origin", &origin), ("cookie", &cookie)];
     let resp = send(&h, (Method::GET, "/archive"), ALLOWED, own).await;
     assert_eq!(resp.status(), StatusCode::OK);
-    for name in ["x-forwarded-for", "X-Forwarded-Host", "forwarded", "via"] {
+    for name in [
+        "x-forwarded-for",
+        "X-Forwarded-Host",
+        "forwarded",
+        "via",
+        "x-real-ip",
+    ] {
         let passed_on = [own, &[(name, "x")]].concat();
         for way in [(Method::GET, "/archive"), (Method::POST, "/tasks/1/cancel")] {
             let resp = send(&h, way, ALLOWED, &passed_on).await;

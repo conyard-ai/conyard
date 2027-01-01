@@ -75,7 +75,7 @@ the key comes from `conyard key add`, never from this file.
 
 | Name | What it does | Default | Example |
 |---|---|---|---|
-| `further_address` | One more address under which the board may be opened, for your own devices in a private network. Over it the board only shows: you can sign in and out, everything else is refused. Conyard itself keeps listening on this computer only, so a private network with HTTPS has to stand in front of it and keep the name of the host as it is. Never open it to the whole internet. Read when the board starts. | none | `"https://board.example.net"` |
+| `further_address` | One more address under which the board may be opened, for your own devices in a private network. Over it the board only shows: you can sign in and out, everything else is refused. Conyard itself keeps listening on this computer only, so a private network with an HTTPS proxy has to stand in front of it. The proxy must keep the name of the host as it is and add `X-Forwarded-For`; one that only passes the bytes on, or writes another host, would count as this computer and is not safe. Never open it to the whole internet. Read when the board starts. | none | `"https://board.example.net"` |
 
 ## The project file
 

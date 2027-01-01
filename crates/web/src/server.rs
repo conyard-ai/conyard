@@ -273,12 +273,13 @@ fn allowed_hosts(port: u16) -> [String; 2] {
 }
 
 /// What a proxy adds when it passes a request on.
-const PASSED_ON: [&str; 5] = [
+const PASSED_ON: [&str; 6] = [
     "forwarded",
     "via",
     "x-forwarded-for",
     "x-forwarded-host",
     "x-forwarded-proto",
+    "x-real-ip",
 ];
 
 /// None when the request may not come in at all. A page of this computer may do everything,
@@ -293,8 +294,8 @@ fn came_from(request: &Request, state: &AppState) -> Option<Way> {
     let sends = request.method() == Method::POST;
     if allowed_hosts(state.port).iter().any(|ours| ours == host) {
         // A browser on this computer comes straight here. Whatever was passed on comes from
-        // somewhere else, so a proxy that changes the host opens nothing. These headers can
-        // be made up, but they only ever refuse.
+        // somewhere else, so it is refused. These headers can be made up, but they
+        // only ever refuse.
         let passed_on = PASSED_ON.iter().any(|name| headers.contains_key(*name));
         let fine = !passed_on && (!sends || origin_ok(request, state.port));
         return fine.then_some(Way::ThisComputer);
