@@ -30,7 +30,7 @@ Colour is never the only sign: every state has a word beside its dot.
 - Board (/board): the first screen. A worker strip, eight columns, and a small header for what runs, what needs you, and what it cost.
 - Usage (/usage): requests, refusals, tokens and reported cost of each worker for the last hour, today and 30 days. Made at most once a minute for all open pages.
 - Archive (/archive): every merged, rejected and cancelled task by day, with a search and pages of 50. It does not update by itself.
-- Task panel (/tasks/:id): opens at the side with its own URL. Shows contract, live steps, checks with output, diff, history, and buttons allowed now.
+- Task panel (/tasks/:id): opens at the side with its own URL. Shows contract, live steps, checks with output, diff, history, and buttons allowed now. A Code review section follows the report card and shows who reads, how far each reading got, and what was found.
 - Insights (/insights): measured results per worker.
 - Components (/components): one example of every component.
 - Login (/login): the token form.

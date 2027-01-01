@@ -78,6 +78,30 @@
 </section>
 {% when None %}{% endmatch %}
 
+{% match panel.code_review %}{% when Some with (c) %}
+<section class="sect" aria-labelledby="code-review-h">
+  <h2 id="code-review-h">Code review</h2>
+  <p class="panel-note review-line">{{ c.line }}{% match c.reading %}{% when Some with (t) %} · started <time data-unix="{{ t.unix }}">{{ t.clock }}</time> · {{ t.since }}{% when None %}{% endmatch %}</p>
+  {% for e in c.entries %}
+  <details class="review" data-details="review-{{ e.n }}"{% if e.n == 0 %} open{% endif %}>
+    <summary>commit <span class="mono">{{ e.commit }}</span> · {{ e.by }}</summary>
+    <ul class="review-steps">
+      {% for s in e.steps %}<li><span class="mono"><time data-unix="{{ s.at.unix }}">{{ s.at.clock }}</time> · {{ s.at.since }}</span> {{ s.text }}</li>{% endfor %}
+    </ul>
+    {% if e.broke_off %}<p class="panel-note">It broke off without a reason.</p>{% endif %}
+    {% match e.findings %}{% when Some with (f) %}
+    <ul class="review-findings">
+      {% if f.all.is_empty() %}<li>No findings.</li>{% else %}
+      {% for x in f.all %}<li><span class="mono">{{ x.file }}, line {{ x.line }}</span> {{ x.problem }}<br>For example: {{ x.example }}</li>{% endfor %}
+      {% endif %}
+    </ul>
+    {% if !f.read_all %}<p class="panel-note">A part of the change was not read.</p>{% endif %}
+    {% when None %}{% endmatch %}
+  </details>
+  {% endfor %}
+</section>
+{% when None %}{% endmatch %}
+
 <section class="sect" aria-labelledby="checks-h">
   <h2 id="checks-h">Checks with output</h2>
   {% if panel.checks.is_empty() %}<p class="hint">No recorded checks yet.</p>{% else %}
