@@ -114,6 +114,135 @@ fn clean_link(entry: &Value) -> Option<String> {
     (link.starts_with("https://") && plain && link.chars().count() <= 500).then(|| link.to_string())
 }
 
+/// What the log of a failed check says: which tests failed and how the output ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Failure {
+    pub failing: Vec<String>,
+    pub output: String,
+}
+
+/// How many failing test names are named, and how much of the output is kept.
+const MAX_NAMES: usize = 20;
+const MAX_OUTPUT: usize = 8000;
+/// The mark of a step that stopped, which ends what we can show.
+const ERROR_LINE: &str = "##[error]";
+
+/// Reads the log of one check that failed.
+pub fn failure(log: &str) -> Failure {
+    let text = clean_log(log);
+    let failing = crate::check::parse_tests(&text)
+        .into_iter()
+        .filter(|(_, status)| *status == crate::check::Status::Fail)
+        .map(|(name, _)| name)
+        .take(MAX_NAMES)
+        .collect();
+    Failure {
+        failing,
+        output: tail(up_to_error(&text)),
+    }
+}
+
+/// A log line is `job`, a tab, `step`, a tab, a time, a space, then the text.
+/// Only a line with exactly this start loses that start; every other line stays whole.
+fn clean_log(log: &str) -> String {
+    log.lines()
+        .map(|line| clean(strip_head(line)))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn strip_head(line: &str) -> &str {
+    let Some(job) = line.split_once('\t') else {
+        return line;
+    };
+    let Some((step, rest)) = job.1.split_once('\t') else {
+        return line;
+    };
+    let Some((time, text)) = rest.split_once(' ') else {
+        return line;
+    };
+    if job.0.is_empty() || step.is_empty() || !is_time(time) {
+        return line;
+    }
+    text
+}
+
+/// A time such as `2027-01-01T13:36:02.4900287Z`.
+fn is_time(text: &str) -> bool {
+    let mut digits = 0;
+    let mut dashes = 0;
+    let mut seen_t = false;
+    for c in text.chars() {
+        match c {
+            '0'..='9' => digits += 1,
+            '-' => {
+                if seen_t {
+                    return false;
+                }
+                dashes += 1;
+            }
+            'T' => {
+                if seen_t {
+                    return false;
+                }
+                seen_t = true;
+            }
+            '.' | ':' | 'Z' => {}
+            _ => return false,
+        }
+    }
+    seen_t && text.ends_with('Z') && dashes == 2 && digits >= 14
+}
+
+/// Colour codes go away, and every control character but the tab.
+fn clean(text: &str) -> String {
+    let mut out = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' && chars.peek() == Some(&'[') {
+            chars.next();
+            while matches!(chars.peek(), Some(c) if c.is_ascii_digit() || *c == ';') {
+                chars.next();
+            }
+            // One letter ends the code.
+            if matches!(chars.peek(), Some(c) if c.is_ascii_alphabetic()) {
+                chars.next();
+            }
+            continue;
+        }
+        if c.is_control() && c != '\t' {
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Everything up to and with the first line that starts with the error mark.
+fn up_to_error(text: &str) -> &str {
+    let mut start = 0;
+    for line in text.split('\n') {
+        if line.starts_with(ERROR_LINE) {
+            return &text[..start + line.len()];
+        }
+        start += line.len() + 1;
+    }
+    text
+}
+
+/// The last 8,000 letters, cut where a letter starts.
+fn tail(text: &str) -> String {
+    let count = text.chars().count();
+    if count <= MAX_OUTPUT {
+        return text.to_string();
+    }
+    let cut = text
+        .char_indices()
+        .nth(count - MAX_OUTPUT)
+        .map_or(0, |(i, _)| i);
+    text[cut..].to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -287,5 +416,83 @@ mod tests {
             panic!("it failed")
         };
         assert_eq!(checks[0].link, None);
+    }
+
+    #[test]
+    fn a_cargo_log_names_the_one_test_that_failed() {
+        let log = concat!(
+            "Job\tTest\t2027-01-01T13:36:02.4900287Z running 2 tests\n",
+            "Job\tTest\t2027-01-01T13:36:02.4900287Z test keeps_bound ... FAILED\n",
+            "Job\tTest\t2027-01-01T13:36:02.4900287Z test stays_open ... ok\n",
+            "Job\tTest\t2027-01-01T13:36:02.4900287Z ##[error]Task failed\n",
+            "Job\tTest\t2027-01-01T13:36:02.4900287Z words after the mark are dropped\n",
+        );
+        let got = failure(log);
+        assert_eq!(got.failing, vec!["keeps_bound".to_string()]);
+        assert_eq!(
+            got.output,
+            "running 2 tests\ntest keeps_bound ... FAILED\ntest stays_open ... ok\n##[error]Task failed"
+        );
+    }
+
+    #[test]
+    fn a_build_that_did_not_compile_names_nothing() {
+        let log = concat!(
+            "Job\tBuild\t2027-01-01T13:36:02.4900287Z error[E0308]: mismatched types\n",
+            "Job\tBuild\t2027-01-01T13:36:02.4900287Z   expected `i32`, found `&str`\n",
+        );
+        let got = failure(log);
+        assert!(got.failing.is_empty());
+        assert!(got.output.contains("error[E0308]: mismatched types"));
+        assert!(got.output.contains("expected `i32`, found `&str`"));
+    }
+
+    #[test]
+    fn a_line_without_the_start_stays_whole() {
+        let log = concat!(
+            "plain words\n",
+            "Job\tBuild\t2027-01-01T13:36:02.4900287Z seen\n",
+            "Job\tBuild\twords without a time\n",
+        );
+        assert_eq!(
+            failure(log).output,
+            "plain words\nseen\nJob\tBuild\twords without a time"
+        );
+    }
+
+    #[test]
+    fn colour_codes_and_control_characters_go_away() {
+        let log = concat!(
+            "Job\tTest\t2027-01-01T13:36:02.4900287Z \u{1b}[31mtest bad ... FAILED\u{1b}[0m\n",
+            "Job\tTest\t2027-01-01T13:36:02.4900287Z \u{1b}[1;32mok\u{7} tab\tkept",
+        );
+        let got = failure(log);
+        assert_eq!(got.failing, vec!["bad".to_string()]);
+        assert_eq!(got.output, "test bad ... FAILED\nok tab\tkept");
+    }
+
+    #[test]
+    fn at_most_twenty_failing_names_sorted() {
+        let log: String = (1..=25)
+            .map(|i| format!("Job\tTest\t2027-01-01T13:36:02.4900287Z test t{i} ... FAILED\n"))
+            .collect();
+        let got = failure(&log);
+        assert_eq!(got.failing.len(), MAX_NAMES);
+        assert!(got.failing.windows(2).all(|pair| pair[0] < pair[1]));
+    }
+
+    #[test]
+    fn a_long_log_keeps_its_end_and_whole_letters() {
+        let log = format!("{}éé", "a".repeat(MAX_OUTPUT - 1));
+        let got = failure(&log);
+        assert_eq!(got.output.chars().count(), MAX_OUTPUT);
+        assert!(got.output.ends_with("éé"));
+    }
+
+    #[test]
+    fn an_empty_log_gives_nothing() {
+        let got = failure("");
+        assert!(got.failing.is_empty());
+        assert_eq!(got.output, "");
     }
 }
