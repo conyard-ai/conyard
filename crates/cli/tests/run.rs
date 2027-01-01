@@ -875,6 +875,12 @@ mod needs_lock {
         assert!(all.iter().all(|t| t.state == State::Queued), "{all:?}");
         assert!(!all.iter().any(|t| t.state == State::NeedsYou), "{all:?}");
         assert_eq!(queue.all_broken().unwrap().len(), 1);
+        // Only the first task ran the checks. The others wait because of what it found.
+        let tries: usize = all
+            .iter()
+            .map(|t| queue.attempts(t.id).unwrap().len())
+            .sum();
+        assert_eq!(tries, 1);
         let shown = text(&s.conyard(&["show", &all[0].id.to_string()]));
         assert!(
             shown.contains("the main branch fails its own checks"),
