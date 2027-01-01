@@ -2,6 +2,7 @@
 //! Agents never reach this code and never see a GitHub login.
 
 use crate::{
+    ci::{self, Ci},
     intake::Contract,
     process,
     queue::{Queue, Review, Reviewer, State},
@@ -516,6 +517,21 @@ struct PrView {
     head: String,
     /// Our own review of the newest commit: the number of findings, if given.
     code_review: Option<Option<u32>>,
+    /// What GitHub's checks said about the pull request.
+    ci: Ci,
+}
+
+impl Default for PrView {
+    fn default() -> Self {
+        Self {
+            state: String::new(),
+            review: None,
+            reviewers: Vec::new(),
+            head: String::new(),
+            code_review: None,
+            ci: Ci::Unknown,
+        }
+    }
 }
 
 /// Reads one `gh pr view URL --json state,reviewDecision,latestReviews` answer.
@@ -553,6 +569,7 @@ fn parse_pr_view(json: &str) -> Result<PrView, String> {
         reviewers,
         head: v["headRefOid"].as_str().unwrap_or("").to_string(),
         code_review: None,
+        ci: ci::read(&v["statusCheckRollup"]),
     })
 }
 
@@ -595,7 +612,7 @@ fn own_review(json: &str, me: &str, commit: &str) -> Option<Option<u32>> {
 
 /// What GitHub says about one pull request, and the state that follows from it.
 fn look_at(url: &str, root: &Path, me: &str) -> Result<(PrView, Option<State>), String> {
-    let fields = "state,reviewDecision,latestReviews,headRefOid,reviews";
+    let fields = "state,reviewDecision,latestReviews,headRefOid,reviews,statusCheckRollup";
     let text = tool("gh", &["pr", "view", url, "--json", fields], root)?;
     let mut view = parse_pr_view(&text)?;
     view.code_review = own_review(&text, me, &view.head);
@@ -706,6 +723,10 @@ pub fn sync_changes(queue: &mut Queue) -> Result<SyncChanges, String> {
         } else {
             queue.record_newest_commit(task.id, &view.head)
         };
+        // Without a readable answer the last one stays, with its time.
+        if saved.is_ok() && !view.head.is_empty() && view.ci != Ci::Unknown {
+            saved = queue.record_ci(task.id, &view.head, &view.ci);
+        }
         if saved.is_ok()
             && let Some(findings) = view.code_review
         {
