@@ -19,9 +19,9 @@
   /* Stack each worker's row as one fact below the other; keep the head for readers. */
   .usage-table thead th { position: absolute; width: 1px; height: 1px; padding: 0;
     border: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .usage-table, .usage-table tr, .usage-table th, .usage-table td { display: block; }
+  .usage-table, .usage-table caption, .usage-table tbody, .usage-table tr, .usage-table th, .usage-table td { display: block; }
   .usage-table { min-width: 0; }
-  .usage-table th, .usage-table td { padding: 4px 0; overflow-wrap: anywhere; }
+  .usage-table th, .usage-table td { padding: 4px 8px; overflow-wrap: anywhere; }
   .usage-table td[data-label]::before { content: attr(data-label); float: left;
     margin-right: 8px; color: var(--muted); font-family: var(--sans); font-weight: 400; }
 }
