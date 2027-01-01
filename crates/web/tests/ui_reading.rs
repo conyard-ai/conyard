@@ -299,3 +299,100 @@ fn what_is_read_stands_on_top_and_the_oldest_pull_request_waits_next() {
     // The reviewer takes the oldest first, whatever the priority of the task.
     assert_eq!(head_and_order(vec![urgent, old, read]).1, ["40", "9", "30"]);
 }
+
+/// The words of the reviewer box after a reading, and the page that carries it.
+fn after_reading(by: Option<&str>, review: queue::CodeReview) -> (Option<String>, String) {
+    let mut c = review_card(1, None, review);
+    c.worker = Some("bob".into());
+    c.read_by = by.map(str::to_string);
+    let data = overview_of(vec![c], vec![hosted_reader("alice")]);
+    let view = board::board(&data);
+    let card = view
+        .columns
+        .iter()
+        .flat_map(|col| col.cards.iter())
+        .next()
+        .unwrap();
+    let said = card.reader.as_ref().map(|r| r.said.clone());
+    let html = board::page(&data).unwrap();
+    assert_eq!(html.contains("chip--reader"), said.is_some(), "{html}");
+    if let Some(said) = &said {
+        assert!(html.contains(said), "{html}");
+    }
+    (said, html)
+}
+
+#[test]
+fn a_read_card_with_two_findings_says_how_many() {
+    let (said, html) = after_reading(Some("alice"), queue::CodeReview::Read(Some(2)));
+    assert_eq!(said.as_deref(), Some("read this, 2 findings"));
+    let chips = card_chips(&html);
+    assert_eq!(chips.len(), 2, "{html}");
+    assert!(
+        chips[0].contains(">bob<") && chips[0].contains("wrote this"),
+        "{}",
+        chips[0]
+    );
+    assert!(chips[1].starts_with(" chip--reader\""), "{}", chips[1]);
+    for class in ["who", "wname", "tier", "state"] {
+        assert!(
+            chips[1].contains(&format!("class=\"{class}\"")),
+            "{}",
+            chips[1]
+        );
+    }
+    assert!(chips[1].contains("card-mark--reviews"), "{}", chips[1]);
+    assert!(
+        chips[1].contains(">alice<") && chips[1].contains("hosted"),
+        "{}",
+        chips[1]
+    );
+    // The box stays when such a card stands in another column.
+    let mut approved = review_card(1, None, queue::CodeReview::Read(Some(2)));
+    approved.review = Some(queue::Review::Approved);
+    approved.worker = Some("bob".into());
+    approved.read_by = Some("alice".into());
+    let approved_html =
+        board::page(&overview_of(vec![approved], vec![hosted_reader("alice")])).unwrap();
+    assert!(
+        approved_html.contains("read this, 2 findings"),
+        "{approved_html}"
+    );
+}
+
+#[test]
+fn a_read_card_with_one_finding_says_one_finding() {
+    let (said, _) = after_reading(Some("alice"), queue::CodeReview::Read(Some(1)));
+    assert_eq!(said.as_deref(), Some("read this, 1 finding"));
+}
+
+#[test]
+fn a_read_card_with_no_findings_says_no_findings() {
+    let (said, _) = after_reading(Some("alice"), queue::CodeReview::Read(Some(0)));
+    assert_eq!(said.as_deref(), Some("read this, no findings"));
+}
+
+#[test]
+fn a_partly_read_card_says_a_part_of_this() {
+    let (said, _) = after_reading(Some("alice"), queue::CodeReview::Read(None));
+    assert_eq!(said.as_deref(), Some("read a part of this"));
+}
+
+#[test]
+fn an_unknown_reviewer_has_no_reader_box() {
+    let (said, html) = after_reading(Some("nobody"), queue::CodeReview::Read(Some(1)));
+    assert_eq!(said, None);
+    let chips = card_chips(&html);
+    assert_eq!(chips.len(), 1, "{html}");
+    assert!(chips[0].contains("wrote this"), "{}", chips[0]);
+}
+
+#[test]
+fn a_waiting_card_has_no_reader_box() {
+    let (said, html) = after_reading(None, queue::CodeReview::Waiting);
+    assert_eq!(said, None);
+    assert!(html.contains("Waits for a reviewer, 2 min"), "{html}");
+    let chips = card_chips(&html);
+    assert_eq!(chips.len(), 1, "{html}");
+    assert!(chips[0].contains("wrote this"), "{}", chips[0]);
+}

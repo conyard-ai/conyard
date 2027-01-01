@@ -68,6 +68,10 @@ pub fn board(data: &overview::Overview) -> Board {
             .worker
             .as_deref()
             .and_then(|name| marks.get(name).copied());
+        view.reader = c
+            .read_by
+            .as_deref()
+            .and_then(|name| reader_box(data, name, read_words(c.code_review)));
         match c.state {
             queue::State::Proposed => proposed.push(view),
             queue::State::Queued => queued.push(view),
@@ -80,7 +84,9 @@ pub fn board(data: &overview::Overview) -> Board {
             queue::State::Review if data.waits_for_code_review(c) => {
                 view.code_review_line = None;
                 view.code_review_waiting = false;
-                view.review_look = Some(review_look(c, data, resting));
+                let look = review_look(c, data, resting);
+                view.reader = look.reader.clone();
+                view.review_look = Some(look);
                 code_review.push(view)
             }
             queue::State::Review => review.push(view),
@@ -255,6 +261,29 @@ pub fn board(data: &overview::Overview) -> Board {
     }
 }
 
+/// The words in the reviewer box after a reading.
+fn read_words(review: Option<queue::CodeReview>) -> String {
+    match review {
+        Some(queue::CodeReview::Read(Some(0))) => "read this, no findings".into(),
+        Some(queue::CodeReview::Read(Some(1))) => "read this, 1 finding".into(),
+        Some(queue::CodeReview::Read(Some(n))) => format!("read this, {n} findings"),
+        _ => "read a part of this".into(),
+    }
+}
+
+/// Finds the worker by name and builds its box, while reading or after the review.
+fn reader_box(data: &overview::Overview, name: &str, said: String) -> Option<card::Reader> {
+    data.workers
+        .iter()
+        .find(|w| w.name == name)
+        .map(|w| card::Reader {
+            name: w.name.clone(),
+            mark: worker::mark(w.own_agent, w.reviews_only),
+            local: w.local,
+            said,
+        })
+}
+
 /// The look of a code review card: READ when a reviewer reads the code, WAITS otherwise.
 fn review_look(
     card: &overview::Card,
@@ -269,15 +298,7 @@ fn review_look(
         } else {
             format!("{name} reads the code, {mins} min")
         };
-        let reader = data
-            .workers
-            .iter()
-            .find(|w| w.name == *name)
-            .map(|w| card::Reader {
-                name: w.name.clone(),
-                mark: worker::mark(w.own_agent, w.reviews_only),
-                local: w.local,
-            });
+        let reader = reader_box(data, name, "reads this".into());
         return card::ReviewLook {
             key: "read",
             word: "Reading",
@@ -471,6 +492,7 @@ mod tests {
             waits: None,
             code_review: None,
             reading: None,
+            read_by: None,
         }
     }
 

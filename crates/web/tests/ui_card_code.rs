@@ -51,6 +51,7 @@ fn card(goal: &str) -> overview::Card {
         waits: None,
         code_review: None,
         reading: None,
+        read_by: None,
     }
 }
 
