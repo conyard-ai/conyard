@@ -1080,6 +1080,13 @@ mod tests {
 
         let none = ready(&mut q, "another", "commit");
         q.record_code_review(none, "commit", Some(0)).unwrap();
+
+        // The reading of an older commit says nothing about the newest one.
+        let newer = ready(&mut q, "newer", "commit");
+        let r = q.begin_review(newer, "commit", "alice").unwrap();
+        q.review_step(r, queue::reviews::Did::Posted).unwrap();
+        q.record_code_review(newer, "commit", Some(0)).unwrap();
+        q.record_newest_commit(newer, "fix").unwrap();
         drop(q);
 
         let view = read(home.path()).unwrap();
@@ -1094,6 +1101,7 @@ mod tests {
         assert_eq!(by(posted), Some("alice"));
         assert_eq!(by(stopped), None, "the newest reading stopped");
         assert_eq!(by(none), None, "nobody read it");
+        assert_eq!(by(newer), None, "the newest commit waits");
     }
 
     #[test]
