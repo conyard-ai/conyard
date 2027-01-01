@@ -543,6 +543,7 @@ fn sync_without_a_change_prints_one_line() {
 
 const CI_GH: &str = r#"#!/bin/bash
 if [ "$1 $2" = "api user" ]; then echo me; exit 0; fi
+case "$5" in *statusCheckRollup*) ;; *) echo "not asked: $*" >&2; exit 9 ;; esac
 case "$3" in
   *pull/1)
     if [ -f "$(dirname "$0")/../answered" ]; then
