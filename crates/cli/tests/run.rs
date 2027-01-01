@@ -143,6 +143,9 @@ fn init_detects_and_never_overwrites() {
     let text = fs::read_to_string(&file).unwrap();
     assert!(text.contains("unittest discover -v -s tests") && text.contains("private = true"));
     assert!(!text.contains(s.dir.path().to_str().unwrap()), "{text}");
+    for limit in ["max_diff_lines = 400", "max_test_lines = 400"] {
+        assert!(text.lines().any(|l| l == limit), "{text}");
+    }
     fs::write(&file, "mine").unwrap();
     assert!(s.conyard(&["init"]).status.success());
     assert_eq!(fs::read_to_string(&file).unwrap(), "mine");

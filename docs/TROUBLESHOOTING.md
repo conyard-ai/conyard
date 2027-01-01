@@ -75,7 +75,8 @@ The change adds and removes more lines than `max_diff_lines` in
 have a limit of their own; tests inside a code file count as code.
 
 - Split the task into smaller ones and add each with `conyard add task.toml -p 1`.
-- Or raise `max_diff_lines` in `.conyard/project.toml` and approve it again
+- Or raise the limit that the message speaks of, `max_diff_lines` or for tests
+  `max_test_lines`, in `.conyard/project.toml` and approve it again
   with `conyard enable`.
 
 ## No approved model can work now
