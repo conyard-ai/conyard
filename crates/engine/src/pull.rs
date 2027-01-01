@@ -1,9 +1,19 @@
 //! A look only suggests. It says which issues of one label Conyard would take,
 //! and why it would not take the others. The owner approves before any start,
 //! so nothing here writes a task or changes its state.
-//! It reads no file, no clock and no network.
+//! `look` reads no file, no clock and no network. `show` reads the queue and GitHub
+//! and only prints.
 
-use crate::sources::Found;
+use crate::{
+    queue::Queue,
+    settings,
+    sources::{Found, GitHub},
+    workspace::git,
+};
+use std::path::{Path, PathBuf};
+
+/// The label of the issues Conyard would take, when no other is named.
+pub const LABEL: &str = "conyard";
 
 /// One issue of a look: what it is, and why Conyard would not take it.
 #[derive(Debug, Clone)]
@@ -43,6 +53,71 @@ fn skip_of(found: &Found, known: &[String]) -> Option<String> {
         Ok(_) => None,
         Err(why) => Some(why.clone()),
     }
+}
+
+/// One line of plain text for one issue: what it is, and whether it would be taken.
+fn line(look: &Look) -> String {
+    let title = title_of(&look.found.title);
+    match &look.skip {
+        None => format!("#{} would be taken: {title}", look.found.key),
+        Some(why) => format!("#{} is skipped, {why}: {title}", look.found.key),
+    }
+}
+
+/// The title as one short line of plain characters.
+fn title_of(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control()).take(80).collect()
+}
+
+/// The lines for people: one per issue, then the last one that counts them.
+pub fn lines(looks: &[Look], label: &str) -> Vec<String> {
+    if looks.is_empty() {
+        return vec![format!("No open issue has the label {label}.")];
+    }
+    let taken = looks.iter().filter(|l| l.skip.is_none()).count();
+    let mut out: Vec<String> = looks.iter().map(line).collect();
+    out.push(format!(
+        "{taken} of {} issue{} with the label {label} would be taken. This only looks; nothing was added.",
+        looks.len(),
+        if looks.len() == 1 { "" } else { "s" }
+    ));
+    out
+}
+
+/// The issue numbers of the project at `root` that Conyard knows already, whatever their state.
+fn known_keys(queue: &Queue, root: &str) -> Result<Vec<String>, String> {
+    let mut keys = Vec::new();
+    for task in queue.tasks()? {
+        let (source, key) = queue.source(task.id)?;
+        if task.project == root && source == "github" {
+            keys.push(key);
+        }
+    }
+    Ok(keys)
+}
+
+/// `conyard pull`: prints which issues of one label Conyard would take, and why not the
+/// others. It adds, starts and changes nothing.
+pub fn show(dir: &Path, label: &str) -> Result<(), String> {
+    // CONYARD_HOME stands alone, so the home folder of the user does not matter.
+    let user = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    let home = settings::conyard_home(&user);
+    // The queue names a project by its top folder, and this may run in one below.
+    let root = git(dir, &["rev-parse", "--show-toplevel"])
+        .map_err(|_| format!("{} is not in a git project", dir.display()))?;
+    // Without a database nothing is known yet, so every issue counts as new.
+    let known = if home.join("conyard.db").exists() {
+        known_keys(&Queue::open_read_only(&home)?, root.trim())?
+    } else {
+        Vec::new()
+    };
+    let found = GitHub::new(dir).labelled(label)?;
+    for line in lines(&look(found, label, &known), label) {
+        println!("{line}");
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -163,5 +238,52 @@ mod tests {
     fn an_empty_label_takes_nothing() {
         assert!(look(mine(), "", &[]).is_empty());
         assert!(look(mine(), "", &["7".to_string()]).is_empty());
+    }
+
+    /// One line for each issue, and the last line counts how many would be taken.
+    #[test]
+    fn each_issue_gets_one_line_and_the_last_counts_them() {
+        let looks = look(
+            vec![
+                issue("12", &["conyard"], true, ready()),
+                issue("13", &["conyard"], false, ready()),
+            ],
+            "conyard",
+            &[],
+        );
+        assert_eq!(
+            lines(&looks, "conyard"),
+            [
+                "#12 would be taken: Issue 12",
+                "#13 is skipped, it was opened by someone else: Issue 13",
+                "1 of 2 issues with the label conyard would be taken. This only looks; nothing was added.",
+            ]
+        );
+    }
+
+    /// One issue is one issue, and nothing leaves the last line.
+    #[test]
+    fn one_issue_and_no_issue_each_say_their_own_word() {
+        let one = look(mine(), "conyard", &[]);
+        assert_eq!(
+            lines(&one, "conyard").last().unwrap(),
+            "1 of 1 issue with the label conyard would be taken. This only looks; nothing was added."
+        );
+        assert_eq!(
+            lines(&[], "conyard"),
+            ["No open issue has the label conyard."]
+        );
+    }
+
+    /// A long title is cut to 80 letters and loses its control characters.
+    #[test]
+    fn a_long_title_with_control_characters_is_short_and_plain() {
+        let mut found = issue("12", &["conyard"], true, ready());
+        found.title = format!("a\u{7}{}", "b".repeat(90) + "tail");
+        let looks = look(vec![found], "conyard", &[]);
+        assert_eq!(
+            lines(&looks, "conyard")[0],
+            format!("#12 would be taken: a{}", "b".repeat(79))
+        );
     }
 }

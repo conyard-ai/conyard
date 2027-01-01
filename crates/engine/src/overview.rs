@@ -6,6 +6,7 @@ pub mod tail;
 
 use crate::{
     check,
+    ci::Ci,
     limits::Limits,
     process,
     queue::{self, Queue},
@@ -67,6 +68,15 @@ pub struct Card {
     pub reading: Option<(String, i64)>,
     /// Who posted the newest recorded code review of the newest commit.
     pub read_by: Option<String>,
+    /// What GitHub's checks said about the pull request of this card.
+    pub ci: Option<queue::CiSeen>,
+}
+
+/// Why GitHub's checks hold up a card in review.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Held {
+    Failed(String),
+    Waits(String),
 }
 
 #[derive(Debug, Clone)]
@@ -109,6 +119,33 @@ impl Overview {
         self.workers
             .iter()
             .any(|w| w.reviews_only && w.state != "off")
+    }
+
+    /// Why GitHub's checks hold up a card in review, if they do. Pure: no files, no clock.
+    pub fn held(&self, card: &Card) -> Option<Held> {
+        if card.state != queue::State::Review || card.pull_request.is_none() {
+            return None;
+        }
+        match &card.ci.as_ref()?.said {
+            Ci::Failed(failed) => {
+                let first = failed.first()?;
+                let text = if failed.len() == 1 {
+                    format!("GitHub: {} failed", first.name)
+                } else {
+                    format!(
+                        "GitHub: {} and {} more failed",
+                        first.name,
+                        failed.len() - 1
+                    )
+                };
+                Some(Held::Failed(text))
+            }
+            Ci::Running => Some(Held::Waits("GitHub is checking".into())),
+            Ci::Unknown => Some(Held::Waits(
+                "What GitHub's checks say is not known yet".into(),
+            )),
+            Ci::Passed | Ci::Nothing => None,
+        }
     }
 }
 
@@ -347,6 +384,7 @@ fn card(
         code_review: s.code_review,
         reading: reading(s.reading.as_ref(), process::started),
         read_by,
+        ci: s.ci,
     }
 }
 
@@ -771,6 +809,7 @@ mod tests {
             code_review: None,
             reading: None,
             read_by: None,
+            ci: None,
         };
         let cards = vec![
             card(10, queue::State::Running, Some("w")),
@@ -1195,6 +1234,141 @@ mod tests {
                 "{state:?} {review:?} {code_review:?} {worker:?}"
             );
         }
+    }
+
+    fn ci_card(said: Ci, state: queue::State, pr: bool) -> Card {
+        Card {
+            state,
+            pull_request: pr.then(|| "https://github.com/o/r/pull/7".into()),
+            ci: Some(queue::CiSeen { said, at: None }),
+            ..Card::default()
+        }
+    }
+
+    #[test]
+    fn held_follows_what_github_said() {
+        let view = Overview {
+            cards: Vec::new(),
+            workers: Vec::new(),
+            broken: Vec::new(),
+        };
+        let failed = |name: &str| crate::ci::FailedCheck {
+            name: name.into(),
+            link: None,
+        };
+        assert_eq!(
+            view.held(&ci_card(Ci::Passed, queue::State::Review, true)),
+            None
+        );
+        assert_eq!(
+            view.held(&ci_card(Ci::Nothing, queue::State::Review, true)),
+            None
+        );
+        assert_eq!(
+            view.held(&ci_card(
+                Ci::Failed(vec![failed("build")]),
+                queue::State::Review,
+                true
+            )),
+            Some(Held::Failed("GitHub: build failed".into()))
+        );
+        assert_eq!(
+            view.held(&ci_card(
+                Ci::Failed(vec![failed("build"), failed("test"), failed("lint")]),
+                queue::State::Review,
+                true
+            )),
+            Some(Held::Failed("GitHub: build and 2 more failed".into()))
+        );
+        assert_eq!(
+            view.held(&ci_card(Ci::Running, queue::State::Review, true)),
+            Some(Held::Waits("GitHub is checking".into()))
+        );
+        assert_eq!(
+            view.held(&ci_card(Ci::Unknown, queue::State::Review, true)),
+            Some(Held::Waits(
+                "What GitHub's checks say is not known yet".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn held_only_applies_to_review_cards_with_a_pull_request() {
+        let view = Overview {
+            cards: Vec::new(),
+            workers: Vec::new(),
+            broken: Vec::new(),
+        };
+        let seen = || {
+            Ci::Failed(vec![crate::ci::FailedCheck {
+                name: "build".into(),
+                link: None,
+            }])
+        };
+        for state in [
+            queue::State::Queued,
+            queue::State::Running,
+            queue::State::Merged,
+        ] {
+            assert_eq!(view.held(&ci_card(seen(), state, true)), None);
+        }
+        assert_eq!(
+            view.held(&ci_card(seen(), queue::State::Review, false)),
+            None
+        );
+        assert_eq!(
+            view.held(&Card {
+                state: queue::State::Review,
+                pull_request: Some("https://github.com/o/r/pull/7".into()),
+                ..Card::default()
+            }),
+            None
+        );
+    }
+
+    #[test]
+    fn a_card_carries_what_githubs_checks_said() {
+        let home = tempfile::tempdir().unwrap();
+        let mut q = Queue::open(home.path()).unwrap();
+        let id = add(&mut q, "issue", "Fix the rounding", 0);
+        let owner = queue::Owner {
+            pid: 1,
+            started: "x".into(),
+        };
+        let c = q
+            .claim(Some(id), &owner, |_| Ok(("local-w".into(), "c".into())))
+            .unwrap()
+            .unwrap();
+        q.step(&c, queue::State::Checking).unwrap();
+        q.finish(
+            &c,
+            &queue::Ending {
+                state: queue::State::Review,
+                reason: None,
+                session: None,
+                patch: None,
+                tokens_in: 0,
+                tokens_out: 0,
+            },
+        )
+        .unwrap();
+        q.reserve(id, "b", "c").unwrap();
+        q.record_pull_request(id, "https://github.com/o/r/pull/7")
+            .unwrap();
+        let said = Ci::Failed(vec![crate::ci::FailedCheck {
+            name: "build".into(),
+            link: None,
+        }]);
+        q.record_ci(id, "c", &said).unwrap();
+        drop(q);
+
+        let view = read(home.path()).unwrap();
+        let card = view.cards.iter().find(|c| c.id == id).unwrap();
+        assert_eq!(card.ci.as_ref().map(|c| c.said.clone()), Some(said));
+        assert_eq!(
+            view.held(card),
+            Some(Held::Failed("GitHub: build failed".into()))
+        );
     }
 
     #[test]

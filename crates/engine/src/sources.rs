@@ -40,6 +40,32 @@ impl GitHub {
             dir: dir.to_path_buf(),
         }
     }
+
+    /// The open issues of one label. An empty label or one that starts with `-` is an
+    /// error, so `gh` is never called with it.
+    pub fn labelled(&self, label: &str) -> Result<Vec<Found>, String> {
+        if label.is_empty() {
+            return Err("the label is empty".into());
+        }
+        if label.starts_with('-') {
+            return Err(format!(
+                "the label {label:?} starts with `-`, so it would be taken as an option of `gh`"
+            ));
+        }
+        self.issues(&["--label", label], "200")
+    }
+
+    /// One call of `gh issue list` with the extra words and the limit.
+    fn issues(&self, extra: &[&str], limit: &str) -> Result<Vec<Found>, String> {
+        let words: Vec<&str> = ["issue", "list", "--state", "open", "--limit", limit]
+            .into_iter()
+            .chain(extra.iter().copied())
+            .chain(["--json", "number,title,url,labels,author,body"])
+            .collect();
+        let me = publish::tool("gh", &["api", "user", "-q", ".login"], &self.dir)?;
+        let json = publish::tool("gh", &words, &self.dir)?;
+        parse_github(&json, &me)
+    }
 }
 
 impl Source for GitHub {
@@ -48,22 +74,7 @@ impl Source for GitHub {
     }
 
     fn list(&self) -> Result<Vec<Found>, String> {
-        let me = publish::tool("gh", &["api", "user", "-q", ".login"], &self.dir)?;
-        let json = publish::tool(
-            "gh",
-            &[
-                "issue",
-                "list",
-                "--state",
-                "open",
-                "--limit",
-                "100",
-                "--json",
-                "number,title,url,labels,author,body",
-            ],
-            &self.dir,
-        )?;
-        parse_github(&json, &me)
+        self.issues(&[], "100")
     }
 }
 
@@ -223,5 +234,13 @@ mod tests {
         let json = serde_json::json!([issue(31, "me", &["P1", "P3"], BLOCK)]);
         let found = parse_github(&json.to_string(), "me").unwrap();
         assert_eq!(found[0].priority, 1);
+    }
+
+    /// A label that is empty or looks like an option is refused before `gh` is called.
+    #[test]
+    fn an_empty_label_and_an_option_like_one_are_errors() {
+        let source = GitHub::new(Path::new("."));
+        assert!(source.labelled("").is_err());
+        assert!(source.labelled("-label").is_err());
     }
 }
