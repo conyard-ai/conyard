@@ -103,6 +103,8 @@ pub struct Task {
     pub waits_for_review: bool,
     /// It is queued, but too many results of its project wait for review.
     pub waits_for_room: bool,
+    /// What GitHub's checks say about its pull request, from `overview::held`.
+    pub held: Option<overview::Held>,
 }
 
 /// Everything the rules need. A `None` fact could not be checked.
@@ -366,10 +368,19 @@ pub fn lines(facts: &Facts) -> Vec<Line> {
             }
             match t.proven {
                 None => out.push(unknown(format!("Proof of task {}", t.id))),
-                Some(_) if t.pull_request.is_some() => out.push(fine(format!(
-                    "Task {} has a pull request that waits for a merge",
-                    t.id
-                ))),
+                Some(_) if t.pull_request.is_some() => match t.held.as_ref() {
+                    Some(overview::Held::Failed(words)) => out.push(problem(
+                        format!("Task {}: {words}", t.id),
+                        format!("Inspect with: conyard show {}", t.id),
+                    )),
+                    Some(overview::Held::Waits(words)) => {
+                        out.push(fine(format!("Task {} has a pull request, {words}", t.id)))
+                    }
+                    None => out.push(fine(format!(
+                        "Task {} has a pull request that waits for a merge",
+                        t.id
+                    ))),
+                },
                 Some(s) if s > MAX_PROVEN_WITHOUT_PR_S => out.push(problem(
                     format!(
                         "Task {} has been proven without a pull request for {}",
@@ -594,6 +605,12 @@ fn tasks(conyard_home: &Path, queue: Option<&Queue>, now: i64) -> Vec<Task> {
         .into_iter()
         .map(|t| (t.id, t.project))
         .collect();
+    // What GitHub's checks say about the pull request of each card, while the cards still exist.
+    let mut held: HashMap<i64, overview::Held> = view
+        .cards
+        .iter()
+        .filter_map(|card| view.held(card).map(|h| (card.id, h)))
+        .collect();
     view.cards
         .into_iter()
         .map(|card| {
@@ -616,6 +633,7 @@ fn tasks(conyard_home: &Path, queue: Option<&Queue>, now: i64) -> Vec<Task> {
                 proven: u64::try_from(now.saturating_sub(card.changed_at)).ok(),
                 worker: card.worker,
                 waits_for_review,
+                held: held.remove(&card.id),
             }
         })
         .collect()
@@ -739,6 +757,7 @@ mod tests {
             proven: None,
             worker: None,
             waits_for_review: false,
+            held: None,
         }
     }
     fn find<'a>(got: &'a [Line], needle: &str) -> Option<&'a Line> {
@@ -1101,6 +1120,58 @@ mod tests {
             None,
         );
         assert_eq!(top(&got), line(Mark::Problem, "1 problem", None));
+    }
+
+    #[test]
+    fn a_failed_check_of_the_pull_request_is_one_problem() {
+        let mut f = facts();
+        let mut t = task(4, State::Review);
+        t.proven = Some(10);
+        t.pull_request = Some("https://github.com/o/r/pull/1".into());
+        t.held = Some(overview::Held::Failed("GitHub: tests failed".into()));
+        f.tasks = vec![t];
+        let got = lines(&f);
+        check(
+            &got,
+            "Task 4: GitHub: tests failed",
+            Mark::Problem,
+            Some("Inspect with: conyard show 4"),
+        );
+        assert!(find(&got, "waits for a merge").is_none());
+    }
+
+    #[test]
+    fn running_checks_of_the_pull_request_are_a_fine_line() {
+        let mut f = facts();
+        let mut t = task(4, State::Review);
+        t.proven = Some(10);
+        t.pull_request = Some("https://github.com/o/r/pull/1".into());
+        t.held = Some(overview::Held::Waits("GitHub is checking".into()));
+        f.tasks = vec![t];
+        let got = lines(&f);
+        check(
+            &got,
+            "Task 4 has a pull request, GitHub is checking",
+            Mark::Fine,
+            None,
+        );
+        assert_eq!(top(&got), fine("All is well"));
+    }
+
+    #[test]
+    fn a_pull_request_without_an_answer_keeps_the_line_of_today() {
+        let mut f = facts();
+        let mut t = task(4, State::Review);
+        t.proven = Some(10);
+        t.pull_request = Some("https://github.com/o/r/pull/1".into());
+        f.tasks = vec![t];
+        let got = lines(&f);
+        check(
+            &got,
+            "Task 4 has a pull request that waits for a merge",
+            Mark::Fine,
+            None,
+        );
     }
 
     #[test]

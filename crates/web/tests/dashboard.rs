@@ -1,6 +1,7 @@
 //! One board opened over real HTTP, from the login to the live connection (docs/UI.md).
 
 use conyard_engine::{
+    ci::Ci,
     intake::Contract,
     queue::{Ending, New, Owner, Queue, State},
 };
@@ -66,6 +67,7 @@ fn seed(home: &Path) -> i64 {
     q.finish(&rev, &end(State::Review, None)).unwrap();
     q.reserve(review, "conyard/3", "sha").unwrap();
     q.record_pull_request(review, PR).unwrap();
+    q.record_ci(review, "sha", &Ci::Passed).unwrap();
 
     let done = claim(&mut q, merged);
     q.step(&done, State::Checking).unwrap();
