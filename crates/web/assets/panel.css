@@ -73,6 +73,14 @@
 .log li[data-kind="check"] { border-left-color: var(--ok); }
 .log-time { font-size: 10px; color: var(--muted); white-space: nowrap; }
 .log-text { word-break: break-word; }
+.review-line { margin-bottom: 6px; }
+.review { border: 1px solid var(--line-2); border-radius: 6px; padding: 7px 9px; margin-bottom: 6px; }
+.review summary { cursor: pointer; font-size: 11px; font-weight: 650; word-break: break-word; }
+.review-steps, .review-findings { margin: 6px 0 0; padding: 0; list-style: none;
+  display: flex; flex-direction: column; gap: 4px; font-size: 11px; }
+.review-steps li, .review-findings li { word-break: break-word; }
+.review-findings li { padding: 5px 8px; border-left: 2px solid var(--line);
+  background: var(--surface-2); border-radius: 0 4px 4px 0; }
 .hint { font-size: 11px; color: var(--muted); margin: 0; }
 @media (max-width: 640px) {
   .panel-times { margin-left: 0; }

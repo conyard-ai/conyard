@@ -1,7 +1,7 @@
 //! The task panel: header, contract, attempts, checks, diff and log (docs/UI.md).
 //! Pure view models from `story::Story`; templates do the escaping.
 
-use crate::view::{build, checks, diff, parts};
+use crate::view::{build, checks, code_review, diff, parts};
 use askama::Template;
 use conyard_engine::{
     grades::{self, Grade},
@@ -118,10 +118,20 @@ pub struct Panel {
     pub attempts: Vec<AttemptView>,
     /// Nothing when no attempt has a card; then the section is left out.
     pub report: Option<Report>,
+    pub code_review: Option<code_review::Section>,
     pub checks: Vec<checks::CheckView>,
     pub diff: diff::Diff,
     pub entries: Vec<LogEntry>,
     pub filters: [Filter; 4],
+}
+
+pub(crate) fn base(story: &Story) -> i64 {
+    story
+        .attempts
+        .first()
+        .map(|a| a.started)
+        .or_else(|| story.entries.first().map(|e| e.at))
+        .unwrap_or(0)
 }
 
 fn clock(at: i64) -> String {
@@ -139,7 +149,7 @@ fn since(at: i64, base: i64) -> String {
     format!("+{}m {:02}s", d / 60, d % 60)
 }
 
-fn time(at: i64, base: i64) -> Time {
+pub(crate) fn time(at: i64, base: i64) -> Time {
     Time {
         unix: at,
         clock: clock(at),
@@ -218,12 +228,7 @@ fn report(story: &Story) -> Option<Report> {
 }
 
 fn model(story: &Story) -> Panel {
-    let base = story
-        .attempts
-        .first()
-        .map(|a| a.started)
-        .or_else(|| story.entries.first().map(|e| e.at))
-        .unwrap_or(0);
+    let base = base(story);
     let state = story.state;
     let attempts = story
         .attempts
@@ -293,6 +298,7 @@ fn model(story: &Story) -> Panel {
         note: story.note.clone(),
         attempts,
         report: report(story),
+        code_review: code_review::section(story),
         checks: checks::from_story(story),
         diff: diff::from_patch(story.patch.as_deref().unwrap_or("")),
         entries,

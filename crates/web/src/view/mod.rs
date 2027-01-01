@@ -6,6 +6,7 @@ pub mod board;
 pub mod build;
 pub mod card;
 pub mod checks;
+pub mod code_review;
 pub mod diff;
 pub mod ideas;
 pub mod panel;
