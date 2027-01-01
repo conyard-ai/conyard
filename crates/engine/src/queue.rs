@@ -1377,12 +1377,13 @@ impl Queue {
     /// Writes why a task was added even though its preparation had problems. The reason is
     /// cut to 500 characters and has no control characters. It changes no state.
     pub fn added_anyway(&mut self, id: i64, reason: &str) -> Result<(), String> {
-        let plain: String = reason
-            .trim()
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(ANYWAY_MAX)
+        // A line break or a tab becomes one space, so that no words run together.
+        let parts: Vec<&str> = reason
+            .split(char::is_control)
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
             .collect();
+        let plain: String = parts.join(" ").chars().take(ANYWAY_MAX).collect();
         let tx = self.write()?;
         let known: bool = tx
             .query_row(
@@ -4467,6 +4468,17 @@ mod tests {
         let data = q.events(id).unwrap().last().unwrap().2.clone();
         assert_eq!(data.chars().count(), 500);
         assert!(!data.chars().any(char::is_control), "{data:?}");
+    }
+
+    #[test]
+    fn the_lines_of_a_reason_of_anyway_do_not_run_together() {
+        let (_home, mut q) = open();
+        let id = add(&mut q, "142", "'src/a.rs'", 1);
+        q.added_anyway(id, "line one\r\nline two\tend\n").unwrap();
+        assert_eq!(
+            q.events(id).unwrap().last().unwrap().2,
+            "line one line two end"
+        );
     }
 
     #[test]
