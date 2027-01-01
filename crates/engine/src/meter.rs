@@ -432,4 +432,26 @@ mod tests {
                 .is_empty()
         );
     }
+
+    #[test]
+    fn the_last_readers_come_newest_first() {
+        let home = tempfile::tempdir().unwrap();
+        assert!(last_readers(home.path()).is_empty());
+        for (run, by, age) in [
+            ("review-1-a", "old", 30),
+            ("review-2-b", "new", 10),
+            ("review-3-c", "middle", 20),
+            ("7", "a task", 1),
+        ] {
+            let dir = home.path().join("runs").join(run);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join(READER), by).unwrap();
+            let file = fs::File::options().write(true).open(dir.join(READER));
+            let at = SystemTime::now() - std::time::Duration::from_secs(age);
+            file.unwrap().set_modified(at).unwrap();
+        }
+        // An older version did not note who read.
+        fs::create_dir_all(home.path().join("runs/review-4-d")).unwrap();
+        assert_eq!(last_readers(home.path()), ["new", "middle", "old"]);
+    }
 }

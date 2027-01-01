@@ -132,7 +132,10 @@ fn reader<'a>(place: &'a Place, name: Option<&str>) -> Result<&'a Worker, String
     let readers = &place.settings.reviews.readers;
     // A wrong name is told at once, and not only when its turn comes.
     for name in readers.keys() {
-        place.settings.approved(name)?;
+        // Only its name, because the reviews are counted by it.
+        if !place.settings.workers.iter().any(|w| w.name == *name) {
+            return Err(format!("{name} in `readers` is not an approved worker"));
+        }
     }
     let ask = |name: Option<&str>| {
         place.reader(name, &|worker| {
@@ -143,6 +146,9 @@ fn reader<'a>(place: &'a Place, name: Option<&str>) -> Result<&'a Worker, String
         None => due(readers, &meter::last_readers(&place.conyard_home)),
         Some(_) => vec![],
     };
+    if name.is_none() && due.is_empty() && !readers.is_empty() {
+        return Err("no reviewer in `readers` has a share".into());
+    }
     let mut why = None;
     for name in due {
         match ask(Some(name)) {
@@ -1065,12 +1071,11 @@ mod tests {
         assert_eq!(chosen(&place, None).unwrap(), "x");
         queue.set_off("x", "costs").unwrap();
         assert!(chosen(&place, None).is_err());
+        queue.clear_off("x").unwrap();
+        place.settings = settings("x = 0\ny = 0");
+        assert!(chosen(&place, None).unwrap_err().contains("has a share"));
         place.settings = settings("x = 1\nz = 1");
-        assert!(
-            chosen(&place, None)
-                .unwrap_err()
-                .contains("z is not an approved worker")
-        );
+        assert!(chosen(&place, None).unwrap_err().contains("z in `readers`"));
     }
 
     #[test]
