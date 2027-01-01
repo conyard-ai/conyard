@@ -1,7 +1,7 @@
 //! What `conyard list` and `conyard show` print.
 
 use super::*;
-use crate::queue::CodeReview;
+use crate::{ci::Ci, queue::CodeReview};
 
 /// `conyard list`
 pub fn list() -> Result<(), String> {
@@ -206,6 +206,35 @@ fn wait_line(waits: Option<&waits::Reason>) -> Option<String> {
     })
 }
 
+/// The one line under a review card's contract, naming what GitHub's checks said
+/// about its pull request. Pure: no files, no clock.
+fn github_line(view: &overview::Overview, id: i64) -> Option<String> {
+    let card = view.cards.iter().find(|c| c.id == id)?;
+    if card.state != State::Review || card.pull_request.is_none() {
+        return None;
+    }
+    let said = &card.ci.as_ref()?.said;
+    let words = match view.held(card) {
+        Some(overview::Held::Failed(words)) => {
+            let link = match said {
+                Ci::Failed(failed) => failed.first().and_then(|f| f.link.as_deref()),
+                _ => None,
+            };
+            match link {
+                Some(link) => format!("{words} ({link})"),
+                None => words,
+            }
+        }
+        Some(overview::Held::Waits(words)) => words,
+        None => match said {
+            Ci::Passed => "passed on GitHub".into(),
+            Ci::Nothing => "none on GitHub".into(),
+            _ => return None,
+        },
+    };
+    Some(format!("Checks     {words}"))
+}
+
 /// `conyard show`
 pub fn show(id: i64) -> Result<(), String> {
     let place = Place::find()?;
@@ -226,6 +255,12 @@ pub fn show(id: i64) -> Result<(), String> {
         if let Some(line) = wait_line(reasons.get(&id)) {
             println!("{}", clean(&line));
         }
+    }
+    if t.state == State::Review
+        && let Ok(view) = overview::read(&place.conyard_home)
+        && let Some(line) = github_line(&view, id)
+    {
+        println!("{}", clean(&line));
     }
     if let Some(why) = &t.reason {
         println!("\n{}", clean(why));
@@ -272,6 +307,114 @@ pub fn show(id: i64) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{super::tests::Fixture, *};
+    use crate::{ci::FailedCheck, overview::Card, queue::CiSeen};
+
+    fn ci_card(id: i64, said: Ci, state: State, pr: bool) -> Card {
+        Card {
+            id,
+            state,
+            pull_request: pr.then(|| "https://github.com/o/r/pull/7".into()),
+            ci: Some(CiSeen { said, at: None }),
+            ..Card::default()
+        }
+    }
+
+    fn board(cards: Vec<Card>) -> overview::Overview {
+        overview::Overview {
+            cards,
+            workers: Vec::new(),
+            broken: Vec::new(),
+        }
+    }
+
+    fn failed(names: &[(&str, Option<&str>)]) -> Ci {
+        Ci::Failed(
+            names
+                .iter()
+                .map(|(name, link)| FailedCheck {
+                    name: (*name).into(),
+                    link: link.map(str::to_string),
+                })
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn github_line_names_every_answer_of_githubs_checks() {
+        let view = board(vec![
+            ci_card(1, Ci::Passed, State::Review, true),
+            ci_card(2, Ci::Nothing, State::Review, true),
+            ci_card(3, Ci::Running, State::Review, true),
+            ci_card(4, Ci::Unknown, State::Review, true),
+            ci_card(5, failed(&[("build", None)]), State::Review, true),
+            ci_card(
+                6,
+                failed(&[("build", Some("https://example.test/build"))]),
+                State::Review,
+                true,
+            ),
+            ci_card(
+                7,
+                failed(&[
+                    ("build", Some("https://example.test/build")),
+                    ("test", None),
+                    ("lint", None),
+                ]),
+                State::Review,
+                true,
+            ),
+        ]);
+        assert_eq!(
+            github_line(&view, 1),
+            Some("Checks     passed on GitHub".into())
+        );
+        assert_eq!(
+            github_line(&view, 2),
+            Some("Checks     none on GitHub".into())
+        );
+        assert_eq!(
+            github_line(&view, 3),
+            Some("Checks     GitHub is checking".into())
+        );
+        assert_eq!(
+            github_line(&view, 4),
+            Some("Checks     What GitHub's checks say is not known yet".into())
+        );
+        assert_eq!(
+            github_line(&view, 5),
+            Some("Checks     GitHub: build failed".into())
+        );
+        assert_eq!(
+            github_line(&view, 6),
+            Some("Checks     GitHub: build failed (https://example.test/build)".into())
+        );
+        assert_eq!(
+            github_line(&view, 7),
+            Some("Checks     GitHub: build and 2 more failed (https://example.test/build)".into())
+        );
+        assert_eq!(github_line(&view, 8), None);
+    }
+
+    #[test]
+    fn github_line_needs_a_review_card_with_a_pull_request_and_ci() {
+        let view = board(vec![
+            ci_card(1, Ci::Passed, State::Review, false),
+            ci_card(2, Ci::Running, State::Review, false),
+            ci_card(3, failed(&[("build", None)]), State::Review, false),
+            ci_card(4, Ci::Passed, State::Queued, true),
+            ci_card(5, Ci::Running, State::Running, true),
+            ci_card(6, failed(&[("build", None)]), State::Merged, true),
+            Card {
+                id: 7,
+                state: State::Review,
+                pull_request: Some("https://github.com/o/r/pull/7".into()),
+                ..Card::default()
+            },
+        ]);
+        for id in 1..=7 {
+            assert_eq!(github_line(&view, id), None, "card {id}");
+        }
+    }
 
     #[test]
     fn wait_line_uses_the_words_without_the_doubled_waits_for() {
