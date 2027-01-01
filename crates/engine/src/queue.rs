@@ -12,6 +12,7 @@ use rusqlite::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashSet,
     fs,
     os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
@@ -19,7 +20,10 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+mod ci;
 pub mod reviews;
+
+pub use self::ci::CiSeen;
 
 /// A running attempt renews its lease every 10 seconds.
 pub const RENEW: Duration = Duration::from_secs(10);
@@ -30,7 +34,7 @@ const MAX_INTERRUPTED: i64 = 3;
 const CLAIM_TRIES: usize = 3;
 
 /// One step per version. Never change a step that was released; add a new one.
-const MIGRATIONS: [&str; 15] = [
+const MIGRATIONS: [&str; 16] = [
     "
 CREATE TABLE projects (
     id INTEGER PRIMARY KEY,
@@ -181,9 +185,17 @@ CREATE TABLE publications (
     );
     CREATE INDEX code_reviews_by_task ON code_reviews (task_id);
     ",
+    "
+    ALTER TABLE publications ADD COLUMN ci_commit TEXT;
+    ALTER TABLE publications ADD COLUMN ci TEXT;
+    ALTER TABLE publications ADD COLUMN ci_at INTEGER;
+    ALTER TABLE projects ADD COLUMN has_checks INTEGER NOT NULL DEFAULT 0;
+    ",
 ];
 
 const READING_SINCE: i64 = 14;
+/// The version of the database that knows what GitHub's checks said.
+const CI_SINCE: i64 = 16;
 /// The version of the database that knows which commit the code review read.
 const CODE_REVIEW_SINCE: i64 = 12;
 /// The version of the database that brought the table `broken_bases`.
@@ -428,6 +440,8 @@ pub struct Summary {
     pub code_review: Option<CodeReview>,
     /// Who is reading the commit of the current pull request.
     pub reading: Option<Reading>,
+    /// What GitHub's checks said about the commit of the current pull request.
+    pub ci: Option<CiSeen>,
 }
 
 /// One recorded attempt, read only (for the task panel).
@@ -660,6 +674,14 @@ impl Queue {
         } else {
             "NULL, NULL, NULL, NULL, NULL"
         };
+        let (ci_columns, with_checks) = if version(&self.db)? >= CI_SINCE {
+            (
+                "publications.ci_commit, publications.ci, publications.ci_at",
+                self.projects_with_checks()?,
+            )
+        } else {
+            ("NULL, NULL, NULL", HashSet::new())
+        };
         let mut q = self
             .db
             .prepare(&format!(
@@ -668,7 +690,8 @@ impl Queue {
                         publications.review, publications.reviewers, t.labels, t.not_before,
                         publications.pr_url,
                         {code_review},
-                        {reading}
+                        {reading},
+                        {ci_columns}
                  FROM tasks t JOIN projects p ON p.id = t.project_id
                  LEFT JOIN publications ON publications.task_id = t.id
                  ORDER BY t.priority, t.id",
@@ -685,6 +708,7 @@ impl Queue {
             let reviewers: Option<String> = r.get(9).map_err(text)?;
             let raw_labels: String = r.get(10).map_err(text)?;
             let pr_url: Option<String> = r.get(12).map_err(text)?;
+            let project: String = r.get(2).map_err(text)?;
             let commit: Option<String> = r.get(13).map_err(text)?;
             let reviewed_commit: Option<String> = r.get(14).map_err(text)?;
             let findings: Option<i64> = r.get(15).map_err(text)?;
@@ -707,11 +731,20 @@ impl Queue {
                 }),
                 _ => None,
             };
+            let kept_ci = (
+                r.get(21).map_err(text)?,
+                r.get(22).map_err(text)?,
+                r.get(23).map_err(text)?,
+            );
+            let has_checks = with_checks.contains(&project);
+            let ci = pr_url
+                .as_ref()
+                .map(|_| CiSeen::of(kept_ci, commit.as_deref(), has_checks));
             out.push(Summary {
                 id: r.get(0).map_err(text)?,
                 goal: field("goal"),
                 done_when: field("done_when"),
-                project: r.get(2).map_err(text)?,
+                project,
                 worker: r.get(3).map_err(text)?,
                 state: State::parse(&state)?,
                 reason: r.get(5).map_err(text)?,
@@ -727,6 +760,7 @@ impl Queue {
                 labels: labels(&raw_labels),
                 code_review,
                 reading,
+                ci,
             });
         }
         Ok(out)

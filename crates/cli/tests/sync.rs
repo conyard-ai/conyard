@@ -3,6 +3,7 @@
 mod own_home;
 
 use conyard_engine::{
+    ci::{Ci, FailedCheck},
     intake::Contract,
     queue::{CodeReview, Ending, New, Owner, Queue, State},
 };
@@ -538,4 +539,74 @@ fn sync_without_a_change_prints_one_line() {
         sync_out(dir.path(), &project, &home, None),
         "Nothing changed on GitHub.\n"
     );
+}
+
+const CI_GH: &str = r#"#!/bin/bash
+if [ "$1 $2" = "api user" ]; then echo me; exit 0; fi
+case "$5" in *statusCheckRollup*) ;; *) echo "not asked: $*" >&2; exit 9 ;; esac
+case "$3" in
+  *pull/1)
+    if [ -f "$(dirname "$0")/../answered" ]; then
+      echo '{"state":"OPEN","reviewDecision":null,"latestReviews":[],"headRefOid":"c1","reviews":[]}'
+    else
+      echo '{"state":"OPEN","reviewDecision":null,"latestReviews":[],"headRefOid":"c1","reviews":[],"statusCheckRollup":[{"name":"build","status":"COMPLETED","conclusion":"FAILURE"}]}'
+      touch "$(dirname "$0")/../answered"
+    fi ;;
+  *) echo "unexpected: $*" >&2; exit 9 ;;
+esac
+"#;
+
+#[test]
+fn sync_keeps_a_failed_check_after_a_sync_without_an_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let project = dir.path().join("project");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&project).unwrap();
+    let mut queue = Queue::open(&home).unwrap();
+    let id = review_task(&mut queue, &project, "ci", "https://example.test/pull/1");
+    drop(queue);
+
+    let bin = dir.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let gh = bin.join("gh");
+    fs::write(&gh, CI_GH).unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let expected = Ci::Failed(vec![FailedCheck {
+        name: "build".into(),
+        link: None,
+    }]);
+    assert_eq!(
+        sync_out(dir.path(), &project, &home, Some(&bin)),
+        "Nothing changed on GitHub.\n"
+    );
+    let queue = Queue::open(&home).unwrap();
+    let first = queue
+        .summaries()
+        .unwrap()
+        .into_iter()
+        .find(|s| s.id == id)
+        .unwrap()
+        .ci
+        .unwrap();
+    assert_eq!(first.said, expected);
+    let at = first.at.unwrap();
+    drop(queue);
+
+    assert_eq!(
+        sync_out(dir.path(), &project, &home, Some(&bin)),
+        "Nothing changed on GitHub.\n"
+    );
+    let queue = Queue::open(&home).unwrap();
+    let again = queue
+        .summaries()
+        .unwrap()
+        .into_iter()
+        .find(|s| s.id == id)
+        .unwrap()
+        .ci
+        .unwrap();
+    assert_eq!(again, first);
+    assert_eq!(again.at, Some(at));
 }
