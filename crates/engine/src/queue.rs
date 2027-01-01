@@ -1302,7 +1302,14 @@ impl Queue {
         if end.state == Queued {
             requeue(&tx, id, claim.attempt)?;
         } else {
-            change(&tx, id, attempt, end.state, By::Conyard, end.reason)?;
+            // A repair that fails goes back to review with its reason, so the pull request
+            // stays watched; otherwise the end state stands.
+            let to = if end.state == NeedsYou && repairs::has_for_newest(&tx, id)? {
+                Review
+            } else {
+                end.state
+            };
+            change(&tx, id, attempt, to, By::Conyard, end.reason)?;
         }
         tx.commit().map_err(text)
     }

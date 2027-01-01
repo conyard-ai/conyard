@@ -1,7 +1,7 @@
 //! Sending a published result back to work together with the proof that GitHub rejected it.
 
 use super::{Queue, State, event, now, state, text, version};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
 /// The version of the database that brought the table `repairs`.
@@ -140,6 +140,22 @@ impl Queue {
     }
 }
 
+/// Whether this task has a repair for the newest commit of its pull request.
+/// Used by `finish` inside the same write transaction.
+pub(super) fn has_for_newest(tx: &Transaction, id: i64) -> Result<bool, String> {
+    if version(tx)? < SINCE {
+        return Ok(false);
+    }
+    tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM repairs r
+             JOIN publications p ON p.task_id = r.task_id
+             WHERE r.task_id = ?1 AND r.commit_sha = COALESCE(p.newest_commit, p.commit_sha))",
+        [id],
+        |r| r.get(0),
+    )
+    .map_err(text)
+}
+
 fn tail(long: &str, most: usize) -> String {
     let skip = long.chars().count().saturating_sub(most);
     long.chars().skip(skip).collect()
@@ -148,7 +164,7 @@ fn tail(long: &str, most: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        super::{MIGRATIONS, NAMES as STATE_NAMES, New, migrate},
+        super::{Claim, Ending, MIGRATIONS, NAMES as STATE_NAMES, New, Owner, migrate},
         *,
     };
     use crate::intake::Contract;
@@ -373,5 +389,154 @@ mod tests {
             q.start_repair(1, "c", &proof("ci"), 3),
             Ok(Repair::Started(1))
         );
+    }
+
+    /// Claims one named task through the queue and moves it to `checking`.
+    fn claim_to_checking(q: &mut Queue, id: i64) -> Claim {
+        let owner = Owner {
+            pid: 1,
+            started: "x".into(),
+        };
+        let c = q
+            .claim(Some(id), &owner, |_| Ok(("w".into(), "sha".into())))
+            .unwrap()
+            .unwrap();
+        q.step(&c, State::Checking).unwrap();
+        c
+    }
+
+    /// Finishes an attempt with the given end state and reason.
+    fn ending(state: State, reason: &str) -> Ending<'_> {
+        Ending {
+            state,
+            reason: Some(reason),
+            session: None,
+            patch: None,
+            tokens_in: 1,
+            tokens_out: 2,
+        }
+    }
+
+    /// Publishes a task using the queue's own state changes, not a direct update.
+    fn real_published(q: &mut Queue, key: &str, commit: &str) -> i64 {
+        let id = add(q, key);
+        let c = claim_to_checking(q, id);
+        q.finish(
+            &c,
+            &Ending {
+                state: State::Review,
+                reason: None,
+                session: None,
+                patch: None,
+                tokens_in: 1,
+                tokens_out: 2,
+            },
+        )
+        .unwrap();
+        q.reserve(id, "b", commit).unwrap();
+        q.record_pull_request(id, &format!("https://github.com/o/r/pull/{id}"))
+            .unwrap();
+        id
+    }
+
+    #[test]
+    fn a_failed_repair_goes_back_to_review_with_its_reason() {
+        let (_home, mut q) = open();
+        let id = real_published(&mut q, "p", "c");
+        assert_eq!(
+            q.start_repair(id, "c", &proof("ci/test"), 3),
+            Ok(Repair::Started(1))
+        );
+
+        let c = claim_to_checking(&mut q, id);
+        q.finish(&c, &ending(State::NeedsYou, "checks still fail"))
+            .unwrap();
+
+        let task = q.task(id).unwrap();
+        assert_eq!(task.state, State::Review);
+        assert_eq!(task.reason.as_deref(), Some("checks still fail"));
+        let (stop_reason, attempt_state): (String, String) =
+            q.db.query_row(
+                "SELECT stop_reason, state FROM attempts WHERE id = ?1",
+                [c.attempt],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(stop_reason, "checks still fail");
+        assert_eq!(attempt_state, "ended");
+        let last = q.timeline(id).unwrap().pop().unwrap();
+        assert_eq!(last.2, "review");
+        assert_eq!(last.3, "checks still fail");
+        assert_eq!(last.1, Some(c.n));
+
+        q.decide(id, State::Merged, None).unwrap();
+        assert_eq!(q.task(id).unwrap().state, State::Merged);
+    }
+
+    #[test]
+    fn a_successful_repair_ends_in_review() {
+        let (_home, mut q) = open();
+        let id = real_published(&mut q, "p", "c");
+        assert_eq!(
+            q.start_repair(id, "c", &proof("ci/test"), 3),
+            Ok(Repair::Started(1))
+        );
+
+        let c = claim_to_checking(&mut q, id);
+        q.finish(&c, &ending(State::Review, "fixed the check"))
+            .unwrap();
+
+        let task = q.task(id).unwrap();
+        assert_eq!(task.state, State::Review);
+        assert_eq!(task.reason.as_deref(), Some("fixed the check"));
+        let last = q.timeline(id).unwrap().pop().unwrap();
+        assert_eq!(last.2, "review");
+        assert_eq!(last.3, "fixed the check");
+        assert_eq!(last.1, Some(c.n));
+    }
+
+    #[test]
+    fn a_task_without_a_repair_still_needs_you() {
+        let (_home, mut q) = open();
+        let id = add(&mut q, "plain");
+        let c = claim_to_checking(&mut q, id);
+        q.finish(&c, &ending(State::NeedsYou, "no worker available"))
+            .unwrap();
+
+        let task = q.task(id).unwrap();
+        assert_eq!(task.state, State::NeedsYou);
+        assert_eq!(task.reason.as_deref(), Some("no worker available"));
+        let last = q.timeline(id).unwrap().pop().unwrap();
+        assert_eq!(last.2, "needs_you");
+        assert_eq!(last.3, "no worker available");
+        assert_eq!(last.1, Some(c.n));
+        assert_eq!(q.repair(id).unwrap(), None);
+    }
+
+    #[test]
+    fn an_interrupted_repair_is_queued_with_its_proof() {
+        let (_home, mut q) = open();
+        let id = real_published(&mut q, "p", "c");
+        let p = proof("ci/test");
+        assert_eq!(q.start_repair(id, "c", &p, 3), Ok(Repair::Started(1)));
+
+        let c = claim_to_checking(&mut q, id);
+        q.finish(&c, &ending(State::Queued, "worker stopped"))
+            .unwrap();
+
+        let task = q.task(id).unwrap();
+        assert_eq!(task.state, State::Queued);
+        assert_eq!(task.reason.as_deref(), Some("interrupted"));
+        let events = q.events(id).unwrap();
+        let last = events.last().unwrap();
+        assert_eq!(last.1, "queued");
+        assert_eq!(last.2, "interrupted");
+        assert_eq!(q.repair(id).unwrap(), Some((1, "c".into(), p)));
+
+        // The same repair can be claimed again and still watches the pull request.
+        let c = claim_to_checking(&mut q, id);
+        q.finish(&c, &ending(State::NeedsYou, "checks still fail"))
+            .unwrap();
+        assert_eq!(q.task(id).unwrap().state, State::Review);
     }
 }
