@@ -861,9 +861,9 @@ mod needs_lock {
         s.commit();
         s.enable();
         for (i, goal) in ["first", "second", "third"].iter().enumerate() {
-            let file = format!("../task{i}.toml");
+            let file = format!("task{i}.toml");
             s.write(&file, &BUG.replace("add adds", goal));
-            let out = s.conyard(&["add", &file]);
+            let out = s.conyard(&["add", &format!("../{file}")]);
             assert!(out.status.success(), "{}", text(&out));
         }
 
