@@ -247,19 +247,16 @@ fn show_says_what_the_code_review_found() {
     queue.record_code_review(id, "c", Some(2)).unwrap();
     drop(queue);
 
-    let dir = home
-        .0
-        .path()
-        .join("conyard")
-        .join("runs")
-        .join(id.to_string())
-        .join("1");
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(
-        dir.join("result.json"),
-        "{\"verified\": true, \"flags\": []}",
-    )
-    .unwrap();
+    // Both have a report card, so only the missing review keeps the sentence away.
+    for task in [id, other] {
+        let dir = home.0.path().join(format!("conyard/runs/{task}/1"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("result.json"),
+            "{\"verified\": true, \"flags\": []}",
+        )
+        .unwrap();
+    }
 
     let out = home.conyard(&["show", &id.to_string()]);
     assert!(
