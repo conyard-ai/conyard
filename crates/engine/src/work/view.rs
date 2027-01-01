@@ -1,6 +1,7 @@
 //! What `conyard list` and `conyard show` print.
 
 use super::*;
+use crate::queue::CodeReview;
 
 /// `conyard list`
 pub fn list() -> Result<(), String> {
@@ -170,13 +171,14 @@ fn result_lines(text: &str) -> Vec<String> {
 
 /// Turns the text of one `result.json` into the report card lines of `conyard show`
 /// (PLAN section 8). Only a verified result has a card. Pure: no files, no state.
-fn card_lines(contract: &Contract, text: &str) -> Vec<String> {
+fn card_lines(contract: &Contract, text: &str, review: Option<CodeReview>) -> Vec<String> {
     let Ok(result) = serde_json::from_str::<Value>(text) else {
         return Vec::new();
     };
-    let Some(entries) = grades::card(contract, &result) else {
+    let Some(mut entries) = grades::card(contract, &result) else {
         return Vec::new();
     };
+    grades::tell_review(&mut entries, review);
     let (worst, not_checked) = grades::summary(&entries);
     let mut lines = vec![format!(
         "Report card: worst grade {}, {not_checked} {} not checked.",
@@ -248,7 +250,12 @@ pub fn show(id: i64) -> Result<(), String> {
         for line in result_lines(&text) {
             println!("{line}");
         }
-        for line in card_lines(&t.contract, &text) {
+        let code_review = queue
+            .summaries()?
+            .into_iter()
+            .find(|s| s.id == id)
+            .and_then(|s| s.code_review);
+        for line in card_lines(&t.contract, &text, code_review) {
             println!("{line}");
         }
     }
@@ -457,7 +464,7 @@ mod tests {
             "tokens_out": 20,
         })
         .to_string();
-        let lines = card_lines(&contract, &verified);
+        let lines = card_lines(&contract, &verified, None);
         assert_eq!(lines.len(), 8, "{lines:?}");
         assert_eq!(
             lines[0],
@@ -476,8 +483,8 @@ mod tests {
             lines[7],
             "  independent review: not checked · No independent review of the change was recorded."
         );
-        assert!(card_lines(&contract, &json!({"verified": false}).to_string()).is_empty());
-        assert!(card_lines(&contract, "not json").is_empty());
+        assert!(card_lines(&contract, &json!({"verified": false}).to_string(), None).is_empty());
+        assert!(card_lines(&contract, "not json", None).is_empty());
     }
 
     #[test]

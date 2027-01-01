@@ -506,6 +506,15 @@ pub fn read(conyard_home: &Path, id: i64) -> Result<Story, String> {
         });
     }
 
+    let code_review = queue
+        .summaries()?
+        .into_iter()
+        .find(|s| s.id == id)
+        .and_then(|s| s.code_review);
+    if let Some(card) = attempts.last_mut().and_then(|a| a.card.as_mut()) {
+        grades::tell_review(card, code_review);
+    }
+
     let local = newest_result(conyard_home, id, &rows)
         .and_then(|r| r["local"].as_bool())
         .or_else(|| settings_local(&settings, task.worker.as_deref()));
@@ -1012,6 +1021,51 @@ mod tests {
             ]
         );
         assert_eq!(grades::summary(card), (Some(grades::Grade::Weak), 3));
+    }
+
+    #[test]
+    fn the_code_review_is_said_in_the_newest_card_only() {
+        let home = tempfile::tempdir().unwrap();
+        let mut q = Queue::open(home.path()).unwrap();
+        let id = add(&mut q, "131");
+        let first = claim(&mut q, id);
+        finish(&mut q, &first, queue::State::NeedsYou, 1, None);
+        q.decide(id, queue::State::Queued, None).unwrap();
+        let second = claim(&mut q, id);
+        finish(&mut q, &second, queue::State::Review, 2, None);
+        q.reserve(id, "branch", "c").unwrap();
+        q.record_pull_request(id, "https://github.com/o/r/pull/7")
+            .unwrap();
+        q.record_code_review(id, "c", Some(2)).unwrap();
+        drop(q);
+
+        for n in [1, 2] {
+            let dir = home
+                .path()
+                .join("runs")
+                .join(id.to_string())
+                .join(n.to_string());
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(
+                dir.join("result.json"),
+                json!({ "verified": true, "flags": [] }).to_string(),
+            )
+            .unwrap();
+        }
+
+        let s = read(home.path(), id).unwrap();
+        let old = &s.attempts[0].card.as_ref().unwrap()[6];
+        assert_eq!(
+            old.evidence,
+            "No independent review of the change was recorded."
+        );
+        let review = &s.attempts[1].card.as_ref().unwrap()[6];
+        assert_eq!(review.area, grades::Area::IndependentReview);
+        assert_eq!(review.grade, grades::Grade::NotChecked);
+        assert_eq!(
+            review.evidence,
+            "A model read the newest commit and had 2 findings. Nobody proved them yet."
+        );
     }
 
     #[test]
