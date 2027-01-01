@@ -10,7 +10,7 @@ use conyard_engine::{
     agent::desk,
     breaks, check, doctor, health as engine_health,
     ideas::IdeaState,
-    keycmd, process, project,
+    keycmd, process, project, pull,
     queue::{Queue, State},
     reasons, review, run, services, settings, setup, work,
 };
@@ -192,6 +192,12 @@ enum Command {
     },
     /// Learn from GitHub which pull requests were merged or closed
     Sync,
+    /// Show which labelled issues Conyard would take; it starts nothing
+    Pull {
+        /// Only the issues with this label
+        #[arg(long)]
+        label: Option<String>,
+    },
     /// Stop the board, the workers and the reviewer cleanly
     ///
     /// A task that was running goes back into the queue when the next worker starts.
@@ -335,6 +341,11 @@ fn main() -> ExitCode {
             }
         }
         Command::Sync => work::sync().map(|()| true),
+        Command::Pull { label } => pull::show(
+            &PathBuf::from("."),
+            &label.unwrap_or_else(|| pull::LABEL.into()),
+        )
+        .map(|()| true),
         Command::Down => down(),
         Command::Status => status(),
         Command::Key {
