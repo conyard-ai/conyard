@@ -5,9 +5,10 @@
 //! and only prints.
 
 use crate::{
-    queue::{Queue, Task},
+    queue::Queue,
     settings,
     sources::{Found, GitHub},
+    workspace::git,
 };
 use std::path::{Path, PathBuf};
 
@@ -83,26 +84,16 @@ pub fn lines(looks: &[Look], label: &str) -> Vec<String> {
     out
 }
 
-/// The issue numbers of this project that Conyard knows already, whatever their state.
-fn known_keys(queue: &Queue, dir: &Path) -> Result<Vec<String>, String> {
-    let here = dir
-        .canonicalize()
-        .map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
+/// The issue numbers of the project at `root` that Conyard knows already, whatever their state.
+fn known_keys(queue: &Queue, root: &str) -> Result<Vec<String>, String> {
     let mut keys = Vec::new();
     for task in queue.tasks()? {
-        if !is_this_project(&task, &here, dir) {
-            continue;
-        }
         let (source, key) = queue.source(task.id)?;
-        if source == "github" {
+        if task.project == root && source == "github" {
             keys.push(key);
         }
     }
     Ok(keys)
-}
-
-fn is_this_project(task: &Task, here: &Path, dir: &Path) -> bool {
-    Path::new(&task.project) == here || Path::new(&task.project) == dir
 }
 
 /// `conyard pull`: prints which issues of one label Conyard would take, and why not the
@@ -113,10 +104,14 @@ pub fn show(dir: &Path, label: &str) -> Result<(), String> {
         .map(PathBuf::from)
         .unwrap_or_default();
     let home = settings::conyard_home(&user);
+    // The queue names a project by its top folder, and this may run in one below.
+    let root = git(dir, &["rev-parse", "--show-toplevel"])
+        .map_err(|_| format!("{} is not in a git project", dir.display()))?;
     // Without a database nothing is known yet, so every issue counts as new.
-    let known = match Queue::open_read_only(&home) {
-        Ok(queue) => known_keys(&queue, dir)?,
-        Err(_) => Vec::new(),
+    let known = if home.join("conyard.db").exists() {
+        known_keys(&Queue::open_read_only(&home)?, root.trim())?
+    } else {
+        Vec::new()
     };
     let found = GitHub::new(dir).labelled(label)?;
     for line in lines(&look(found, label, &known), label) {

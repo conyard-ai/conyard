@@ -73,14 +73,39 @@ fn fake_gh(script: &str, dir: &Path) -> String {
     format!("{}:{}", bin.display(), std::env::var("PATH").unwrap())
 }
 
+fn git_project(dir: &Path) {
+    let done = own_home::git(dir).args(["init", "-q"]).status().unwrap();
+    assert!(done.success());
+}
+
+#[test]
+fn a_database_that_cannot_be_opened_is_an_error_and_not_an_empty_queue() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    fs::create_dir_all(home.join("conyard/conyard.db")).unwrap();
+    git_project(&home);
+    let out = own_home::conyard(&home)
+        .arg("pull")
+        .current_dir(&home)
+        .env("PATH", fake_gh(GH, dir.path()))
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let text = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(text.contains("task database"), "{text}");
+}
+
 #[test]
 fn one_line_for_each_issue_and_the_queue_stays_as_it_was() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     let conyard = home.join("conyard");
-    let here = dir.path().join("here");
+    // git names a project by its real path, and so does the queue.
+    let here = dir.path().canonicalize().unwrap().join("here");
+    let below = here.join("src");
     let elsewhere = dir.path().join("elsewhere");
-    fs::create_dir_all(&here).unwrap();
+    fs::create_dir_all(&below).unwrap();
+    git_project(&here);
     fs::create_dir_all(&elsewhere).unwrap();
     fs::create_dir_all(&home).unwrap();
 
@@ -94,31 +119,34 @@ fn one_line_for_each_issue_and_the_queue_stays_as_it_was() {
     }
 
     let path = fake_gh(GH, dir.path());
-    let out = own_home::conyard(&home)
-        .arg("pull")
-        .current_dir(&here)
-        .env("PATH", path)
-        .output()
-        .unwrap();
-    let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    let wrong = String::from_utf8_lossy(&out.stderr).into_owned();
-    assert!(out.status.success(), "{text}{wrong}");
-    assert!(text.contains("#12 would be taken: Ready issue"), "{text}");
-    assert!(
-        text.contains("#13 is skipped, it was opened by someone else: Other person"),
-        "{text}"
-    );
-    assert!(text.contains("#14 is skipped,"), "{text}");
-    assert!(
-        text.contains("#15 would be taken: Ready elsewhere"),
-        "{text}"
-    );
-    assert!(
+    // A folder below the top of the project is the same project.
+    for folder in [&here, &below] {
+        let out = own_home::conyard(&home)
+            .arg("pull")
+            .current_dir(folder)
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let wrong = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{text}{wrong}");
+        assert!(text.contains("#12 would be taken: Ready issue"), "{text}");
+        assert!(
+            text.contains("#13 is skipped, it was opened by someone else: Other person"),
+            "{text}"
+        );
+        assert!(text.contains("#14 is skipped,"), "{text}");
+        assert!(
+            text.contains("#15 would be taken: Ready elsewhere"),
+            "{text}"
+        );
+        assert!(
         text.contains(
             "2 of 4 issues with the label conyard would be taken. This only looks; nothing was added."
         ),
         "{text}"
     );
+    }
 
     let queue = Queue::open(&conyard).unwrap();
     assert_eq!(snapshot(&queue), before, "the look changed the queue");
@@ -129,6 +157,7 @@ fn a_failing_gh_is_reported_and_ends_with_an_error() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     fs::create_dir_all(&home).unwrap();
+    git_project(&home);
     let path = fake_gh(BAD_GH, dir.path());
     let out = own_home::conyard(&home)
         .arg("pull")
