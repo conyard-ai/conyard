@@ -65,6 +65,8 @@ pub struct Card {
     pub code_review: Option<queue::CodeReview>,
     /// Who reads that commit now, and the Unix second of the start. Only while it still runs.
     pub reading: Option<(String, i64)>,
+    /// Who posted the newest recorded code review of the newest commit.
+    pub read_by: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -295,6 +297,19 @@ fn card(
         .unwrap_or_default();
     let waiting = (!matches!(s.state, queue::State::Running | queue::State::Checking))
         .then(|| u64::try_from(now.saturating_sub(s.changed_at)).unwrap_or(0));
+    let read_by = match s.code_review {
+        Some(queue::CodeReview::Read(_)) => queue
+            .and_then(|q| q.reviews(s.id).ok())
+            .and_then(|entries| entries.last().cloned())
+            .and_then(|entry| {
+                entry
+                    .steps
+                    .iter()
+                    .any(|step| step.did == queue::reviews::Did::Posted)
+                    .then_some(entry.by)
+            }),
+        _ => None,
+    };
     Card {
         id: s.id,
         goal: s.goal,
@@ -331,6 +346,7 @@ fn card(
         waits: wait,
         code_review: s.code_review,
         reading: reading(s.reading.as_ref(), process::started),
+        read_by,
     }
 }
 
@@ -754,6 +770,7 @@ mod tests {
             waits: None,
             code_review: None,
             reading: None,
+            read_by: None,
         };
         let cards = vec![
             card(10, queue::State::Running, Some("w")),
@@ -1008,6 +1025,83 @@ mod tests {
             card(view.cards.iter().find(|c| c.id == id).unwrap()),
             (true, Some(queue::CodeReview::Waiting))
         );
+    }
+
+    #[test]
+    fn a_card_names_who_posted_the_newest_reading() {
+        let home = tempfile::tempdir().unwrap();
+        let mut q = Queue::open(home.path()).unwrap();
+        let owner = queue::Owner {
+            pid: 1,
+            started: "x".into(),
+        };
+        let ready = |q: &mut Queue, key: &str, commit: &str| {
+            let id = add(q, key, "Fix the rounding", 0);
+            let c = q
+                .claim(Some(id), &owner, |_| Ok(("local-w".into(), commit.into())))
+                .unwrap()
+                .unwrap();
+            q.step(&c, queue::State::Checking).unwrap();
+            q.finish(
+                &c,
+                &queue::Ending {
+                    state: queue::State::Review,
+                    reason: None,
+                    session: None,
+                    patch: None,
+                    tokens_in: 1,
+                    tokens_out: 1,
+                },
+            )
+            .unwrap();
+            q.reserve(id, "branch", commit).unwrap();
+            q.record_pull_request(id, &format!("https://github.com/o/r/pull/{id}"))
+                .unwrap();
+            id
+        };
+
+        let posted = ready(&mut q, "issue", "commit");
+        let r = q.begin_review(posted, "commit", "alice").unwrap();
+        q.review_step(r, queue::reviews::Did::Posted).unwrap();
+        q.record_code_review(posted, "commit", Some(0)).unwrap();
+
+        let stopped = ready(&mut q, "other", "commit");
+        let r = q.begin_review(stopped, "commit", "alice").unwrap();
+        q.review_step(r, queue::reviews::Did::Posted).unwrap();
+        let r = q.begin_review(stopped, "commit", "bob").unwrap();
+        q.review_step(
+            r,
+            queue::reviews::Did::Stopped {
+                why: "timed out".into(),
+            },
+        )
+        .unwrap();
+        q.record_code_review(stopped, "commit", Some(0)).unwrap();
+
+        let none = ready(&mut q, "another", "commit");
+        q.record_code_review(none, "commit", Some(0)).unwrap();
+
+        // The reading of an older commit says nothing about the newest one.
+        let newer = ready(&mut q, "newer", "commit");
+        let r = q.begin_review(newer, "commit", "alice").unwrap();
+        q.review_step(r, queue::reviews::Did::Posted).unwrap();
+        q.record_code_review(newer, "commit", Some(0)).unwrap();
+        q.record_newest_commit(newer, "fix").unwrap();
+        drop(q);
+
+        let view = read(home.path()).unwrap();
+        let by = |id| {
+            view.cards
+                .iter()
+                .find(|c| c.id == id)
+                .unwrap()
+                .read_by
+                .as_deref()
+        };
+        assert_eq!(by(posted), Some("alice"));
+        assert_eq!(by(stopped), None, "the newest reading stopped");
+        assert_eq!(by(none), None, "nobody read it");
+        assert_eq!(by(newer), None, "the newest commit waits");
     }
 
     #[test]

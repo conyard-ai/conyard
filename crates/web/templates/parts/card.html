@@ -35,13 +35,13 @@
   </div>
   {% when None %}
   {% endmatch %}
-  {% match card.review_look %}{% when Some with (look) %}{% match look.reader %}{% when Some with (r) %}
+  {% match card.reader %}{% when Some with (r) %}
   <div class="chip chip--reader">
     <span class="who"><span class="card-mark card-mark--{{ r.mark.key }}" title="{{ r.mark.text }}"><span aria-hidden="true">{{ r.mark.symbol }}</span><span class="visually-hidden">{{ r.mark.text }}</span></span><span class="wname">{{ r.name }}</span></span>
     <span class="tier">{% if r.local %}local{% else %}hosted{% endif %}</span>
-    <span class="state">reads this</span>
+    <span class="state">{{ r.said }}</span>
   </div>
-  {% when None %}{% endmatch %}{% when None %}{% endmatch %}
+  {% when None %}{% endmatch %}
   {% if card.show_progress %}
   <div class="extra">
     {% match card.step %}{% when Some with (s) %}<div class="step-line">{{ s }}</div>{% when None %}<div class="step-line muted">waiting for a step</div>{% endmatch %}

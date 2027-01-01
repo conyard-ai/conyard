@@ -13,12 +13,14 @@ pub struct Retry {
     pub clock: String,
 }
 
-/// The reviewer shown in a box like the author's when their code read is live.
+/// The reviewer shown in a box like the author's while their code read is live or done.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reader {
     pub name: String,
     pub mark: worker::Mark,
     pub local: bool,
+    /// What the reviewer says about this card.
+    pub said: String,
 }
 
 /// The look of a card in Code review: its dot, the line below its title and its reader.
@@ -71,6 +73,8 @@ pub struct CardView {
     pub code_review_waiting: bool,
     /// Given by the board to cards in Code review, for their dot and line below the title.
     pub review_look: Option<ReviewLook>,
+    /// The reviewer box, while the code is read or after the review, in any column.
+    pub reader: Option<Reader>,
     pub checks_label: Option<String>,
     pub took_label: Option<String>,
     /// Full contract and recent history for the hidden hover preview.
@@ -311,6 +315,7 @@ pub fn from_card(card: &overview::Card) -> CardView {
         code_review_line,
         code_review_waiting,
         review_look: None,
+        reader: None,
         checks_label: card.checks.map(|n| format!("{n} tests passed")),
         took_label,
         done_when: card.done_when.clone(),
@@ -415,6 +420,7 @@ mod tests {
             waits: None,
             code_review: None,
             reading: None,
+            read_by: None,
         }
     }
 

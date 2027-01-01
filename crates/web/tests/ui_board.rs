@@ -34,6 +34,7 @@ fn card(id: i64, state: queue::State) -> overview::Card {
         waits: None,
         code_review: None,
         reading: None,
+        read_by: None,
     }
 }
 
