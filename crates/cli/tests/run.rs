@@ -151,6 +151,10 @@ fn init_detects_and_never_overwrites() {
 /// A lock cannot start inside a lock, so Conyard skips these when it checks itself.
 mod needs_lock {
     use super::*;
+    use conyard_engine::{
+        intake::Contract,
+        queue::{CodeReview, Ending, New, Owner, Queue, State},
+    };
 
     fn expect(behaviour: &str, code: i32, text: &str) {
         let s = Setup::new(behaviour);
@@ -1100,7 +1104,8 @@ done = os.path.exists(os.path.join(here, "posted"))
 print(json.dumps({"reviews": [{"author": {"login": read("author")}, "body": read("posted")}] if done else []}))
 PY
 ;;
-"pr view 7 --json number"*) echo "{\"number\":7,\"title\":\"t\",\"state\":\"OPEN\",\"baseRefName\":\"main\",\"headRefOid\":\"$(cat "$here/head")\"}" ;;
+"pr view 7 --json number"*) echo "{\"number\":7,\"title\":\"t\",\"state\":\"OPEN\",\"baseRefName\":\"main\",\"url\":\"https://example.test/pull/7\",\"headRefOid\":\"$(cat "$here/head")\"}" ;;
+"pr view 7 --json headRefOid"*) cat "$here/newest" ;;
 "pr review 7 --comment --body"*) printf '%s' "$6" > "$here/posted" ;;
 *) echo "unexpected: $*" >&2; exit 9 ;;
 esac
@@ -1207,6 +1212,76 @@ esac
             std::env::var("PATH").unwrap()
         );
         (s, path)
+    }
+
+    /// The queue knows this pull request, as if Conyard had made it from a task.
+    fn task_with(s: &Setup, url: &str) -> Queue {
+        let mut queue = Queue::open(&s.dir.path().join("home")).unwrap();
+        let new = New {
+            project: Path::new("/p"),
+            source: "test",
+            source_key: "1",
+            contract: &Contract::parse(BUG).unwrap(),
+            worker: None,
+            priority: 0,
+        };
+        let (id, _) = queue.add(&new).unwrap();
+        let owner = Owner {
+            pid: 1,
+            started: "x".into(),
+        };
+        let claim = queue.claim(None, &owner, |_| Ok(("w".into(), "sha".into())));
+        let claim = claim.unwrap().unwrap();
+        queue.step(&claim, State::Checking).unwrap();
+        let end = Ending {
+            state: State::Review,
+            reason: None,
+            session: None,
+            patch: None,
+            tokens_in: 1,
+            tokens_out: 1,
+        };
+        queue.finish(&claim, &end).unwrap();
+        queue.reserve(id, "branch", "commit").unwrap();
+        queue.record_pull_request(id, url).unwrap();
+        queue
+    }
+
+    #[test]
+    fn a_posted_review_is_in_the_queue_without_a_sync() {
+        let (s, path) = with_pull_request();
+        let queue = task_with(&s, "https://example.test/pull/7");
+        let answer = || queue.summaries().unwrap()[0].code_review;
+        let review = |args: &[&str]| {
+            let out = own_home::conyard(s.dir.path())
+                .env("CONYARD_HOME", s.dir.path().join("home"))
+                .arg("review")
+                .args(args)
+                .current_dir(s.dir.path().join("project"))
+                .env("PATH", &path)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", text(&out));
+        };
+        // A trial posts nothing, so the pull request still waits.
+        review(&["7", "--dry-run"]);
+        assert_eq!(answer(), Some(CodeReview::Waiting));
+        // A newer commit came in while the reading was prepared: nothing is read or posted.
+        let posted = s.dir.path().join("bin/posted");
+        s.write("bin/newest", "newer");
+        review(&[]);
+        assert!(!posted.exists());
+        // GitHub does not say whether it is still the newest: the next sync finds out.
+        fs::remove_file(s.dir.path().join("bin/newest")).unwrap();
+        review(&[]);
+        assert!(posted.exists());
+        assert_eq!(answer(), Some(CodeReview::Waiting));
+        // It is read once more, because that review now belongs to someone else.
+        s.write("bin/author", "stranger");
+        let head = fs::read_to_string(s.dir.path().join("bin/head")).unwrap();
+        s.write("bin/newest", &head);
+        review(&[]);
+        assert_eq!(answer(), Some(CodeReview::Read(Some(1))));
     }
 
     #[test]

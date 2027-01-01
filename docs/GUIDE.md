@@ -141,7 +141,7 @@ Every change of state is written by `queue` alone, with an event.
 
 - **Starts:** You read the pull request and the board.
   You may run `conyard review --watch`, which looks for pull requests with the `ai-review` label and posts findings as a comment.
-- **Checks:** `conyard sync` records GitHub's review state on the publication; a model review never approves and never changes a task's state.
+- **Checks:** `conyard sync` records GitHub's review state on the publication, and `conyard review` writes its own result down as soon as it is posted, unless a newer commit came in; a model review never approves and never changes a task's state.
 - **If it fails:** A commit is tried three times with pauses, then skipped until a new commit.
   Findings from a model are only comments on the pull request.
 - **See:** [conyard review](COMMANDS.md#conyard-review), [Approved on the board](BOARD.md#the-board-page), [no worker is working](TROUBLESHOOTING.md#no-worker-is-working).
