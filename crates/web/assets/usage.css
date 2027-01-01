@@ -1,6 +1,6 @@
 /* Usage table per span (docs/UI.md): caption above the rows, numbers right
-   in mono, a quiet line between rows, refused in --bad. The box around
-   the table scrolls on narrow screens. Colours only from tokens.css. */
+   in mono, a quiet line between rows, refused in --bad. Below 640 px the rows
+   stack into small blocks. Colours only from tokens.css. */
 
 .usage-table { width: 100%; border-collapse: collapse; font-size: 11px;
   table-layout: fixed; min-width: 560px; }
@@ -15,3 +15,13 @@
 .usage-table th:first-child { text-align: left; font-family: var(--sans); }
 .usage-empty { text-align: left; font-family: var(--sans); color: var(--muted); }
 .usage-table .usage-refused { color: var(--bad); font-weight: 700; }
+@media (max-width: 640px) {
+  /* Stack each worker's row as one fact below the other; keep the head for readers. */
+  .usage-table thead th { position: absolute; width: 1px; height: 1px; padding: 0;
+    border: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .usage-table, .usage-table tr, .usage-table th, .usage-table td { display: block; }
+  .usage-table { min-width: 0; }
+  .usage-table th, .usage-table td { padding: 4px 0; overflow-wrap: anywhere; }
+  .usage-table td[data-label]::before { content: attr(data-label); float: left;
+    margin-right: 8px; color: var(--muted); font-family: var(--sans); font-weight: 400; }
+}

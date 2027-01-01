@@ -18,11 +18,11 @@
     {% for row in period.rows %}
     <tr>
       <th scope="row">{{ row.worker }}</th>
-      <td>{{ row.requests }}</td>
-      <td{% if row.any_refused %} class="usage-refused"{% endif %}>{{ row.refused }}</td>
-      <td>{{ row.tokens_in }}</td>
-      <td>{{ row.tokens_out }}</td>
-      <td>{{ row.cost }}</td>
+      <td data-label="Requests">{{ row.requests }}</td>
+      <td data-label="Refused"{% if row.any_refused %} class="usage-refused"{% endif %}>{{ row.refused }}</td>
+      <td data-label="Tokens in">{{ row.tokens_in }}</td>
+      <td data-label="Tokens out">{{ row.tokens_out }}</td>
+      <td data-label="Reported cost">{{ row.cost }}</td>
     </tr>
     {% endfor %}
     {% endif %}

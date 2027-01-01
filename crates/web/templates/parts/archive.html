@@ -12,11 +12,11 @@
     <tr class="archive-row" data-id="{{ row.id }}" data-state="{{ row.badge.key }}">
       <td class="mono">#{{ row.id }}</td>
       <td><a class="archive-goal" href="/tasks/{{ row.id }}">{{ row.goal }}</a></td>
-      <td>{% match row.area %}{% when Some with (a) %}{{ a }}{% when None %}—{% endmatch %}</td>
-      <td>{% match row.worker %}{% when Some with (w) %}{{ w }}{% when None %}—{% endmatch %}</td>
-      <td class="mono">{% match row.took %}{% when Some with (t) %}{{ t }}{% when None %}—{% endmatch %}</td>
-      <td><span class="badge badge--{{ row.badge.tone }}"><i class="dot" aria-hidden="true"></i><span class="badge__word">{{ row.badge.word }}</span></span></td>
-      <td>{% match row.pull_request %}{% when Some with (pr) %}<a class="link-btn" href="{{ pr.url }}" target="_blank" rel="noreferrer">PR #{{ pr.number }}</a>{% when None %}—{% endmatch %}</td>
+      <td data-label="Area">{% match row.area %}{% when Some with (a) %}{{ a }}{% when None %}—{% endmatch %}</td>
+      <td data-label="Worker">{% match row.worker %}{% when Some with (w) %}{{ w }}{% when None %}—{% endmatch %}</td>
+      <td class="mono" data-label="Took">{% match row.took %}{% when Some with (t) %}{{ t }}{% when None %}—{% endmatch %}</td>
+      <td data-label="State"><span class="badge badge--{{ row.badge.tone }}"><i class="dot" aria-hidden="true"></i><span class="badge__word">{{ row.badge.word }}</span></span></td>
+      <td data-label="PR">{% match row.pull_request %}{% when Some with (pr) %}<a class="link-btn" href="{{ pr.url }}" target="_blank" rel="noreferrer">PR #{{ pr.number }}</a>{% when None %}—{% endmatch %}</td>
     </tr>
     {% endfor %}
   </tbody>

@@ -7,3 +7,7 @@
   border: 1px solid var(--line); border-radius: 7px; }
 .archive-pages { flex: none; display: flex; align-items: center; gap: 10px; padding: 10px 0;
   color: var(--muted); font-size: 12px; }
+@media (max-width: 640px) {
+  .archive-search { width: 100%; margin-left: 0; flex-wrap: wrap; }
+  .archive-search input { flex: 1; min-width: 0; width: auto; max-width: none; }
+}

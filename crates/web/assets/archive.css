@@ -9,3 +9,13 @@
 .archive-goal:hover { text-decoration: underline; }
 .archive-empty { margin: 0; padding: 16px; text-align: center; color: var(--muted);
   background: var(--surface-2); border: 1px dashed var(--line); border-radius: 6px; }
+@media (max-width: 640px) {
+  /* Each row becomes a small block; the column head stays for screen readers. */
+  .archive thead th { position: absolute; width: 1px; height: 1px; padding: 0;
+    border: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .archive tr, .archive th, .archive td { display: block; }
+  .archive th, .archive td { padding: 4px 0; overflow-wrap: anywhere; }
+  .archive td[data-label] { text-align: right; }
+  .archive td[data-label]::before { content: attr(data-label); float: left;
+    margin-right: 8px; color: var(--muted); font-weight: 400; }
+}
