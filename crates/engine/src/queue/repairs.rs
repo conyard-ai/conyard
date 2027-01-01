@@ -253,6 +253,18 @@ mod tests {
     }
 
     #[test]
+    fn a_newer_commit_ends_the_repair_of_the_old_one() {
+        let (_home, mut q) = open();
+        let id = published(&mut q, "p", "c");
+        q.start_repair(id, "c", &proof("ci"), 3).unwrap();
+        assert!(q.repair(id).unwrap().is_some());
+        q.record_newest_commit(id, "c2").unwrap();
+        assert_eq!(q.repair(id).unwrap(), None);
+        // It is kept, so the old commit still counts as known work.
+        assert_eq!(count(&q), 1);
+    }
+
+    #[test]
     fn no_more_than_most_repairs() {
         let (_home, mut q) = open();
         let id = published(&mut q, "p", "c");
