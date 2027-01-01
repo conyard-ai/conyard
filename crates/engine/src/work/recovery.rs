@@ -106,12 +106,25 @@ fn keep_alive_with(
     done: &AtomicBool,
     renew: impl FnMut() -> Result<i64, RenewError>,
     now: impl Fn() -> i64,
-    wait: impl FnMut(Duration),
+    mut wait: impl FnMut(Duration),
 ) {
-    keep_alive_clocks(lost, done, renew, now, Instant::now, wait, |_| Ok(()));
+    let steady = std::cell::Cell::new(Instant::now());
+    keep_alive_clocks(
+        lost,
+        done,
+        renew,
+        now,
+        || steady.get(),
+        |asked| {
+            steady.set(steady.get() + asked);
+            wait(asked);
+        },
+        |_| Ok(()),
+    );
 }
 
-/// The same loop with both clocks and the writer of sleep events injected.
+/// The same loop with both clocks and the writer of sleep events injected. A renewal
+/// comes due when measured steady time reaches `RENEW / 5` after the last one.
 fn keep_alive_clocks(
     lost: &AtomicBool,
     done: &AtomicBool,
@@ -122,21 +135,21 @@ fn keep_alive_clocks(
     mut note: impl FnMut(u64) -> Result<(), String>,
 ) {
     let mut lease_until = now() + LEASE_S;
-    let mut since = Duration::ZERO;
+    let mut last_renewal = steady();
     let mut sleeps = Vec::new();
     while !done.load(Ordering::Relaxed) {
         let wall = now();
         let steady_at = steady();
         wait(LOOK);
-        let steady_s = steady().saturating_duration_since(steady_at).as_secs() as i64;
+        let at = steady();
+        let steady_s = at.saturating_duration_since(steady_at).as_secs() as i64;
         if let Some(minutes) = slept_minutes(now() - wall, steady_s) {
             sleeps.push(minutes);
         }
-        since += LOOK;
-        if since < RENEW / 5 {
+        if at.saturating_duration_since(last_renewal) < RENEW / 5 {
             continue;
         }
-        since = Duration::ZERO;
+        last_renewal = at;
         let stop = match renew() {
             Ok(until) => {
                 lease_until = until;
@@ -696,7 +709,7 @@ mod tests {
                     wall.set(wall.get() + 720);
                 } else {
                     wall.set(wall.get() + 2);
-                    steady.set(steady.get() + Duration::from_secs(2));
+                    steady.set(steady.get() + LOOK);
                 }
                 left -= 1;
                 if left == 0 {
@@ -707,6 +720,37 @@ mod tests {
         );
         assert!(!lost.load(Ordering::Relaxed) && done.load(Ordering::Relaxed));
         assert_eq!(renews, 1);
+    }
+
+    /// Each wait costs five seconds of steady time, so every round renews the lease.
+    #[test]
+    fn a_wait_of_five_seconds_renews_the_lease_in_every_round() {
+        let (lost, done) = (AtomicBool::new(false), AtomicBool::new(false));
+        let wall = Cell::new(1000);
+        let steady = Cell::new(std::time::Instant::now());
+        let mut left = 25;
+        let mut renews = 0;
+        keep_alive_clocks(
+            &lost,
+            &done,
+            || {
+                renews += 1;
+                Ok(1300)
+            },
+            || wall.get(),
+            || steady.get(),
+            |_| {
+                wall.set(wall.get() + 2);
+                steady.set(steady.get() + Duration::from_secs(5));
+                left -= 1;
+                if left == 0 {
+                    done.store(true, Ordering::Relaxed);
+                }
+            },
+            |_| Ok(()),
+        );
+        assert!(!lost.load(Ordering::Relaxed) && done.load(Ordering::Relaxed));
+        assert_eq!(renews, 25);
     }
 
     #[test]
