@@ -80,7 +80,7 @@ pub fn board(data: &overview::Overview) -> Board {
             queue::State::Review if data.waits_for_code_review(c) => {
                 view.code_review_line = None;
                 view.code_review_waiting = false;
-                view.review_look = Some(review_look(c, resting));
+                view.review_look = Some(review_look(c, data, resting));
                 code_review.push(view)
             }
             queue::State::Review => review.push(view),
@@ -256,7 +256,11 @@ pub fn board(data: &overview::Overview) -> Board {
 }
 
 /// The look of a code review card: READ when a reviewer reads the code, WAITS otherwise.
-fn review_look(card: &overview::Card, resting: bool) -> card::ReviewLook {
+fn review_look(
+    card: &overview::Card,
+    data: &overview::Overview,
+    resting: bool,
+) -> card::ReviewLook {
     let now = card.changed_at + card.waiting.unwrap_or(0) as i64;
     if let Some((name, since)) = &card.reading {
         let mins = u64::try_from(now.saturating_sub(*since)).unwrap_or(0) / 60;
@@ -265,11 +269,21 @@ fn review_look(card: &overview::Card, resting: bool) -> card::ReviewLook {
         } else {
             format!("{name} reads the code, {mins} min")
         };
+        let reader = data
+            .workers
+            .iter()
+            .find(|w| w.name == *name)
+            .map(|w| card::Reader {
+                name: w.name.clone(),
+                mark: worker::mark(w.own_agent, w.reviews_only),
+                local: w.local,
+            });
         return card::ReviewLook {
             key: "read",
             word: "Reading",
             live: true,
             line,
+            reader,
         };
     }
     let line = if resting {
@@ -287,6 +301,7 @@ fn review_look(card: &overview::Card, resting: bool) -> card::ReviewLook {
         word: "Waits",
         live: false,
         line,
+        reader: None,
     }
 }
 

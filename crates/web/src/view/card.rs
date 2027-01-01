@@ -13,13 +13,22 @@ pub struct Retry {
     pub clock: String,
 }
 
-/// The look of a card in Code review: its dot and the line below its title.
+/// The reviewer shown in a box like the author's when their code read is live.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reader {
+    pub name: String,
+    pub mark: worker::Mark,
+    pub local: bool,
+}
+
+/// The look of a card in Code review: its dot, the line below its title and its reader.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewLook {
     pub key: &'static str,
     pub word: &'static str,
     pub live: bool,
     pub line: String,
+    pub reader: Option<Reader>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
