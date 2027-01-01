@@ -82,7 +82,7 @@ any → needs_you   any → cancelled
 - Later, each when first needed: `checks` (until then in `result.json` and the check logs), `publications(task_id unique, branch, pushed_sha, pr_url, state)`
 - `workers(id, cli, model, tier, private_ok, slots, cooling_until, used_json)`
 
-Raw agent output is a file per attempt, `runs/<task>/<n>/events.jsonl`. Keep 30 days.
+Raw agent output is a file per attempt, `runs/<task>/<n>/events.jsonl`. Keep 30 days. The steps and findings of each code review stand in the database and are removed after the same time, once the task has ended.
 
 ### Keys of providers
 

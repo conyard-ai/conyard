@@ -5,7 +5,10 @@ use crate::{
     direct::{Endpoint, Failure, Message, Role},
     meter, process,
     publish::{self, tool},
-    queue::{Queue, Reading, State},
+    queue::{
+        Queue, Reading, State,
+        reviews::{self, Did, Findings},
+    },
     refusal::{self, Next, Refusal},
     run::{self, Place},
     runner::{self, LocalProvider, OpenCode, Progress, Stop},
@@ -154,6 +157,8 @@ struct Noted {
     queue: Queue,
     task: i64,
     commit: String,
+    /// Where the steps and findings are kept.
+    kept: Option<i64>,
 }
 
 impl Noted {
@@ -183,16 +188,40 @@ impl Noted {
         // The reader has just asked GitHub, so this is the newest one.
         queue.record_newest_commit(task, commit).ok()?;
         queue.start_reading(task, commit, &reading).ok()?;
+        let kept = queue.begin_review(task, commit, by).ok();
         Some(Noted {
             queue,
             task,
             commit: commit.into(),
+            kept,
         })
     }
 
-    /// The review is on the pull request now. When this cannot be written down, the next
-    /// sync does it.
-    fn posted(mut self, findings: Option<usize>) {
+    fn step(&mut self, did: Did) {
+        if let Some(kept) = self.kept {
+            let _ = self.queue.review_step(kept, did);
+        }
+    }
+
+    fn read(&mut self, review: &Review) {
+        let finding = |f: &Finding| reviews::Finding {
+            file: f.file.clone(),
+            line: f.line,
+            problem: f.problem.clone(),
+            example: f.example.clone(),
+        };
+        let findings = Findings {
+            all: review.kept.iter().map(finding).collect(),
+            read_all: review.count().is_some(),
+        };
+        if let Some(kept) = self.kept {
+            let _ = self.queue.review_read(kept, findings);
+        }
+    }
+
+    /// The review is on the pull request now, and this commit is the newest one. When this
+    /// cannot be written down, the next sync does it.
+    fn posted(&mut self, findings: Option<usize>) {
         let findings = findings.map(|n| n as u32);
         let _ = (self.queue).code_review_posted(self.task, &self.commit, findings);
     }
@@ -390,7 +419,7 @@ fn review(
         return Err("it got a newer commit meanwhile, which is read next".into());
     }
     // A dry run posts nothing, so nobody has to wait for it.
-    let noted = (!dry_run)
+    let mut noted = (!dry_run)
         .then(|| {
             Noted::start(
                 &place.conyard_home,
@@ -401,50 +430,65 @@ fn review(
             )
         })
         .flatten();
-    let (mut summaries, mut findings) = (Vec::new(), Vec::new());
-    for (i, part) in parts.iter().enumerate() {
-        let of = parts.len();
-        println!("{} is reading part {} of {of}.", worker.model, i + 1);
-        let answer = reader.ask(&prompt(&pr, part, i + 1, of, no_tools))?;
-        summaries.push(answer.summary);
-        findings.extend(answer.findings);
-        // Nobody needs the rest, and nothing is posted for a commit that is not the newest.
-        if replaced(root, &n, &commit) {
-            return Err("it got a newer commit meanwhile, which is read next".into());
-        }
-    }
     let changed: Vec<&str> = names.lines().collect();
-    let (kept, dropped) = sound(&findings, &changed, &ws.files, rules.findings);
-    let review = Review {
-        summaries: &summaries,
-        kept: &kept,
-        dropped,
-        skipped: &skipped,
-        unread,
-        model: publish::kind(worker.local),
-        commit: &commit,
+    let mut read = || -> Result<(), String> {
+        let (mut summaries, mut findings) = (Vec::new(), Vec::new());
+        for (i, part) in parts.iter().enumerate() {
+            let of = parts.len();
+            if let Some(noted) = &mut noted {
+                noted.step(Did::Part { n: i + 1, of });
+            }
+            println!("{} is reading part {} of {of}.", worker.model, i + 1);
+            let answer = reader.ask(&prompt(&pr, part, i + 1, of, no_tools))?;
+            summaries.push(answer.summary);
+            findings.extend(answer.findings);
+            // Nobody needs the rest, and nothing is posted for a commit that is not the newest.
+            if replaced(root, &n, &commit) {
+                return Err("it got a newer commit meanwhile, which is read next".into());
+            }
+        }
+        let (kept, dropped) = sound(&findings, &changed, &ws.files, rules.findings);
+        let review = Review {
+            summaries: &summaries,
+            kept: &kept,
+            dropped,
+            skipped: &skipped,
+            unread,
+            model: publish::kind(worker.local),
+            commit: &commit,
+        };
+        let body = describe(&review);
+        let seconds = start.elapsed().as_secs();
+        println!("{} findings, {dropped} dropped, {seconds} s.", kept.len());
+        if dry_run {
+            println!("\n{body}");
+            return Ok(());
+        }
+        if let Some(noted) = &mut noted {
+            noted.read(&review);
+        }
+        // Always a comment. Approving is for people.
+        tool(
+            "gh",
+            &["pr", "review", &n, "--comment", "--body", &body],
+            root,
+        )?;
+        println!("Posted on pull request {number}.");
+        if let Some(noted) = &mut noted {
+            noted.step(Did::Posted);
+            // Without a clear yes the next sync writes the answer down, because a newer commit
+            // may be there.
+            if newest(root, &n).as_deref() == Some(commit.as_str()) {
+                noted.posted(review.count());
+            }
+        }
+        Ok(())
     };
-    let body = describe(&review);
-    let seconds = start.elapsed().as_secs();
-    println!("{} findings, {dropped} dropped, {seconds} s.", kept.len());
-    if dry_run {
-        println!("\n{body}");
-        return Ok(());
+    let done = read();
+    if let (Err(why), Some(noted)) = (&done, &mut noted) {
+        noted.step(Did::Stopped { why: why.clone() });
     }
-    // Always a comment. Approving is for people.
-    tool(
-        "gh",
-        &["pr", "review", &n, "--comment", "--body", &body],
-        root,
-    )?;
-    println!("Posted on pull request {number}.");
-    // Without a clear yes the next sync writes it down, because a newer commit may be there.
-    if let Some(noted) = noted
-        && newest(root, &n).as_deref() == Some(commit.as_str())
-    {
-        noted.posted(review.count());
-    }
-    Ok(())
+    done
 }
 
 /// Cuts a diff into parts of whole files, or of whole hunks when a file is too long.
@@ -837,7 +881,7 @@ mod tests {
         assert_eq!(answer(), Some(CodeReview::Read(Some(2))));
 
         // The reader sees a new commit before any sync does.
-        let noted = start(url, "fix").unwrap();
+        let mut noted = start(url, "fix").unwrap();
         assert_eq!(answer(), Some(CodeReview::Waiting));
         // A newer one came in and was read meanwhile: its answer stays.
         let mut other = Queue::open(dir.path()).unwrap();

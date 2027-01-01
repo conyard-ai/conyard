@@ -153,7 +153,7 @@ mod needs_lock {
     use super::*;
     use conyard_engine::{
         intake::Contract,
-        queue::{CodeReview, Ending, New, Owner, Queue, State},
+        queue::{CodeReview, Ending, New, Owner, Queue, State, reviews::Did},
     };
 
     fn expect(behaviour: &str, code: i32, text: &str) {
@@ -1106,7 +1106,7 @@ PY
 ;;
 "pr view 7 --json number"*) echo "{\"number\":7,\"title\":\"t\",\"state\":\"OPEN\",\"baseRefName\":\"main\",\"url\":\"https://example.test/pull/7\",\"headRefOid\":\"$(cat "$here/head")\"}" ;;
 "pr view 7 --json headRefOid"*) cat "$here/newest" ;;
-"pr review 7 --comment --body"*) printf '%s' "$6" > "$here/posted" ;;
+"pr review 7 --comment --body"*) [ -e "$here/offline" ] && { echo "no network" >&2; exit 1; }; printf '%s' "$6" > "$here/posted" ;;
 *) echo "unexpected: $*" >&2; exit 9 ;;
 esac
 "#;
@@ -1263,9 +1263,11 @@ esac
                 .unwrap();
             assert!(out.status.success(), "{}", text(&out));
         };
+        let kept = || queue.reviews(queue.summaries().unwrap()[0].id).unwrap();
         // A trial posts nothing, so the pull request still waits.
         review(&["7", "--dry-run"]);
         assert_eq!(answer(), Some(CodeReview::Waiting));
+        assert_eq!(kept(), []);
         // A newer commit came in while the reading was prepared: nothing is read or posted.
         let posted = s.dir.path().join("bin/posted");
         s.write("bin/newest", "newer");
@@ -1282,6 +1284,40 @@ esac
         s.write("bin/newest", &head);
         review(&[]);
         assert_eq!(answer(), Some(CodeReview::Read(Some(1))));
+        // The queue keeps what each of the two did and found.
+        let all = kept();
+        assert_eq!(all.len(), 2);
+        for review in &all {
+            let did: Vec<&Did> = review.steps.iter().map(|s| &s.did).collect();
+            let part = Did::Part { n: 1, of: 1 };
+            assert_eq!(did, [&Did::Started, &part, &Did::Read, &Did::Posted]);
+            assert_eq!(review.commit, head);
+            let found = review.findings.as_ref().unwrap();
+            assert!(found.read_all);
+            assert_eq!((found.all.len(), &*found.all[0].file), (1, "calc.py"));
+        }
+    }
+
+    #[test]
+    fn a_review_that_cannot_be_posted_keeps_its_findings_and_the_reason() {
+        let (s, path) = with_pull_request();
+        let queue = task_with(&s, "https://example.test/pull/7");
+        s.write("bin/offline", "");
+        let out = own_home::conyard(s.dir.path())
+            .env("CONYARD_HOME", s.dir.path().join("home"))
+            .arg("review")
+            .current_dir(s.dir.path().join("project"))
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        assert!(text(&out).contains("has no review"), "{}", text(&out));
+        let kept = queue.reviews(queue.summaries().unwrap()[0].id).unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].findings.as_ref().unwrap().all.len(), 1);
+        let Did::Stopped { why } = &kept[0].steps.last().unwrap().did else {
+            panic!("{kept:?}");
+        };
+        assert!(why.contains("no network"), "{why}");
     }
 
     #[test]
