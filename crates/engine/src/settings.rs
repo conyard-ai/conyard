@@ -209,7 +209,15 @@ impl Board {
                 && !p.starts_with('0')
                 && p.parse::<u16>().is_ok_and(|p| p != 443)
         });
-        if !name.chars().all(plain) || !named || name.ends_with(".localhost") || !port_ok {
+        let parts_ok = name
+            .split('.')
+            .all(|part| !part.is_empty() && !part.starts_with('-') && !part.ends_with('-'));
+        if !name.chars().all(plain)
+            || !named
+            || !parts_ok
+            || name.ends_with(".localhost")
+            || !port_ok
+        {
             return Err(wrong());
         }
         Ok(Some(host.to_string()))
@@ -326,6 +334,10 @@ mod tests {
             "https://[::1]",
             "https://*.example.net",
             "https://.net",
+            "https://.example.net",
+            "https://board..example.net",
+            "https://board-.example.net",
+            "https://-board.example.net",
             "https://board.example.net/",
             "https://board.example.net/x",
             "https://me@board.example.net",
