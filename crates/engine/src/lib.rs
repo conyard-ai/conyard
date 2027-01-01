@@ -36,6 +36,7 @@ pub mod publish;
 pub mod pull;
 pub mod queue;
 pub mod reasons;
+pub mod recheck;
 pub mod refusal;
 pub mod review;
 pub mod run;
