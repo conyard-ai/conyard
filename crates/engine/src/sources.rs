@@ -55,6 +55,23 @@ impl GitHub {
         self.issues(&["--label", label], "200")
     }
 
+    /// The failed-step log of a GitHub Actions job link, if the link names a job.
+    pub fn failed_log(&self, link: &str) -> Result<Option<String>, String> {
+        let Some((repo, job)) = job_of(link) else {
+            return Ok(None);
+        };
+        let words = [
+            "run",
+            "view",
+            "--repo",
+            repo.as_str(),
+            "--job",
+            job.as_str(),
+            "--log-failed",
+        ];
+        publish::tool("gh", &words, &self.dir).map(Some)
+    }
+
     /// One call of `gh issue list` with the extra words and the limit.
     fn issues(&self, extra: &[&str], limit: &str) -> Result<Vec<Found>, String> {
         let words: Vec<&str> = ["issue", "list", "--state", "open", "--limit", limit]
@@ -76,6 +93,55 @@ impl Source for GitHub {
     fn list(&self) -> Result<Vec<Found>, String> {
         self.issues(&[], "100")
     }
+}
+
+/// The repository `OWNER/NAME` and job number of a GitHub Actions job link.
+fn job_of(link: &str) -> Option<(String, String)> {
+    let link = link.split('?').next().unwrap_or("");
+    let link = link.split('#').next().unwrap_or("");
+    let parts: Vec<&str> = link.split('/').collect();
+    let [
+        scheme,
+        empty,
+        host,
+        owner,
+        name,
+        actions,
+        runs,
+        run,
+        job_word,
+        job,
+    ] = parts.as_slice()
+    else {
+        return None;
+    };
+    if *scheme != "https:"
+        || !empty.is_empty()
+        || *host != "github.com"
+        || !repo_part(owner)
+        || !repo_part(name)
+        || *actions != "actions"
+        || *runs != "runs"
+        || !digits(run)
+        || *job_word != "job"
+        || !digits(job)
+    {
+        return None;
+    }
+    Some((format!("{owner}/{name}"), (*job).to_string()))
+}
+
+/// Digits only, and not empty.
+fn digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// A GitHub owner or repository name: letters, digits, `-`, `_` and `.`, not starting with `-`.
+fn repo_part(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with('-')
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
 /// Reads `gh issue list --json ...` without touching the network.
@@ -242,5 +308,53 @@ mod tests {
         let source = GitHub::new(Path::new("."));
         assert!(source.labelled("").is_err());
         assert!(source.labelled("-label").is_err());
+    }
+
+    const LINK: &str = "https://github.com/acme/conyard/actions/runs/123/job/456";
+
+    #[test]
+    fn job_of_reads_a_job_link() {
+        let want = Some(("acme/conyard".to_string(), "456".to_string()));
+        assert_eq!(job_of(LINK), want);
+        assert_eq!(job_of(&format!("{LINK}?pr=7")), want);
+        assert_eq!(job_of(&format!("{LINK}#step:3:1")), want);
+        assert_eq!(
+            job_of("https://github.com/a.b_c-1/d.e_f-2/actions/runs/9/job/10"),
+            Some(("a.b_c-1/d.e_f-2".to_string(), "10".to_string()))
+        );
+    }
+
+    #[test]
+    fn job_of_refuses_other_links() {
+        let links = [
+            "",
+            "https://gitlab.com/acme/conyard/actions/runs/123/job/456",
+            "http://github.com/acme/conyard/actions/runs/123/job/456",
+            "https://github.com/acme/conyard/actions/runs/123/job/not-a-number",
+            "https://github.com/acme/conyard/actions/runs/123",
+            "https://github.com/acme/conyard/actions/runs/123/job/456/extra",
+            "https://github.com/-acme/conyard/actions/runs/123/job/456",
+            "https://github.com/acme/-conyard/actions/runs/123/job/456",
+            "https://github.com/acme/conyard/actions/runs/abc/job/456",
+            "https://github.com/acme/conyard/actions/runs//job/456",
+            "https://github.com/acme/conyard/actions/runs/123/job/",
+            "https://github.com/acme/conyard/actions/runs/123/job/456/",
+        ];
+        for link in links {
+            assert_eq!(job_of(link), None, "unexpected job for {link:?}");
+        }
+    }
+
+    /// A link of another service ends before `gh` is called.
+    #[test]
+    fn failed_log_skips_a_link_of_another_service() {
+        // A missing directory makes a stray `gh` call fail without running it.
+        let source = GitHub::new(Path::new("no-such-folder-for-conyard-tests"));
+        assert_eq!(
+            source
+                .failed_log("https://gitlab.com/acme/conyard/-/jobs/456")
+                .unwrap(),
+            None
+        );
     }
 }
