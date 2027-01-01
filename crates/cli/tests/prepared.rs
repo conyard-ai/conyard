@@ -261,3 +261,48 @@ fn an_issue_with_a_missing_path_is_refused() {
     );
     assert!(home.queue().tasks().unwrap().is_empty());
 }
+
+#[test]
+fn show_holds_the_reason_of_anyway_in_the_history() {
+    let home = Home::new();
+    let (root, task) = setup(&home);
+    let added = home.call(&[
+        "add",
+        task.to_str().unwrap(),
+        "--project",
+        root.to_str().unwrap(),
+        "--anyway",
+        "it is on another branch",
+    ]);
+    assert!(added.status.success(), "{}", Home::text(&added));
+    let text = Home::text(&home.call(&["show", "1"]));
+    assert!(
+        text.contains("anyway") && text.contains("it is on another branch"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_well_prepared_task_with_a_reason_has_no_event_of_anyway() {
+    let home = Home::new();
+    let (root, task) = setup(&home);
+    fs::write(
+        &task,
+        "goal='g'\ndone_when='d'\nkind='code'\npaths=['src/a.rs']\n",
+    )
+    .unwrap();
+    let added = home.call(&[
+        "add",
+        task.to_str().unwrap(),
+        "--project",
+        root.to_str().unwrap(),
+        "--anyway",
+        "for the record",
+    ]);
+    assert!(added.status.success(), "{}", Home::text(&added));
+    let text = Home::text(&home.call(&["show", "1"]));
+    assert!(
+        !text.contains("anyway") && !text.contains("for the record"),
+        "{text}"
+    );
+}

@@ -34,6 +34,8 @@ pub const LEASE_S: i64 = 40;
 const MAX_INTERRUPTED: i64 = 3;
 /// How often a claim looks again when the queue changed while its worker was asked.
 const CLAIM_TRIES: usize = 3;
+/// The most characters of the reason a task was added anyway with.
+const ANYWAY_MAX: usize = 500;
 
 /// One step per version. Never change a step that was released; add a new one.
 const MIGRATIONS: [&str; 17] = [
@@ -1369,6 +1371,30 @@ impl Queue {
         let tx = self.write()?;
         owned(&tx, claim, now())?;
         event(&tx, claim.task.id, Some(claim.attempt), kind, data)?;
+        tx.commit().map_err(text)
+    }
+
+    /// Writes why a task was added even though its preparation had problems. The reason is
+    /// cut to 500 characters and has no control characters. It changes no state.
+    pub fn added_anyway(&mut self, id: i64, reason: &str) -> Result<(), String> {
+        let plain: String = reason
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(ANYWAY_MAX)
+            .collect();
+        let tx = self.write()?;
+        let known: bool = tx
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM tasks WHERE id = ?1)",
+                [id],
+                |r| r.get(0),
+            )
+            .map_err(text)?;
+        if !known {
+            return Err(format!("there is no task {id}"));
+        }
+        event(&tx, id, None, "anyway", &plain)?;
         tx.commit().map_err(text)
     }
 
@@ -4413,6 +4439,43 @@ mod tests {
         q.record_code_review(id, "c", Some(2)).unwrap();
         assert_eq!(q.summaries().unwrap()[0].reading, None);
         assert_eq!(q.events(id).unwrap().len(), events + 2);
+    }
+
+    #[test]
+    fn a_reason_of_anyway_is_one_event_that_changes_no_state() {
+        let (_home, mut q) = open();
+        let id = add(&mut q, "140", "'src/a.rs'", 1);
+        let before = q.task(id).unwrap();
+        q.added_anyway(id, "it is on another branch").unwrap();
+        let events = q.events(id).unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(
+            events[1].2, "it is on another branch",
+            "the reason stands in the history"
+        );
+        let after = q.task(id).unwrap();
+        assert_eq!(after.state, before.state, "the state stays");
+        assert_eq!(after.reason, before.reason, "the reason stays");
+    }
+
+    #[test]
+    fn a_long_reason_of_anyway_is_cut_and_loses_its_control_characters() {
+        let (_home, mut q) = open();
+        let id = add(&mut q, "141", "'src/a.rs'", 1);
+        let long: String = "x".repeat(600);
+        q.added_anyway(id, &format!("  {long}\u{7}\r  ")).unwrap();
+        let data = q.events(id).unwrap().last().unwrap().2.clone();
+        assert_eq!(data.chars().count(), 500);
+        assert!(!data.chars().any(char::is_control), "{data:?}");
+    }
+
+    #[test]
+    fn an_unknown_task_has_no_reason_of_anyway_and_writes_nothing() {
+        let (_home, mut q) = open();
+        let err = q.added_anyway(999, "why not").unwrap_err();
+        assert!(err.contains("999"), "{err}");
+        assert_eq!(q.events(999).unwrap().len(), 0);
+        assert!(q.tasks().unwrap().is_empty());
     }
 
     #[test]

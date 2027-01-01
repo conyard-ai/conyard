@@ -604,6 +604,7 @@ fn event_entry(kind: &str, data: &str) -> (Kind, String) {
         "pull_request" => (Kind::Link, "Pull request"),
         "publishing" => (Kind::Link, "Branch"),
         "added" => (Kind::Decision, "Added"),
+        "anyway" => (Kind::Decision, "Added without full preparation"),
         other => (Kind::Decision, other),
     };
     let label: String = label
@@ -950,6 +951,26 @@ mod tests {
         assert!(s.note.is_none());
         assert!(exists(home.path(), id).unwrap());
         assert!(!exists(home.path(), id + 99).unwrap());
+    }
+
+    #[test]
+    fn a_task_added_anyway_shows_the_reason_as_a_decision() {
+        let home = tempfile::tempdir().unwrap();
+        let mut q = Queue::open(home.path()).unwrap();
+        let id = add(&mut q, "128");
+        q.added_anyway(id, "src/gone.rs is on another branch")
+            .unwrap();
+        drop(q);
+
+        let s = read(home.path(), id).unwrap();
+        assert!(
+            s.entries.iter().any(|e| {
+                e.kind == Kind::Decision
+                    && e.text == "Added without full preparation: src/gone.rs is on another branch"
+            }),
+            "{:?}",
+            s.entries
+        );
     }
 
     #[test]
