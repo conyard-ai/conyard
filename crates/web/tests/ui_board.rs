@@ -488,7 +488,9 @@ fn narrow_board_shows_one_column_at_a_time_and_keeps_its_sideways_position() {
     let js = std::fs::read_to_string(dir.join("assets/board.js")).unwrap();
     assert!(css.contains(".column-nav { display: none; }"), "{css}");
     let narrow = css.split("@media (max-width: 640px)").nth(1).unwrap();
-    assert!(narrow.contains("display: flex; flex: none;"), "{narrow}");
+    let names = narrow.split_once(".column-nav {").unwrap().1;
+    let names = names.split_once('}').unwrap().0;
+    assert!(names.contains("display: flex; flex: none;"), "{names}");
     assert!(
         narrow.contains("overflow-x: auto") && narrow.contains("min-height: 44px"),
         "{narrow}"
@@ -516,6 +518,11 @@ fn narrow_board_shows_one_column_at_a_time_and_keeps_its_sideways_position() {
     assert!(before.contains("board.scrollLeft"), "{before}");
     assert!(
         restore.contains("board.scrollLeft = old.boardLeft"),
+        "{restore}"
+    );
+    assert!(before.contains("columnNames.scrollLeft"), "{before}");
+    assert!(
+        restore.contains("columnNames.scrollLeft = old.namesLeft"),
         "{restore}"
     );
 }
