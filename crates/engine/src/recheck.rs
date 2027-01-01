@@ -3,7 +3,7 @@
 use crate::{
     check::Report,
     fresh::{self, Joined},
-    workspace::Workspace,
+    workspace::{Workspace, git_index},
 };
 use std::{fs, path::Path};
 
@@ -47,9 +47,13 @@ pub fn recheck(
                 "It no longer fits the newest code in: {}",
                 files.join(", ")
             ))),
-            Err(why) => Ok(Recheck::Broken(format!(
-                "It no longer fits the newest code: {why}"
-            ))),
+            Err(why) if why.starts_with("git apply failed") && fits(root, &index, base, patch) => {
+                Ok(Recheck::Broken(format!(
+                    "It no longer fits the newest code: {why}"
+                )))
+            }
+            // A damaged patch, a full disk or a missing commit says nothing about the change.
+            Err(why) => Err(why),
             Ok(Joined::Fits) => check_joined(work, root, main_ref, newest, out, check),
         }
     })();
@@ -57,6 +61,18 @@ pub fn recheck(
         let _ = fs::remove_file(out);
     }
     result
+}
+
+/// Whether `patch` still applies to the commit it was made on. Then the patch and git are fine,
+/// and only the newer code can be the reason that it does not apply there.
+fn fits(root: &Path, index: &Path, base: &str, patch: &Path) -> bool {
+    let apply = ["apply", "--cached", "--binary", "--whitespace=nowarn"];
+    let done = patch.to_str().is_some_and(|file| {
+        git_index(root, &["read-tree", base], index).is_ok()
+            && git_index(root, &[&apply[..], &[file]].concat(), index).is_ok()
+    });
+    let _ = fs::remove_file(index);
+    done
 }
 
 fn check_joined(
@@ -265,6 +281,41 @@ mod tests {
             "{why}"
         );
         assert!(why.contains("git apply failed"), "{why}");
+        untouched(&s);
+    }
+
+    #[test]
+    fn a_file_that_the_main_branch_changed_and_the_patch_deletes_breaks() {
+        let mut s = setup(&[], &[("f.txt", "one\ntwo\nmain\n")]);
+        // The deletion is made from the base, as an agent would have made it.
+        git(&s.root, &["read-tree", &s.base]).unwrap();
+        git(&s.root, &["rm", "-q", "-f", "--cached", "f.txt"]).unwrap();
+        let patch = git(&s.root, &["diff", "--cached", "--binary", &s.base]).unwrap();
+        fs::write(&s.patch, patch).unwrap();
+        git(&s.root, &["reset", "-q", "--hard", "HEAD"]).unwrap();
+        s.newest = git(&s.root, &["rev-parse", "HEAD"]).unwrap().trim().into();
+        let result = call(&s, |_, _| panic!("must not check")).unwrap();
+        assert!(matches!(result, Recheck::Broken(_)), "{result:?}");
+        untouched(&s);
+    }
+
+    #[test]
+    fn a_damaged_patch_or_an_unknown_commit_is_an_error_and_no_clash() {
+        let mut s = setup(
+            &[("f.txt", "patched\ntwo\nthree\n")],
+            &[("g.txt", "a\nb\nmain\n")],
+        );
+        let whole = fs::read_to_string(&s.patch).unwrap();
+        fs::write(&s.patch, &whole[..whole.len() - 12]).unwrap();
+        let why = call(&s, |_, _| panic!("must not check")).unwrap_err();
+        assert!(why.contains("git apply failed"), "{why}");
+        untouched(&s);
+
+        fs::write(&s.patch, whole).unwrap();
+        let newest = std::mem::replace(&mut s.newest, "0".repeat(40));
+        let why = call(&s, |_, _| panic!("must not check")).unwrap_err();
+        assert!(why.contains("read-tree"), "{why}");
+        s.newest = newest;
         untouched(&s);
     }
 
