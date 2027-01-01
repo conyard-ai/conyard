@@ -6,7 +6,7 @@ use std::{collections::BTreeMap, path::Path};
 type Names = BTreeMap<String, usize>;
 
 /// The structs a reader of the settings file fills in, and the one of the project file.
-const SETTINGS_STRUCTS: [&str; 5] = ["Settings", "Worker", "Provider", "Reviews", "Work"];
+const SETTINGS_STRUCTS: [&str; 6] = ["Settings", "Worker", "Provider", "Reviews", "Work", "Board"];
 const PROJECT_STRUCTS: [&str; 1] = ["Config"];
 
 fn source(rel_path: &str) -> Vec<String> {

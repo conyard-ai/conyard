@@ -122,6 +122,9 @@ With JavaScript off, a normal page load shows the same data.
 
 ## Security
 The server binds 127.0.0.1 only, on port 7700 (7701 for conyard-dev).
+Host and Origin must name this computer. The setting `further_address` adds exactly one more host, over HTTPS; a request to it may only read, sign in and sign out.
+A request for this computer that says a proxy passed it on is refused. A proxy that changes the host and does not say so cannot be told from this computer, so the guide asks for one that keeps the host.
+Wrong tries over the further address are counted on their own, so they never lock out a person at this computer.
 A generated token opens the session through an HttpOnly, SameSite=Strict cookie.
 A session lasts 12 hours and survives a restart. The file `web-sessions` keeps only its end and a fingerprint made with the token, so it opens nothing by itself, and a new token ends every session.
 Every POST and SSE stream checks the Origin header and the token.

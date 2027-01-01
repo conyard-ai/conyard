@@ -1,12 +1,12 @@
 //! Login: the token file, constant-time check, lockout and the session cookie.
 
 use super::{
-    AppState,
+    AppState, Way,
     sessions::{self, Sessions},
 };
 use askama::Template;
 use axum::{
-    Form,
+    Extension, Form,
     extract::{Request, State},
     http::{HeaderValue, StatusCode, header},
     response::{Html, IntoResponse, Response},
@@ -70,6 +70,8 @@ pub struct Auth {
     sources: Sources,
     sessions: Arc<Sessions>,
     attempts: Arc<Mutex<Attempts>>,
+    /// Counted apart, so nobody elsewhere can lock out the person at this computer.
+    further_attempts: Arc<Mutex<Attempts>>,
 }
 
 // A derived Debug would print the token.
@@ -85,14 +87,23 @@ impl Auth {
             token: Arc::new(token),
             sources,
             sessions: Arc::new(Sessions::new(home)),
-            attempts: Arc::new(Mutex::new(Attempts::default())),
+            attempts: Arc::default(),
+            further_attempts: Arc::default(),
         }
     }
 
-    /// Checks the token in constant time, then issues a fresh session id.
+    /// Signs in from this computer.
     pub fn login(&self, given: &str) -> Result<LoginOutcome, String> {
+        self.login_from(given, Way::ThisComputer)
+    }
+
+    /// Checks the token in constant time, then issues a fresh session id.
+    pub(crate) fn login_from(&self, given: &str, from: Way) -> Result<LoginOutcome, String> {
         let now = (self.sources.now)();
-        let mut attempts = lock(&self.attempts);
+        let mut attempts = lock(match from {
+            Way::ThisComputer => &self.attempts,
+            Way::Further => &self.further_attempts,
+        });
         if !attempts.can_try(now) {
             return Ok(LoginOutcome::Locked);
         }
@@ -133,9 +144,11 @@ impl Auth {
             .map_err(|e| format!("cannot end the session: {e}"))
     }
 
-    pub fn cookie(id: &str) -> String {
+    /// Over the further address a browser must send it back over HTTPS only.
+    pub(crate) fn cookie(id: &str, from: Way) -> String {
+        let secure = if from == Way::Further { "; Secure" } else { "" };
         format!(
-            "{COOKIE}={id}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}",
+            "{COOKIE}={id}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}{secure}",
             sessions::LIFETIME
         )
     }
@@ -207,13 +220,17 @@ pub struct LoginForm {
     token: String,
 }
 
-pub async fn login(State(state): State<AppState>, Form(form): Form<LoginForm>) -> Response {
-    match state.auth.login(&form.token) {
+pub(super) async fn login(
+    State(state): State<AppState>,
+    Extension(from): Extension<Way>,
+    Form(form): Form<LoginForm>,
+) -> Response {
+    match state.auth.login_from(&form.token, from) {
         Ok(LoginOutcome::Ok(id)) => (
             StatusCode::SEE_OTHER,
             [
                 (header::LOCATION, "/".to_string()),
-                (header::SET_COOKIE, Auth::cookie(&id)),
+                (header::SET_COOKIE, Auth::cookie(&id, from)),
             ],
         )
             .into_response(),

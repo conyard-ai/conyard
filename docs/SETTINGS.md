@@ -18,6 +18,7 @@ Conyard writes the first time it starts. The first worker in the list is tried f
 | `providers` | Where a model is asked directly, when Conyard talks to it itself. | no provider listed | `[[providers]]` below |
 | `reviews` | How models read pull requests. | the usual values below | `[reviews]` below |
 | `work` | How much runs at once on this computer. | the usual value below | `[work]` below |
+| `board` | How the board can be reached from your own other devices. | empty | see below |
 
 ### `[[workers]]`
 
@@ -69,6 +70,12 @@ the key comes from `conyard key add`, never from this file.
 |---|---|---|---|
 | `checks_at_once` | Checks of all tasks running at the same moment on this computer. | a quarter of the processors, at least 1 | `2` |
 | `results_waiting` | Results of one project that may wait for review, with or without a pull request. From this number on its queued tasks hold, until enough are merged or closed. A worker reads it when it starts, so start your workers again after a change; the board shows the new number at once. | `5` | `10` |
+
+### `[board]`
+
+| Name | What it does | Default | Example |
+|---|---|---|---|
+| `further_address` | One more address under which the board may be opened, for your own devices in a private network. Over it you can read everything on the board, sign in and sign out; whatever changes something is refused. Conyard itself keeps listening on this computer only, so a private network with an HTTPS proxy has to stand in front of it. The proxy must keep the name of the host as it is and add `X-Forwarded-For`; one that only passes the bytes on, or writes another host, would count as this computer and is not safe. Never open it to the whole internet. Read when the board starts. | none | `"https://board.example.net"` |
 
 ## The project file
 
