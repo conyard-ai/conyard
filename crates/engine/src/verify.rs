@@ -99,6 +99,28 @@ fn no(reason: impl Into<String>) -> Result<Verdict, String> {
     Ok(Verdict::Rejected(reason.into(), String::new()))
 }
 
+/// Why the change is too long to be read, if it is. Tests have a limit of their own when the
+/// project sets one. Tests inside a code file count as code: a file is one or the other.
+fn too_long(config: &Config, changes: &[Change], is_test: impl Fn(&str) -> bool) -> Option<String> {
+    let (mut code, mut tests) = (0, 0);
+    for c in changes {
+        let apart = config.max_test_lines.is_some() && is_test(&c.path);
+        *(if apart { &mut tests } else { &mut code }) += c.added + c.removed;
+    }
+    let max = config.max_diff_lines;
+    if code > max {
+        let what = match config.max_test_lines {
+            Some(_) => "lines without its tests",
+            None => "lines",
+        };
+        return Some(format!("the change has {code} {what}, the limit is {max}"));
+    }
+    let max = config.max_test_lines.filter(|max| tests > *max)?;
+    Some(format!(
+        "the tests of the change have {tests} lines, the limit is {max}"
+    ))
+}
+
 impl Verifier<'_> {
     pub fn patch(&self) -> PathBuf {
         self.run_dir.join(crate::run::PATCH)
@@ -329,14 +351,7 @@ impl Verifier<'_> {
                 _ => {}
             }
         }
-        let lines: u64 = changes.iter().map(|c| c.added + c.removed).sum();
-        if lines > self.config.max_diff_lines {
-            let max = self.config.max_diff_lines;
-            return Ok(Some(format!(
-                "the change has {lines} lines, the limit is {max}"
-            )));
-        }
-        Ok(None)
+        Ok(too_long(self.config, changes, |path| tests.is_match(path)))
     }
 
     /// The new tests must fail on the old code.
@@ -709,6 +724,46 @@ mod tests {
         );
         assert_eq!(old_code_new_tests(old, "fn a() {}\n"), None);
         assert_eq!(old_code_new_tests(old, "#[cfg(test)]\nmod tests;\n"), None);
+    }
+
+    #[test]
+    fn tests_have_a_limit_of_their_own_when_the_project_sets_one() {
+        let change = |path: &str, added, removed| Change {
+            path: path.into(),
+            old_mode: "000000".into(),
+            new_mode: "100644".into(),
+            new_blob: String::new(),
+            added,
+            removed,
+            binary: false,
+        };
+        let said = |more: &str, code: (u64, u64), test: (u64, u64)| {
+            let text = format!("checks = ['x']\ntest_format = 'none'\nmax_diff_lines = 10\n{more}");
+            let config: Config = toml::from_str(&text).unwrap();
+            let changes = [
+                change("src/a.rs", code.0, code.1),
+                change("tests/a.rs", test.0, test.1),
+            ];
+            too_long(&config, &changes, |path| path.starts_with("tests/"))
+        };
+        // Without the setting everything counts together, as before.
+        assert_eq!(said("", (5, 1), (4, 0)), None);
+        assert_eq!(
+            said("", (5, 1), (4, 1)).as_deref(),
+            Some("the change has 11 lines, the limit is 10")
+        );
+        let apart = "max_test_lines = 20\n";
+        assert_eq!(said(apart, (5, 5), (10, 10)), None);
+        assert_eq!(
+            said(apart, (6, 5), (0, 0)).as_deref(),
+            Some("the change has 11 lines without its tests, the limit is 10")
+        );
+        assert_eq!(
+            said(apart, (0, 0), (11, 10)).as_deref(),
+            Some("the tests of the change have 21 lines, the limit is 20")
+        );
+        // None allowed is a limit too.
+        assert!(said("max_test_lines = 0\n", (1, 0), (1, 0)).is_some());
     }
 
     fn report(passed: bool, tests: &[(&str, Status)]) -> Report {

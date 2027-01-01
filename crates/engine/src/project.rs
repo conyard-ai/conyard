@@ -49,6 +49,9 @@ pub struct Config {
     pub timeout_s: u64,
     #[serde(default = "default_max_diff")]
     pub max_diff_lines: u64,
+    /// Lines in files that match `tests`, counted apart. Missing: they count in
+    /// `max_diff_lines`, so a project that set only that gets no looser check by an update.
+    pub max_test_lines: Option<u64>,
 }
 
 /// One name without a way to another folder, and none that Conyard or git uses.
@@ -315,7 +318,8 @@ fn detect(root: &Path) -> Result<String, String> {
          test_format = \"{format}\"\n\
          protected = [\".github/**\", \".conyard/**\"]\n\
          timeout_s = 300\n\
-         max_diff_lines = 400\n",
+         max_diff_lines = 400\n\
+         max_test_lines = 400\n",
         list(&checks),
         list(&tests),
     ))

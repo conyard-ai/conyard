@@ -8,7 +8,7 @@ pub use view::{list, list_open, show};
 pub(crate) use view::{newest_run, step_lines};
 
 use crate::{
-    grades,
+    fresh, grades,
     intake::{Contract, missing},
     limits, overview,
     process::{self, Family},
@@ -859,6 +859,14 @@ pub(crate) fn may_start_now(
     Ok(limits::may_start(&limits, &used, now))
 }
 
+/// The one line said when `origin` did not answer, with only the first line of why.
+fn origin_error_line(id: i64, why: &str) -> String {
+    let first = why.trim().lines().next().unwrap_or("");
+    format!(
+        "Task {id} starts from the code this computer has, because origin did not answer: {first}"
+    )
+}
+
 /// The worker and enabled project for `task`, or why it waits. The limits of each worker are
 /// checked before it is asked whether it answers.
 fn base_of<'a>(
@@ -906,6 +914,9 @@ fn base_of<'a>(
         }
         Err(Wait::Ask(why)) => return Err(Blocked::Ask(why)),
     };
+    if let Err(why) = fresh::fetch(Path::new(&task.project), SystemTime::now()) {
+        eprintln!("{}", origin_error_line(task.id, &why));
+    }
     let project = run::open_enabled(Path::new(&task.project), &place.conyard_home)?;
     let broken = Queue::open_read_only(&place.conyard_home)
         .map_err(Blocked::Ask)?
@@ -2910,5 +2921,60 @@ mod tests {
         worked.progress.tokens_in = 5;
         end_attempt(&mut f.queue, &c, Ok(worked), None).unwrap();
         assert_eq!(f.queue.broken("/p", "sha").unwrap(), None);
+    }
+
+    #[test]
+    fn origin_error_line_keeps_only_the_first_line() {
+        assert_eq!(
+            origin_error_line(12, "git fetch failed: no route\nmore detail\n"),
+            "Task 12 starts from the code this computer has, because origin did not answer: git fetch failed: no route"
+        );
+    }
+    /// git may not read the settings of the user inside a lock, so Conyard skips this when it
+    /// checks itself.
+    mod needs_lock {
+        use super::*;
+
+        #[test]
+        fn a_task_gets_the_newest_commit_from_origin_as_its_base() {
+            let mut f = Fixture::new();
+            f.place.settings =
+                toml::from_str("[[workers]]\nname='w'\ncli='opencode'\nmodel='a/b'\n").unwrap();
+            let tmp = tempfile::tempdir().unwrap();
+            let (origin, local) = (tmp.path().join("origin"), tmp.path().join("local"));
+            fs::create_dir_all(origin.join(".conyard")).unwrap();
+            git(&origin, &["init", "-q", "-b", "main"]).unwrap();
+            let commit = |file: &str, text: &str| -> String {
+                fs::write(origin.join(file), text).unwrap();
+                git(&origin, &["add", file]).unwrap();
+                let who = ["-c", "user.name=t", "-c", "user.email=t@localhost"];
+                let what = ["-c", "commit.gpgsign=false", "commit", "-q", "-m", "x"];
+                git(&origin, &[&who[..], &what].concat()).unwrap();
+                git(&origin, &["rev-parse", "HEAD"]).unwrap().trim().into()
+            };
+            let checks = "checks = ['true']\ntest_format = 'none'\n";
+            commit(".conyard/project.toml", checks);
+            git(tmp.path(), &["clone", "-q", "origin", "local"]).unwrap();
+            crate::project::Project::open(&local)
+                .unwrap()
+                .enable(&f.place.conyard_home)
+                .unwrap();
+            let contract =
+                Contract::parse("goal='g'\ndone_when='d'\nkind='code'\npaths=['a']").unwrap();
+            let new = New {
+                project: &local,
+                source: "test",
+                source_key: "fresh",
+                contract: &contract,
+                worker: None,
+                priority: 0,
+            };
+            let id = f.queue.add(&new).unwrap().0;
+            let task = f.queue.task(id).unwrap();
+            // The origin moves on after the task was added, and the copy does not know it yet.
+            let newest = commit("a.txt", "new\n");
+            let (_, found) = base_of(&f.place, &task, None, &RefCell::new(None)).unwrap();
+            assert_eq!(found.base_sha, newest);
+        }
     }
 }
