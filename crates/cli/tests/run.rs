@@ -1265,6 +1265,51 @@ esac
         );
     }
 
+    #[test]
+    fn our_own_agent_opens_other_files_for_a_review_and_changes_nothing() {
+        let (s, path) = with_pull_request();
+        let (base, server) = scripted_model(vec![
+            call("search", r#"{"text":"add("}"#),
+            call("write", r#"{"path":"other.py","text":"x = 1"}"#),
+            call("read", r#"{"path":"tests/test_calc.py"}"#),
+            // All looks are used: the refused call counts too.
+            call("read", r#"{"path":"calc.py"}"#),
+            r#"{"content":"{\"summary\": \"Fixes add.\", \"findings\": []}"}"#.into(),
+        ]);
+        s.write(
+            "home/settings.toml",
+            &format!(
+                "[reviews]\nlooks=3\n[[providers]]\nname='made-up'\naddress='{base}'\n\
+                 [[workers]]\nname='reader'\ncli='opencode'\nprogram='/nowhere'\n\
+                 model='made-up/m'\nown_agent=true\n"
+            ),
+        );
+        let out = own_home::conyard(s.dir.path())
+            .env("CONYARD_HOME", s.dir.path().join("home"))
+            .args(["review", "7", "--worker", "reader"])
+            .current_dir(s.dir.path().join("project"))
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        let posted = fs::read_to_string(s.dir.path().join("bin/posted")).unwrap();
+        assert!(posted.contains("Fixes add."), "{posted}");
+        let asked = server.join().unwrap();
+        for (n, part) in [
+            (0, "return a + b"),
+            (1, "tests/test_calc.py:"),
+            (2, "Refused: there is no tool `write`"),
+            (3, "class "),
+            (4, "Refused: you have used all your looks"),
+        ] {
+            assert!(asked[n].contains(part), "{n}: {}", asked[n]);
+        }
+        for tool in ["edit", "write", "check"] {
+            let offered = format!(r#""name":"{tool}""#);
+            assert!(!asked[0].contains(&offered), "{tool}: {}", asked[0]);
+        }
+    }
+
     /// A project with pull request 7, and a stand-in for `gh`. Gives the PATH to use.
     fn with_pull_request() -> (Setup, String) {
         let s = Setup::new("review");
