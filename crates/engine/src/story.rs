@@ -1055,24 +1055,42 @@ mod tests {
             .unwrap();
         q.begin_review(id, "old", "first").unwrap();
         q.begin_review(id, "c", "second").unwrap();
-        let pid = std::process::id();
-        let mut reading = queue::Reading {
-            by: "second".into(),
-            since: 1000,
-            pid,
-            started: process::started(pid).unwrap(),
-        };
-        q.start_reading(id, "c", &reading).unwrap();
         let review = read(home.path(), id).unwrap().code_review;
         let commits: Vec<&str> = review.kept.iter().map(|k| k.commit.as_str()).collect();
         assert_eq!(commits, ["c", "old"]);
         assert_eq!(review.answer, Some(queue::CodeReview::Waiting));
-        assert_eq!(review.reading, Some(("second".into(), 1000)));
+        assert_eq!(review.reading, None);
+    }
 
-        // Its program is gone, so nobody reads any more.
-        reading.started = "another start".into();
-        q.start_reading(id, "c", &reading).unwrap();
-        assert_eq!(read(home.path(), id).unwrap().code_review.reading, None);
+    /// Asks the system for its processes, which a lock does not allow.
+    mod needs_lock {
+        use super::*;
+
+        #[test]
+        fn a_reader_counts_only_while_its_program_runs() {
+            let home = tempfile::tempdir().unwrap();
+            let mut q = Queue::open(home.path()).unwrap();
+            let id = add(&mut q, "1025");
+            let claimed = claim(&mut q, id);
+            finish(&mut q, &claimed, queue::State::Review, 1, None);
+            q.reserve(id, "branch", "c").unwrap();
+            q.record_pull_request(id, "https://github.com/o/r/pull/7")
+                .unwrap();
+            let pid = std::process::id();
+            let mut reading = queue::Reading {
+                by: "second".into(),
+                since: 1000,
+                pid,
+                started: process::started(pid).unwrap(),
+            };
+            q.start_reading(id, "c", &reading).unwrap();
+            let reader = || read(home.path(), id).unwrap().code_review.reading;
+            assert_eq!(reader(), Some(("second".into(), 1000)));
+
+            reading.started = "another start".into();
+            q.start_reading(id, "c", &reading).unwrap();
+            assert_eq!(reader(), None);
+        }
     }
 
     #[test]
