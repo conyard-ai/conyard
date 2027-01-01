@@ -2,6 +2,10 @@
 //! It never runs the code, never approves, and its text decides nothing.
 
 use crate::{
+    agent::{
+        Agent, desk,
+        own::{self, Own},
+    },
     direct::{Endpoint, Failure, Message, Role},
     meter, process,
     publish::{self, tool},
@@ -12,6 +16,7 @@ use crate::{
     refusal::{self, Next, Refusal},
     run::{self, Place},
     runner::{self, LocalProvider, OpenCode, Progress, Stop},
+    secrets::Secrets,
     settings::{Reviews, Worker},
     usage, work,
     workspace::{Workspace, git},
@@ -19,10 +24,12 @@ use crate::{
 use serde::Deserialize;
 use serde_json::json;
 use std::{
+    cell::RefCell,
     collections::HashMap,
     fs::{self, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
+    sync::Arc,
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -361,8 +368,10 @@ fn review(
     }
     let range = format!("{base}...{here}");
     // With the code around a change, a small model need not open whole files.
-    let no_tools = worker.local || worker.direct;
-    let context = if no_tools { "-U20" } else { "-U5" };
+    let own = worker.own_agent && !worker.direct;
+    let no_tools = worker.direct || worker.local && !own;
+    let small = no_tools || own;
+    let context = if small { "-U20" } else { "-U5" };
     let quiet = ["--no-ext-diff", "--no-textconv", context];
     let names = git(
         root,
@@ -390,6 +399,8 @@ fn review(
             rules,
             log: run_dir.join("events.jsonl"),
         }
+    } else if own {
+        Reader::Own(Box::new(own_reader(place, worker, &ws, &run_dir, &told)?))
     } else {
         let (mut agent, _) = run::agent(place, &ws, worker, &run_dir, &told)?;
         if worker.local
@@ -403,11 +414,7 @@ fn review(
         ws.install_agent_config(&config)?;
         Reader::Agent(agent)
     };
-    let size = if no_tools {
-        rules.small_part
-    } else {
-        rules.part
-    };
+    let size = if small { rules.small_part } else { rules.part };
     let (mut parts, skipped) = split(&diff, size);
     let unread = parts.len().saturating_sub(rules.parts);
     parts.truncate(rules.parts);
@@ -546,6 +553,8 @@ fn split(diff: &str, size: usize) -> (Vec<String>, Vec<String>) {
 /// Who reads: an agent program in its lock, or the model itself, asked by Conyard.
 enum Reader<'a> {
     Agent(OpenCode<'a>),
+    /// Conyard's own agent, with only the tools that read.
+    Own(Box<Own<'a>>),
     Direct {
         endpoint: Endpoint,
         limit: Duration,
@@ -558,6 +567,7 @@ impl Reader<'_> {
     fn ask(&self, prompt: &str) -> Result<Answer, String> {
         match self {
             Reader::Agent(agent) => ask(agent, prompt),
+            Reader::Own(agent) => ask(agent.as_ref(), prompt),
             Reader::Direct {
                 endpoint,
                 limit,
@@ -566,6 +576,39 @@ impl Reader<'_> {
             } => ask_direct(endpoint, prompt, *limit, rules, log),
         }
     }
+}
+
+/// Our own agent as a reader of `ws`. Its tools are locked in, and the key stays in this process.
+fn own_reader<'a>(
+    place: &Place,
+    worker: &Worker,
+    ws: &Workspace,
+    run_dir: &Path,
+    told_to_stop: &'a (dyn Fn() -> bool + Sync),
+) -> Result<Own<'a>, String> {
+    let endpoint = Endpoint::of(place, worker)?;
+    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    let setup = desk::Setup::reading(ws.files.clone());
+    let desk = desk::Desk::open(&me, &place.home, &ws.private, &setup)?;
+    Ok(Own {
+        model: endpoint.model.clone(),
+        secrets: Secrets::new(endpoint.key.clone()),
+        ask_model: Box::new(move |body, limit, stop| {
+            endpoint.send_until(body, limit, stop).map(|a| a.0)
+        }),
+        tools: RefCell::new(Box::new(desk)),
+        check: Box::new(|| Err("a review runs no checks".into())),
+        looks: Some(place.settings.reviews.looks),
+        time_limit: worker.time_limit(),
+        silence: worker.silence(),
+        pauses: own::PAUSES.to_vec(),
+        room: worker.room(),
+        answer_tokens: place.settings.reviews.answer_tokens,
+        log_dir: run_dir.into(),
+        told_to_stop,
+        waited: Arc::default(),
+        talk: RefCell::default(),
+    })
 }
 
 fn ask_direct(
@@ -651,7 +694,7 @@ fn unix_now() -> i64 {
     now.unwrap_or_default().as_secs() as i64
 }
 
-fn ask(agent: &OpenCode, prompt: &str) -> Result<Answer, String> {
+fn ask(agent: &dyn Agent, prompt: &str) -> Result<Answer, String> {
     let mut progress = Progress::default();
     let mut stop = agent.start(prompt, &mut progress)?;
     if stop == Stop::Finished {
@@ -677,8 +720,9 @@ fn prompt(pr: &PullRequest, part: &str, n: usize, of: usize, small: bool) -> Str
         "You have no tools: judge only what is shown below, with the code around each change. \
          Think briefly. When something depends on code you cannot see, leave it out."
     } else {
-        "You are in the project as it would be after the change, and you can only read, search \
-         and list files. Read the code around a change before you judge it."
+        "You are in the project as it would be after the change, and you can only search \
+         and read files. Read the code around a change before you judge it. A defect that shows in \
+         another file belongs to the changed line that causes it."
     };
     let which = if of > 1 {
         format!(
