@@ -179,6 +179,16 @@ Prints each changed task and each finished issue, and errors when something went
 conyard sync
 ```
 
+### conyard pull
+
+Show which labelled issues Conyard would take, and why it would not take the others.
+`--label NAME` names the label (default `conyard`). It only looks: it adds, starts and
+changes no task.
+```sh
+conyard pull
+conyard pull --label bug
+```
+
 ## Board
 
 ### conyard board

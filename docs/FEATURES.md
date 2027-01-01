@@ -77,6 +77,10 @@ Other pages in `docs`:
   Command/page: [`conyard sync`](COMMANDS.md#conyard-sync), [Guide §11](GUIDE.md#11-merge).
   Limits: only reports what GitHub already did; it never merges.
 
+- **Pull the labelled issues** — See which issues of one label Conyard would take, and why not the others.
+  Command/page: [`conyard pull`](COMMANDS.md#conyard-pull).
+  Limits: reads GitHub and the queue only; it never adds, starts or changes a task. `--label` names the label.
+
 - **Apply or reject a patch locally** — Put a proven patch in your files, or turn it down with a reason.
   Command/page: [`conyard apply`](COMMANDS.md#conyard-apply), [`conyard reject`](COMMANDS.md#conyard-reject), [Guide §11](GUIDE.md#11-merge).
   Limits: only from `review`; `apply` refuses and changes nothing when the patch no longer fits.
