@@ -140,43 +140,18 @@ impl Queue {
     }
 }
 
-/// Whether this task has a repair for the newest commit of its pull request.
-/// Used by `finish` inside the same write transaction.
-pub(super) fn has_for_newest(tx: &Transaction, id: i64) -> Result<bool, String> {
+/// Whether this task was sent back to work once. It then has a pull request and a proven patch.
+/// In review its newest patch counts as proven, so no other attempt may store one.
+pub(super) fn has_repair(tx: &Transaction, id: i64) -> Result<bool, String> {
     if version(tx)? < SINCE {
         return Ok(false);
     }
     tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM repairs r
-             JOIN publications p ON p.task_id = r.task_id
-             WHERE r.task_id = ?1 AND r.commit_sha = COALESCE(p.newest_commit, p.commit_sha))",
+        "SELECT EXISTS (SELECT 1 FROM repairs WHERE task_id = ?1)",
         [id],
         |r| r.get(0),
     )
     .map_err(text)
-}
-
-/// Puts the task of a failed repair back to review with the reason, so its pull request stays
-/// watched. The attempt may have ended before any check ran, and `can_become` allows no way from
-/// running to review, so this writes the state itself. The caller holds the attempt.
-pub(super) fn repair_failed(
-    tx: &Transaction,
-    id: i64,
-    attempt: i64,
-    why: Option<&str>,
-) -> Result<(), String> {
-    tx.execute(
-        "UPDATE tasks SET state = 'review', reason = ?1, not_before = NULL WHERE id = ?2",
-        params![why, id],
-    )
-    .map_err(text)?;
-    event(
-        tx,
-        id,
-        Some(attempt),
-        State::Review.name(),
-        why.unwrap_or(""),
-    )
 }
 
 fn tail(long: &str, most: usize) -> String {
@@ -187,7 +162,7 @@ fn tail(long: &str, most: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        super::{Claim, Ending, MIGRATIONS, NAMES as STATE_NAMES, New, Owner, migrate},
+        super::{Blocked, Claim, Ending, MIGRATIONS, NAMES as STATE_NAMES, New, Owner, migrate},
         *,
     };
     use crate::intake::Contract;
@@ -554,7 +529,7 @@ mod tests {
     }
 
     #[test]
-    fn a_repair_of_an_older_commit_asks_like_any_task() {
+    fn a_failed_repair_stays_watched_when_a_newer_commit_came() {
         let (_home, mut q) = open();
         let id = real_published(&mut q, "p", "c");
         q.start_repair(id, "c", &proof("ci"), 3).unwrap();
@@ -562,7 +537,64 @@ mod tests {
         q.record_newest_commit(id, "c2").unwrap();
         q.finish(&c, &ending(State::NeedsYou, "checks still fail"))
             .unwrap();
-        assert_eq!(q.task(id).unwrap().state, State::NeedsYou);
+        assert_eq!(q.task(id).unwrap().state, State::Review);
+    }
+
+    #[test]
+    fn an_interrupted_or_crashed_repair_leaves_no_unproven_patch() {
+        let (_home, mut q) = open();
+        let id = add(&mut q, "p");
+        let c = claim_to_checking(&mut q, id);
+        let with = |state, patch| Ending {
+            patch: Some(patch),
+            ..ending(state, "r")
+        };
+        q.finish(&c, &with(State::Review, "proven.patch")).unwrap();
+        q.reserve(id, "b", "c").unwrap();
+        q.record_pull_request(id, "https://github.com/o/r/pull/7")
+            .unwrap();
+        q.start_repair(id, "c", &proof("ci"), 3).unwrap();
+
+        let c = claim_to_checking(&mut q, id);
+        q.finish(&c, &with(State::Queued, "told.patch")).unwrap();
+        assert_eq!(q.patch(id).unwrap().as_deref(), Some("proven.patch"));
+
+        let c = claim_to_checking(&mut q, id);
+        q.after_interruption(id, c.attempt, Some("crashed.patch"))
+            .unwrap();
+        assert_eq!(q.patch(id).unwrap().as_deref(), Some("proven.patch"));
+        assert_eq!(q.task(id).unwrap().state, State::Queued);
+    }
+
+    #[test]
+    fn a_repair_that_is_interrupted_too_often_goes_back_to_review() {
+        let (_home, mut q) = open();
+        let id = real_published(&mut q, "p", "c");
+        q.start_repair(id, "c", &proof("ci"), 3).unwrap();
+        for _ in 0..3 {
+            assert_eq!(q.task(id).unwrap().state, State::Queued);
+            let c = claim_to_checking(&mut q, id);
+            q.finish(&c, &ending(State::Queued, "stopped")).unwrap();
+        }
+        let task = q.task(id).unwrap();
+        assert_eq!(task.state, State::Review);
+        assert!(task.reason.unwrap().contains("interrupted 3 times"));
+    }
+
+    #[test]
+    fn a_repair_that_cannot_start_goes_back_to_review() {
+        let (_home, mut q) = open();
+        let id = real_published(&mut q, "p", "c");
+        q.start_repair(id, "c", &proof("ci"), 3).unwrap();
+        let owner = Owner {
+            pid: 1,
+            started: "x".into(),
+        };
+        let asked = q.claim(Some(id), &owner, |_| Err(Blocked::Ask("no worker".into())));
+        assert!(asked.is_err());
+        let task = q.task(id).unwrap();
+        assert_eq!(task.state, State::Review);
+        assert_eq!(task.reason.as_deref(), Some("no worker"));
     }
 
     #[test]

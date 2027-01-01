@@ -264,9 +264,8 @@ impl State {
         match (self, to) {
             // Work Conyard proposes, or that waits for an answer, starts only by the user.
             (Proposed | NeedsYou, Queued) => user,
-            // Two exceptions, both in `repairs`: `start_repair` takes a task from `review` back to
-            // `queued` with a stored proof, and `repair_failed` takes it back to `review`. Work
-            // that was not checked never gets there in another way.
+            // Two exceptions belong to repairs: `start_repair` takes a task from `review` back to
+            // `queued` with a stored proof, and `change` takes a failed repair back to `review`.
             (Review, Merged | Rejected) => user,
             (Merged | Rejected | Cancelled, _) => false,
             (_, Cancelled) => user,
@@ -1280,10 +1279,8 @@ impl Queue {
     pub fn finish(&mut self, claim: &Claim, end: &Ending) -> Result<(), String> {
         let tx = self.write()?;
         owned(&tx, claim, now())?;
-        let failed_repair = end.state == NeedsYou && repairs::has_for_newest(&tx, claim.task.id)?;
-        // The task of a failed repair stands in review again, where its newest patch counts as
-        // proven. So the patch of the failed attempt may not become the newest one.
-        let patch = end.patch.filter(|_| !failed_repair);
+        let keeps = end.state == Review || !repairs::has_repair(&tx, claim.task.id)?;
+        let patch = end.patch.filter(|_| keeps);
         tx.execute(
             "UPDATE attempts SET state = ?1, stop_reason = ?2, session_id = ?3, patch_path = ?4,
                  tokens_in = ?5, tokens_out = ?6, ended_at = ?7 WHERE id = ?8",
@@ -1306,8 +1303,6 @@ impl Queue {
         let (id, attempt) = (claim.task.id, Some(claim.attempt));
         if end.state == Queued {
             requeue(&tx, id, claim.attempt)?;
-        } else if failed_repair {
-            repairs::repair_failed(&tx, id, claim.attempt, end.reason)?;
         } else {
             change(&tx, id, attempt, end.state, By::Conyard, end.reason)?;
         }
@@ -1461,6 +1456,8 @@ impl Queue {
         patch: Option<&str>,
     ) -> Result<(), String> {
         let tx = self.write()?;
+        let keeps = !repairs::has_repair(&tx, task)?;
+        let patch = patch.filter(|_| keeps);
         tx.execute(
             "UPDATE attempts SET patch_path = ?1 WHERE id = ?2",
             params![patch, attempt],
@@ -2027,6 +2024,13 @@ fn change(
             to.name()
         ));
     }
+    // A repair that fails, in whatever way, goes back to review with its reason, so that its
+    // pull request stays watched. Its patch was never stored, so the proven one still counts.
+    let to = if to == NeedsYou && repairs::has_repair(tx, id)? {
+        Review
+    } else {
+        to
+    };
     // Every state change forgets a waiting time; `postpone` sets a new one afterwards.
     tx.execute(
         "UPDATE tasks SET state = ?1, reason = ?2, not_before = NULL WHERE id = ?3",
