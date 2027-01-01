@@ -231,7 +231,7 @@ pub fn idle_line(cards: &[Card]) -> Option<String> {
 
 /// Reads a recorded code review only while its process still runs. Pure: time and
 /// process state come from the caller, so tests need no real process.
-fn reading(
+pub(crate) fn reading(
     r: Option<&queue::Reading>,
     started: impl Fn(u32) -> Option<String>,
 ) -> Option<(String, i64)> {

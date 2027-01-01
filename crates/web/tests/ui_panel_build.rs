@@ -35,6 +35,7 @@ fn story() -> Story {
         attempts: Vec::new(),
         entries: Vec::new(),
         note: None,
+        code_review: Default::default(),
     }
 }
 

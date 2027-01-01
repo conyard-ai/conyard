@@ -73,6 +73,7 @@ fn story() -> Story {
             },
         ],
         note: None,
+        code_review: Default::default(),
     }
 }
 
