@@ -30,6 +30,7 @@ pub mod plan_use;
 pub mod process;
 pub mod project;
 pub mod publish;
+pub mod pull;
 pub mod queue;
 pub mod reasons;
 pub mod refusal;
@@ -48,3 +49,6 @@ pub mod verify;
 pub mod waits;
 pub mod work;
 pub mod workspace;
+
+/// The look of issues by one label, named at the root so callers need no path.
+pub use pull::{Look, look};
