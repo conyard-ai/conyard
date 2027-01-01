@@ -488,7 +488,7 @@ fn narrow_board_shows_one_column_at_a_time_and_keeps_its_sideways_position() {
     let js = std::fs::read_to_string(dir.join("assets/board.js")).unwrap();
     assert!(css.contains(".column-nav { display: none; }"), "{css}");
     let narrow = css.split("@media (max-width: 640px)").nth(1).unwrap();
-    assert!(narrow.contains(".column-nav { display: flex;"), "{narrow}");
+    assert!(narrow.contains("display: flex; flex: none;"), "{narrow}");
     assert!(
         narrow.contains("overflow-x: auto") && narrow.contains("min-height: 44px"),
         "{narrow}"
@@ -1357,4 +1357,19 @@ fn broken_main_branches_are_shown_above_the_columns_on_page_and_live() {
     assert!(two.contains("&#60;repo&#62;") && !two.contains("<repo>"));
     let live = board::live(&data).unwrap();
     assert!(live.contains("&#60;repo&#62; fails its checks") && two.contains(&live));
+}
+
+/// Found by looking at 360 pixels: the page slid sideways into empty space, "Sign out" stood
+/// outside the screen, and a tap on a column name moved the row of names out of sight.
+#[test]
+fn on_a_narrow_screen_the_page_stays_and_the_column_names_stay_in_sight() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+    let board = std::fs::read_to_string(dir.join("board.css")).unwrap();
+    let layout = std::fs::read_to_string(dir.join("layout.css")).unwrap();
+    assert!(board.contains(".board { position: relative; display: flex;"));
+    let narrow = board.split("@media (max-width: 640px)").nth(1).unwrap();
+    assert!(narrow.contains(".column-nav { position: sticky; top: 0;"));
+    assert!(narrow.contains("scroll-margin-top"));
+    let head = layout.split("@media (max-width: 640px)").nth(1).unwrap();
+    assert!(head.contains("flex-wrap: wrap"), "{head}");
 }
