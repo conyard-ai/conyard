@@ -1,7 +1,7 @@
 //! Turns an overview into lines and boxes. Pure functions only.
 
 use conyard_engine::{
-    overview::{Card, Overview, WorkerInfo, idle_line},
+    overview::{Card, Held, Overview, WorkerInfo, idle_line},
     queue::State,
     waits,
 };
@@ -94,8 +94,9 @@ pub fn draw(frame: &mut Frame, data: &Overview, selected: Option<i64>) {
             .unwrap_or(0)
     });
     // Without a reviewer nothing can wait for one, so the other columns keep that room.
+    // A card that waits for GitHub's checks stands there too, so it is never hidden.
     let shown: Vec<usize> = (0..TITLES.len())
-        .filter(|i| *i != CODE_REVIEW || data.has_reviewer())
+        .filter(|i| *i != CODE_REVIEW || data.has_reviewer() || !groups[*i].is_empty())
         .collect();
     let base = area.width / shown.len() as u16;
     for (at, &i) in shown.iter().enumerate() {
@@ -112,7 +113,9 @@ pub fn draw(frame: &mut Frame, data: &Overview, selected: Option<i64>) {
         } else {
             base
         };
-        draw_column(frame, body, x, i, &groups[i], w, selected);
+        let cards: Vec<(&Card, Option<Held>)> =
+            groups[i].iter().map(|&c| (c, data.held(c))).collect();
+        draw_column(frame, body, x, i, &cards, w, selected);
     }
 }
 
@@ -121,7 +124,7 @@ fn draw_column(
     body: Rect,
     x: u16,
     i: usize,
-    cards: &[&Card],
+    cards: &[(&Card, Option<Held>)],
     w: u16,
     selected: Option<i64>,
 ) {
@@ -133,10 +136,10 @@ fn draw_column(
     );
     let items: Vec<_> = cards
         .iter()
-        .map(|c| {
+        .map(|(c, held)| {
             let is_sel = Some(c.id) == selected;
             let inner = w.saturating_sub(2 * u16::from(is_sel)) as usize;
-            (is_sel, card_lines(c, is_sel, inner))
+            (is_sel, card_lines(c, is_sel, inner, held.as_ref()))
         })
         .collect();
     let sel_pos = items.iter().position(|(s, _)| *s);
@@ -339,6 +342,8 @@ fn detail_lines(c: &Card, width: usize) -> Vec<Line<'static>> {
 }
 
 /// Columns in docs/UI.md order: priority then id, Done newest first.
+/// A card in review stands under Needs you when GitHub's checks failed, under Code review
+/// when they still run or are not known yet, and where the code review puts it otherwise.
 pub(crate) fn group(data: &Overview) -> [Vec<&Card>; 7] {
     let mut groups: [Vec<&Card>; 7] = Default::default();
     for c in &data.cards {
@@ -347,13 +352,12 @@ pub(crate) fn group(data: &Overview) -> [Vec<&Card>; 7] {
             State::Queued => 1,
             State::Running | State::Checking => 2,
             State::NeedsYou => 3,
-            State::Review => {
-                if data.waits_for_code_review(c) {
-                    CODE_REVIEW
-                } else {
-                    5
-                }
-            }
+            State::Review => match data.held(c) {
+                Some(Held::Failed(_)) => 3,
+                Some(Held::Waits(_)) => CODE_REVIEW,
+                None if data.waits_for_code_review(c) => CODE_REVIEW,
+                None => 5,
+            },
             State::Merged => 6,
             State::Rejected | State::Cancelled => continue,
         };
@@ -370,7 +374,8 @@ pub(crate) fn group(data: &Overview) -> [Vec<&Card>; 7] {
     groups
 }
 
-fn card_lines(c: &Card, selected: bool, width: usize) -> Vec<Line<'static>> {
+/// One card. `held` says why GitHub's checks hold it up, and stands as one line below the goal.
+fn card_lines(c: &Card, selected: bool, width: usize, held: Option<&Held>) -> Vec<Line<'static>> {
     let colour = Style::new().fg(state_color(c.state));
     let mut out = vec![Line::from(vec![
         Span::raw(if selected { ">" } else { " " }),
@@ -380,6 +385,17 @@ fn card_lines(c: &Card, selected: bool, width: usize) -> Vec<Line<'static>> {
         Span::raw(format!(" {}", c.state.name().replace('_', " "))).style(colour),
     ])];
     out.extend(fit(&c.goal, width, 2).into_iter().map(Line::raw));
+    if let Some(held) = held {
+        let (words, style) = match held {
+            Held::Failed(text) => (text.as_str(), AMBER),
+            Held::Waits(text) => (text.as_str(), Style::new().fg(Color::Gray)),
+        };
+        out.extend(
+            fit(words, width, 1)
+                .into_iter()
+                .map(|l| Line::styled(l, style)),
+        );
+    }
     let active = matches!(c.state, State::Running | State::Checking);
     if active && let Some(step) = &c.step {
         out.extend(fit(step, width, 1).into_iter().map(Line::raw));
