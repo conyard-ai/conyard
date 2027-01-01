@@ -377,8 +377,8 @@ fn worker_waits(place: &Place, worker: Option<&str>) -> Result<bool, String> {
     }
 }
 
-/// `conyard add`
 /// The problems that stop a task before it is put in the queue, from the files of the main branch.
+/// They name paths and words of an issue, so control characters are left out.
 fn preparation(contract: &Contract, project: &Project) -> Result<Vec<String>, String> {
     let files: Vec<String> = git(
         &project.root,
@@ -387,12 +387,14 @@ fn preparation(contract: &Contract, project: &Project) -> Result<Vec<String>, St
     .lines()
     .map(str::to_string)
     .collect();
-    prepared::stops(
+    let problems = prepared::stops(
         contract,
         &project.config.tests,
         &prepared::skipped(&project.config.checks),
         &files,
-    )
+    )?;
+    let plain = |p: String| p.chars().filter(|c| !c.is_control()).collect();
+    Ok(problems.into_iter().map(plain).collect())
 }
 
 /// Refuses a task whose preparation has problems, unless a reason was given.
@@ -406,13 +408,15 @@ fn stops_add(problems: &[String], anyway: Option<&str>) -> Result<(), String> {
     Err(lines.join("\n"))
 }
 
-/// Says what was wrong with a task that was added with a reason.
-fn says_anyway(problems: &[String]) {
+/// Says what is wrong with a task that got a reason. A known one was not added again.
+fn says_anyway(problems: &[String], new: bool) {
+    let what = if new { "Added anyway" } else { "Not prepared" };
     for p in problems {
-        println!("Added anyway: {p}");
+        println!("{what}: {p}");
     }
 }
 
+/// `conyard add`
 pub fn add(
     file: &Path,
     dir: &Path,
@@ -450,7 +454,7 @@ pub fn add(
     for line in missing_hints(&contract, &project.root, &project.config.tests) {
         println!("{line}");
     }
-    says_anyway(&problems);
+    says_anyway(&problems, new);
     Ok(())
 }
 
@@ -518,7 +522,7 @@ pub fn add_issue(
     for line in missing_hints(&issue.contract, &project.root, &project.config.tests) {
         println!("{line}");
     }
-    says_anyway(&problems);
+    says_anyway(&problems, new);
     Ok(())
 }
 

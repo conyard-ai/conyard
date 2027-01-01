@@ -40,7 +40,7 @@ fn setup(home: &Home) -> (PathBuf, PathBuf) {
     fs::create_dir_all(root.join(".conyard")).unwrap();
     fs::write(
         root.join(".conyard/project.toml"),
-        "checks = ['true']\ntest_format = 'none'\n",
+        "checks = ['true --skip slow_one']\ntest_format = 'none'\n",
     )
     .unwrap();
     fs::create_dir_all(root.join("src")).unwrap();
@@ -126,6 +126,66 @@ fn a_reason_adds_the_task_and_prints_the_problem() {
         "{text}"
     );
     assert_eq!(home.queue().tasks().unwrap().len(), 1);
+
+    let again = home.call(&[
+        "add",
+        task.to_str().unwrap(),
+        "--project",
+        root.to_str().unwrap(),
+        "--anyway",
+        "it is on another branch",
+    ]);
+    let text = Home::text(&again);
+    assert!(
+        text.contains("already task 1")
+            && text.contains("Not prepared: src/gone.rs")
+            && !text.contains("Added anyway"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_proof_that_the_checks_leave_out_is_refused() {
+    let home = Home::new();
+    let (root, task) = setup(&home);
+    fs::write(
+        &task,
+        "goal='g'\ndone_when='The test slow_one passes.'\nkind='code'\npaths=['src/a.rs']\n",
+    )
+    .unwrap();
+    let out = home.call(&[
+        "add",
+        task.to_str().unwrap(),
+        "--project",
+        root.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(2));
+    let text = Home::text(&out);
+    assert!(text.contains("slow_one works only outside"), "{text}");
+    assert!(home.queue().tasks().unwrap().is_empty());
+}
+
+#[test]
+fn control_characters_of_a_task_never_reach_the_terminal() {
+    let home = Home::new();
+    let (root, task) = setup(&home);
+    fs::write(
+        &task,
+        "goal='g'\ndone_when='d'\nkind='code'\npaths=[\"src/go\\u0007ne\\r.rs\"]\n",
+    )
+    .unwrap();
+    for extra in [&[][..], &["--anyway", "why not"][..]] {
+        let mut args = vec![
+            "add",
+            task.to_str().unwrap(),
+            "--project",
+            root.to_str().unwrap(),
+        ];
+        args.extend(extra);
+        let text = Home::text(&home.call(&args));
+        assert!(text.contains("src/gone.rs does not exist"), "{text:?}");
+        assert!(!text.contains(['\u{7}', '\r']), "{text:?}");
+    }
 }
 
 #[test]
