@@ -1,0 +1,365 @@
+//! Sending a published result back to work together with the proof that GitHub rejected it.
+
+use super::{Queue, State, event, now, state, text, version};
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+
+/// The version of the database that brought the table `repairs`.
+const SINCE: i64 = 17;
+/// Letters of the check output that are kept.
+const OUTPUT: usize = 8_000;
+/// How many failing names, and letters of each name, are kept.
+const NAMES: usize = 20;
+const NAME: usize = 200;
+
+/// Why a published commit has to be repaired.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Proof {
+    pub check: String,
+    pub link: Option<String>,
+    pub failing: Vec<String>,
+    pub output: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Repair {
+    /// The round of the new repair.
+    Started(i64),
+    /// This commit has a repair already.
+    Known,
+    /// The task has reached its limit of repairs.
+    Limit,
+}
+
+impl Queue {
+    /// Sends the newest commit of a published result back to work with `proof`, once for that
+    /// commit. All of it happens in one write transaction, because several programs may look
+    /// at the same time.
+    pub fn start_repair(
+        &mut self,
+        id: i64,
+        commit: &str,
+        proof: &Proof,
+        most: i64,
+    ) -> Result<Repair, String> {
+        let proof = Proof {
+            check: proof.check.clone(),
+            link: proof.link.clone(),
+            failing: proof
+                .failing
+                .iter()
+                .take(NAMES)
+                .map(|name| name.chars().take(NAME).collect())
+                .collect(),
+            output: tail(&proof.output, OUTPUT),
+        };
+        let json =
+            serde_json::to_string(&proof).map_err(|e| format!("cannot keep a repair: {e}"))?;
+        let tx = self.write()?;
+        let newest: Option<String> = tx
+            .query_row(
+                "SELECT COALESCE(newest_commit, commit_sha) FROM publications
+                 WHERE task_id = ?1 AND pr_url IS NOT NULL",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(text)?;
+        let Some(newest) = newest else {
+            return Err(format!("task {id} has no pull request yet"));
+        };
+        if newest != commit {
+            return Err(format!("commit {commit} is not newest for {id}"));
+        }
+        let known: bool = tx
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM repairs WHERE task_id = ?1 AND commit_sha = ?2)",
+                params![id, commit],
+                |r| r.get(0),
+            )
+            .map_err(text)?;
+        if known {
+            return Ok(Repair::Known);
+        }
+        let (count, round): (i64, i64) = tx
+            .query_row(
+                "SELECT COUNT(*), COALESCE(MAX(round), 0) + 1
+                 FROM repairs WHERE task_id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(text)?;
+        if count >= most {
+            return Ok(Repair::Limit);
+        }
+        if state(&tx, id)? != State::Review {
+            return Err(format!("task {id} is not in review"));
+        }
+        tx.execute(
+            "INSERT INTO repairs (task_id, round, commit_sha, proof, at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id, round, commit, json, now()],
+        )
+        .map_err(text)?;
+        let why = format!("repair {round}: {} failed on GitHub", proof.check);
+        // `can_become` allows no way from review back to queued; this one carries its proof.
+        tx.execute(
+            "UPDATE tasks SET state = 'queued', reason = ?1, not_before = NULL WHERE id = ?2",
+            params![why, id],
+        )
+        .map_err(text)?;
+        event(&tx, id, None, "repair", &why)?;
+        tx.commit().map_err(text)?;
+        Ok(Repair::Started(round))
+    }
+
+    /// The newest repair of the task, while its commit is still the newest commit of the pull
+    /// request. None in a database from before repairs existed.
+    pub fn repair(&self, id: i64) -> Result<Option<(i64, String, Proof)>, String> {
+        if version(&self.db)? < SINCE {
+            return Ok(None);
+        }
+        let row: Option<(i64, String, String)> = self
+            .db
+            .query_row(
+                "SELECT r.round, r.commit_sha, r.proof FROM repairs r
+                 JOIN publications p ON p.task_id = r.task_id
+                 WHERE r.task_id = ?1 AND r.commit_sha = COALESCE(p.newest_commit, p.commit_sha)
+                 ORDER BY r.id DESC LIMIT 1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(text)?;
+        let Some((round, commit, json)) = row else {
+            return Ok(None);
+        };
+        let proof: Proof = serde_json::from_str(&json)
+            .map_err(|e| format!("a kept repair is not readable: {e}"))?;
+        Ok(Some((round, commit, proof)))
+    }
+}
+
+fn tail(long: &str, most: usize) -> String {
+    let skip = long.chars().count().saturating_sub(most);
+    long.chars().skip(skip).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        super::{MIGRATIONS, NAMES as STATE_NAMES, New, migrate},
+        *,
+    };
+    use crate::intake::Contract;
+    use rusqlite::Connection;
+    use std::path::Path;
+
+    fn open() -> (tempfile::TempDir, Queue) {
+        let home = tempfile::tempdir().unwrap();
+        let queue = Queue::open(home.path()).unwrap();
+        (home, queue)
+    }
+
+    fn add(q: &mut Queue, key: &str) -> i64 {
+        let contract =
+            Contract::parse("goal='g'\ndone_when='d'\nkind='code'\npaths=['a']").unwrap();
+        let new = New {
+            project: Path::new("/p"),
+            source: "test",
+            source_key: key,
+            contract: &contract,
+            worker: None,
+            priority: 0,
+        };
+        q.add(&new).unwrap().0
+    }
+
+    fn to_review(q: &Queue, id: i64) {
+        q.db.execute("UPDATE tasks SET state = 'review' WHERE id = ?1", [id])
+            .unwrap();
+    }
+
+    fn published(q: &mut Queue, key: &str, commit: &str) -> i64 {
+        let id = add(q, key);
+        to_review(q, id);
+        q.reserve(id, "b", commit).unwrap();
+        q.record_pull_request(id, &format!("https://github.com/o/r/pull/{id}"))
+            .unwrap();
+        id
+    }
+
+    fn proof(check: &str) -> Proof {
+        Proof {
+            check: check.into(),
+            link: None,
+            failing: Vec::new(),
+            output: "out".into(),
+        }
+    }
+
+    fn count(q: &Queue) -> i64 {
+        q.db.query_row("SELECT COUNT(*) FROM repairs", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_started_repair_has_its_round_state_and_event() {
+        let (_home, mut q) = open();
+        let id = published(&mut q, "p", "c");
+        let before = q.events(id).unwrap().len();
+        let p = proof("ci/test");
+        assert_eq!(q.start_repair(id, "c", &p, 3), Ok(Repair::Started(1)));
+        assert_eq!(count(&q), 1);
+        let at: i64 =
+            q.db.query_row("SELECT at FROM repairs", [], |r| r.get(0))
+                .unwrap();
+        assert!(at > 0);
+        let task = q.task(id).unwrap();
+        assert_eq!(task.state, State::Queued);
+        assert_eq!(
+            task.reason.as_deref(),
+            Some("repair 1: ci/test failed on GitHub")
+        );
+        let events = q.events(id).unwrap();
+        assert_eq!(events.len(), before + 1);
+        assert_eq!(
+            (
+                events.last().unwrap().1.as_str(),
+                events.last().unwrap().2.as_str()
+            ),
+            ("repair", "repair 1: ci/test failed on GitHub")
+        );
+        assert_eq!(q.repair(id).unwrap(), Some((1, "c".into(), p)));
+    }
+
+    #[test]
+    fn the_same_commit_twice_is_known_without_a_change() {
+        let (_home, mut q) = open();
+        let id = published(&mut q, "p", "c");
+        assert_eq!(
+            q.start_repair(id, "c", &proof("ci"), 3),
+            Ok(Repair::Started(1))
+        );
+        let events = q.events(id).unwrap();
+        let task = q.task(id).unwrap();
+        assert_eq!(
+            q.start_repair(id, "c", &proof("other"), 3),
+            Ok(Repair::Known)
+        );
+        assert_eq!(q.events(id).unwrap(), events);
+        assert_eq!(q.task(id).unwrap().reason, task.reason);
+        assert_eq!(count(&q), 1);
+    }
+
+    #[test]
+    fn no_more_than_most_repairs() {
+        let (_home, mut q) = open();
+        let id = published(&mut q, "p", "c");
+        assert_eq!(
+            q.start_repair(id, "c", &proof("ci"), 1),
+            Ok(Repair::Started(1))
+        );
+        q.record_newest_commit(id, "c2").unwrap();
+        let events = q.events(id).unwrap();
+        assert_eq!(q.start_repair(id, "c2", &proof("ci"), 1), Ok(Repair::Limit));
+        assert_eq!(q.events(id).unwrap(), events);
+        assert_eq!(q.task(id).unwrap().state, State::Queued);
+        assert_eq!(count(&q), 1);
+    }
+
+    #[test]
+    fn a_wrong_commit_or_no_pull_request_changes_nothing() {
+        let (_home, mut q) = open();
+        let id = published(&mut q, "p", "c");
+        let events = q.events(id).unwrap();
+        assert!(q.start_repair(id, "other", &proof("ci"), 3).is_err());
+        assert_eq!(q.events(id).unwrap(), events);
+        assert_eq!(q.task(id).unwrap().state, State::Review);
+        assert_eq!(count(&q), 0);
+
+        let without = add(&mut q, "without");
+        to_review(&q, without);
+        q.reserve(without, "b", "c").unwrap();
+        let events = q.events(without).unwrap();
+        assert!(q.start_repair(without, "c", &proof("ci"), 3).is_err());
+        assert_eq!(q.events(without).unwrap(), events);
+        assert_eq!(q.task(without).unwrap().state, State::Review);
+        assert_eq!(count(&q), 0);
+    }
+
+    #[test]
+    fn every_other_state_refuses_without_a_change() {
+        let (_home, mut q) = open();
+        for (i, (state, name)) in STATE_NAMES.iter().enumerate() {
+            if *state == State::Review {
+                continue;
+            }
+            let id = add(&mut q, &format!("s{i}"));
+            q.db.execute(
+                "UPDATE tasks SET state = ?1 WHERE id = ?2",
+                params![name, id],
+            )
+            .unwrap();
+            q.db.execute(
+                "INSERT INTO publications (task_id, branch, commit_sha, pr_url)
+                 VALUES (?1, 'b', 'c', 'u')",
+                [id],
+            )
+            .unwrap();
+            let events = q.events(id).unwrap().len();
+            assert!(q.start_repair(id, "c", &proof("ci"), 3).is_err(), "{name}");
+            assert_eq!(q.events(id).unwrap().len(), events, "{name}");
+            assert_eq!(q.task(id).unwrap().state, *state, "{name}");
+        }
+        assert_eq!(count(&q), 0);
+    }
+
+    #[test]
+    fn long_output_and_failing_names_are_cut() {
+        let (_home, mut q) = open();
+        let id = published(&mut q, "p", "c");
+        let p = Proof {
+            check: "ci".into(),
+            link: Some("https://example.test/build".into()),
+            failing: (0..25)
+                .map(|n| format!("{n}-{}", "x".repeat(300)))
+                .collect(),
+            output: format!("{}TAIL", "é".repeat(9_000)),
+        };
+        assert_eq!(q.start_repair(id, "c", &p, 3), Ok(Repair::Started(1)));
+        let (_, _, kept) = q.repair(id).unwrap().unwrap();
+        assert_eq!(kept.output, format!("{}TAIL", "é".repeat(OUTPUT - 4)));
+        assert_eq!(kept.failing.len(), NAMES);
+        assert!(kept.failing.iter().all(|n| n.chars().count() <= NAME));
+        assert_eq!(kept.failing[0], format!("0-{}", "x".repeat(NAME - 2)));
+        assert_eq!(kept.link, p.link);
+    }
+
+    #[test]
+    fn an_old_database_without_the_table_gives_none() {
+        let home = tempfile::tempdir().unwrap();
+        let mut db = Connection::open(home.path().join("conyard.db")).unwrap();
+        migrate(&mut db, &MIGRATIONS[..16], home.path()).unwrap();
+        db.execute_batch(
+            "INSERT INTO projects (path) VALUES ('/p');
+             INSERT INTO tasks (id, project_id, source, source_key, contract_json, state,
+                                priority, created_at)
+             VALUES (1, 1, 'test', 'old', '{}', 'review', 0, 1);
+             INSERT INTO publications (task_id, branch, commit_sha, pr_url)
+             VALUES (1, 'b', 'c', 'u');",
+        )
+        .unwrap();
+        drop(db);
+        let old = Queue::open_read_only(home.path()).unwrap();
+        assert_eq!(old.repair(1).unwrap(), None);
+        drop(old);
+
+        let mut q = Queue::open(home.path()).unwrap();
+        assert_eq!(q.repair(1).unwrap(), None);
+        assert_eq!(
+            q.start_repair(1, "c", &proof("ci"), 3),
+            Ok(Repair::Started(1))
+        );
+    }
+}

@@ -21,9 +21,11 @@ use std::{
 };
 
 mod ci;
+pub mod repairs;
 pub mod reviews;
 
 pub use self::ci::CiSeen;
+pub use self::repairs::{Proof, Repair};
 
 /// A running attempt renews its lease every 10 seconds.
 pub const RENEW: Duration = Duration::from_secs(10);
@@ -34,7 +36,7 @@ const MAX_INTERRUPTED: i64 = 3;
 const CLAIM_TRIES: usize = 3;
 
 /// One step per version. Never change a step that was released; add a new one.
-const MIGRATIONS: [&str; 16] = [
+const MIGRATIONS: [&str; 17] = [
     "
 CREATE TABLE projects (
     id INTEGER PRIMARY KEY,
@@ -191,6 +193,17 @@ CREATE TABLE publications (
     ALTER TABLE publications ADD COLUMN ci_at INTEGER;
     ALTER TABLE projects ADD COLUMN has_checks INTEGER NOT NULL DEFAULT 0;
     ",
+    "
+    CREATE TABLE repairs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        task_id INTEGER NOT NULL REFERENCES tasks(id),
+        round INTEGER NOT NULL,
+        commit_sha TEXT NOT NULL,
+        proof TEXT NOT NULL,
+        at INTEGER NOT NULL,
+        UNIQUE (task_id, commit_sha)
+    );
+    ",
 ];
 
 const READING_SINCE: i64 = 14;
@@ -251,6 +264,8 @@ impl State {
         match (self, to) {
             // Work Conyard proposes, or that waits for an answer, starts only by the user.
             (Proposed | NeedsYou, Queued) => user,
+            // `start_repair` is the one exception that takes a task from `review` back to
+            // `queued`, and only together with a stored proof.
             (Review, Merged | Rejected) => user,
             (Merged | Rejected | Cancelled, _) => false,
             (_, Cancelled) => user,
