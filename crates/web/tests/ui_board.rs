@@ -421,6 +421,106 @@ fn live_is_only_the_strip_and_the_columns() {
 }
 
 #[test]
+fn the_column_nav_names_all_eight_columns_with_their_numbers_and_links_to_sections() {
+    let html = board::page(&fixture()).unwrap();
+    let nav_start = html
+        .find("<nav class=\"column-nav\" aria-label=\"Columns\">")
+        .expect("column nav missing");
+    let nav_end = nav_start + html[nav_start..].find("</nav>").unwrap();
+    let nav = &html[nav_start..nav_end];
+    assert!(
+        nav_end < html.find("class=\"board\"").unwrap(),
+        "nav sits above the columns"
+    );
+    assert_eq!(nav.matches("href=\"#col-").count(), 8);
+
+    let keys = [
+        "needs",
+        "review",
+        "proposed",
+        "queued",
+        "progress",
+        "code-review",
+        "approved",
+        "done",
+    ];
+    let mut last = 0;
+    for key in keys {
+        let at = nav
+            .find(&format!("href=\"#col-{key}\""))
+            .unwrap_or_else(|| panic!("missing nav link for {key}"));
+        assert!(at > last, "{key} is out of order in the nav");
+        last = at;
+        let end = at + nav[at..].find("</a>").unwrap();
+        let link = &nav[at..end];
+        let section = column_html(&html, key);
+        assert!(
+            html.contains(&format!("id=\"col-{key}\" data-column=\"{key}\"")),
+            "{key} has no section with that id"
+        );
+        let title = section
+            .split("<h2>")
+            .nth(1)
+            .unwrap()
+            .split('<')
+            .next()
+            .unwrap();
+        let count = section
+            .split("<span class=\"count\">")
+            .nth(1)
+            .unwrap()
+            .split('<')
+            .next()
+            .unwrap();
+        assert!(link.contains(title), "{link} misses {title}");
+        assert!(
+            link.contains(&format!("<span class=\"count\">{count}</span>")),
+            "{link} misses {count}"
+        );
+    }
+    assert!(board::live(&fixture()).unwrap().contains(nav));
+}
+
+#[test]
+fn narrow_board_shows_one_column_at_a_time_and_keeps_its_sideways_position() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let css = std::fs::read_to_string(dir.join("assets/board.css")).unwrap();
+    let js = std::fs::read_to_string(dir.join("assets/board.js")).unwrap();
+    assert!(css.contains(".column-nav { display: none; }"), "{css}");
+    let narrow = css.split("@media (max-width: 640px)").nth(1).unwrap();
+    assert!(narrow.contains(".column-nav { display: flex;"), "{narrow}");
+    assert!(
+        narrow.contains("overflow-x: auto") && narrow.contains("min-height: 44px"),
+        "{narrow}"
+    );
+    assert!(narrow.contains("scroll-snap-type: x mandatory"), "{narrow}");
+    assert!(
+        narrow.contains("flex: 0 0 100%") && narrow.contains("scroll-snap-align: start"),
+        "{narrow}"
+    );
+    assert!(!narrow.contains("max-height: 320px"), "{narrow}");
+    let before = js
+        .split_once("function before()")
+        .unwrap()
+        .1
+        .split_once("function restore(")
+        .unwrap()
+        .0;
+    let restore = js
+        .split_once("function restore(")
+        .unwrap()
+        .1
+        .split_once("function animate(")
+        .unwrap()
+        .0;
+    assert!(before.contains("board.scrollLeft"), "{before}");
+    assert!(
+        restore.contains("board.scrollLeft = old.boardLeft"),
+        "{restore}"
+    );
+}
+
+#[test]
 fn the_worker_strip_shows_every_task_a_worker_does() {
     let mut data = fixture();
     set_labels(

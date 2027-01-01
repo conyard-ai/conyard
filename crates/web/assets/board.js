@@ -64,10 +64,13 @@ function before() {
       fold: !!(fold && active === fold.querySelector('summary'))
     };
   }
-  return { cards, scrolls, open, focus };
+  const board = live.querySelector('#board');
+  return { cards, scrolls, open, focus, boardLeft: board ? board.scrollLeft : 0 };
 }
 
 function restore(old, live) {
+  const board = live.querySelector('#board');
+  if (board) board.scrollLeft = old.boardLeft;
   live.querySelectorAll('.cards').forEach(el => {
     const col = el.closest('[data-column]');
     const top = col && old.scrolls.get(col.dataset.column);

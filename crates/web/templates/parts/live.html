@@ -9,6 +9,10 @@
 </div>
 {% include "parts/strip.html" %}
 {% if !board.broken.is_empty() %}<div class="broken-base">{% for line in board.broken %}<div class="question">{{ line }}</div>{% endfor %}</div>{% endif %}
+<nav class="column-nav" aria-label="Columns">
+{% for col in board.columns %}{% if col.key == "needs" || col.key == "review" %}<a href="#col-{{ col.key }}">{{ col.title }} <span class="count">{{ col.total }}</span></a>{% endif %}{% endfor %}
+{% for col in board.columns %}{% if col.key != "needs" && col.key != "review" %}<a href="#col-{{ col.key }}">{{ col.title }} <span class="count">{{ col.total }}</span></a>{% endif %}{% endfor %}
+</nav>
 <div class="board" id="board" aria-label="Task board">
 {% for col in board.columns %}{% include "parts/column.html" %}{% endfor %}
 </div>
