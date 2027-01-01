@@ -296,6 +296,126 @@ async fn every_post_requires_a_local_origin() {
     }
 }
 
+const FURTHER: &str = "board.example.net";
+
+fn with_further() -> Harness {
+    let mut h = Harness::new();
+    h.state = h.state.with_further(Some(FURTHER.into()));
+    h
+}
+
+/// One request to `host`, with `extra` headers, as a signed-in user when there is a cookie.
+async fn send(h: &Harness, way: (Method, &str), host: &str, extra: &[(&str, &str)]) -> Response {
+    let mut request = Request::builder().method(way.0).uri(way.1);
+    request = request.header(header::HOST, host);
+    for (name, value) in extra {
+        request = request.header(*name, *value);
+    }
+    let form = "application/x-www-form-urlencoded";
+    let request = request.header(header::CONTENT_TYPE, form);
+    let body = Body::from(format!("token={TOKEN}"));
+    h.call(request.body(body).unwrap()).await
+}
+
+#[tokio::test]
+async fn without_the_setting_no_other_address_gets_in() {
+    let h = Harness::new();
+    let origin = format!("https://{FURTHER}");
+    for (method, path) in [(Method::GET, "/login"), (Method::POST, "/login")] {
+        let resp = send(&h, (method, path), FURTHER, &[("origin", &origin)]).await;
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    }
+}
+
+#[tokio::test]
+async fn only_the_exact_further_address_gets_in_and_signs_in_over_https() {
+    let h = with_further();
+    let login = || (Method::POST, "/login");
+    for host in [
+        "board.example.net:443",
+        "a.board.example.net",
+        "board.example.net.evil.test",
+        "BOARD.example.net",
+        "example.net",
+        "",
+    ] {
+        let resp = send(&h, (Method::GET, "/login"), host, &[]).await;
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{host}");
+    }
+    for origin in [
+        "http://board.example.net",
+        "https://board.example.net:443",
+        "https://evil.test",
+        "http://127.0.0.1:7700",
+        "null",
+    ] {
+        let resp = send(&h, login(), FURTHER, &[("origin", origin)]).await;
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{origin}");
+    }
+    let resp = send(&h, login(), FURTHER, &[]).await;
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN, "no origin");
+    let origin = format!("https://{FURTHER}");
+    let resp = send(&h, login(), FURTHER, &[("origin", &origin)]).await;
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    let cookie = resp.headers().get(header::SET_COOKIE).unwrap();
+    assert!(cookie.to_str().unwrap().ends_with("; Secure"));
+    // The own computer has no HTTPS, so there the cookie stays as it was.
+    let own = h.login(TOKEN).await;
+    let cookie = own.headers().get(header::SET_COOKIE).unwrap();
+    assert!(!cookie.to_str().unwrap().contains("Secure"));
+}
+
+#[tokio::test]
+async fn over_the_further_address_the_board_only_shows() {
+    let h = with_further();
+    let cookie = h.signed_in().await;
+    let origin = format!("https://{FURTHER}");
+    let signed: &[(&str, &str)] = &[("origin", &origin), ("cookie", &cookie)];
+    for path in ["/", "/archive", "/usage"] {
+        let resp = send(&h, (Method::GET, path), FURTHER, signed).await;
+        assert_eq!(resp.status(), StatusCode::OK, "{path}");
+        let resp = send(&h, (Method::GET, path), FURTHER, &[]).await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER, "{path} needs a login");
+    }
+    for path in ["/tasks/1/retry", "/tasks/1/cancel", "/", "/a-new-route"] {
+        let resp = send(&h, (Method::POST, path), FURTHER, signed).await;
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{path}");
+    }
+    for method in [Method::PUT, Method::PATCH, Method::DELETE, Method::OPTIONS] {
+        let resp = send(&h, (method.clone(), "/"), FURTHER, signed).await;
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{method}");
+    }
+    let resp = send(&h, (Method::POST, "/logout"), FURTHER, signed).await;
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    let resp = send(&h, (Method::GET, "/archive"), FURTHER, signed).await;
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER, "signed out");
+}
+
+#[tokio::test]
+async fn a_request_that_was_passed_on_never_counts_as_this_computer() {
+    let h = with_further();
+    let cookie = h.signed_in().await;
+    let origin = format!("http://{ALLOWED}");
+    let own: &[(&str, &str)] = &[("origin", &origin), ("cookie", &cookie)];
+    let resp = send(&h, (Method::GET, "/archive"), ALLOWED, own).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    for name in ["x-forwarded-for", "X-Forwarded-Host", "forwarded", "via"] {
+        let passed_on = [own, &[(name, "x")]].concat();
+        for way in [(Method::GET, "/archive"), (Method::POST, "/tasks/1/cancel")] {
+            let resp = send(&h, way, ALLOWED, &passed_on).await;
+            assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{name}");
+        }
+    }
+    // The further address is made for a proxy.
+    let passed_on = [("cookie", cookie.as_str()), ("x-forwarded-for", "x")];
+    let resp = send(&h, (Method::GET, "/archive"), FURTHER, &passed_on).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    // Two hosts in one request are never clear.
+    let two = [("host", FURTHER), ("cookie", cookie.as_str())];
+    let resp = send(&h, (Method::GET, "/archive"), ALLOWED, &two).await;
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+}
+
 #[tokio::test]
 async fn login_accepts_only_the_full_token() {
     let h = Harness::new();

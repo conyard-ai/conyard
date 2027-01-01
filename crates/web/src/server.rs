@@ -18,6 +18,7 @@ use axum::{
 use conyard_engine::{
     overview, publish,
     queue::{Queue, State as TaskState},
+    settings::Settings,
     story, waits,
 };
 use std::{
@@ -67,6 +68,8 @@ pub struct AppState {
     /// Where Conyard keeps its tasks. The web part only reads there.
     pub home: PathBuf,
     pub auth: Auth,
+    /// The one further host from the settings. Over it the board only shows.
+    further: Option<String>,
     used: used::Kept,
 }
 
@@ -77,8 +80,22 @@ impl AppState {
             home: home.into(),
             used: used::Kept::new(sources.clock.clone()),
             auth: Auth::new(token, sources, home),
+            further: None,
         }
     }
+
+    /// Lets the board be opened over one more host, which the settings have checked.
+    pub fn with_further(mut self, host: Option<String>) -> Self {
+        self.further = host;
+        self
+    }
+}
+
+/// Where a request comes from, by the address it was sent to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Way {
+    ThisComputer,
+    Further,
 }
 
 /// The only address the server ever binds.
@@ -97,7 +114,8 @@ pub async fn start(home: &Path, port: u16) -> Result<(), String> {
     let stop = asked_to_end()?;
     let sources = Sources::real();
     let token = auth::token(home, &sources)?;
-    let state = AppState::new(home, port, token, sources);
+    let further = Settings::look(home).board.further_host()?;
+    let state = AppState::new(home, port, token, sources).with_further(further);
     let addr = address(port);
     let listener = tokio::net::TcpListener::bind(addr)
         .await
@@ -222,10 +240,12 @@ pub fn router(state: AppState) -> Router {
 
 /// Checks Host, POST Origin and the session, then stamps every response.
 async fn guard(State(state): State<AppState>, mut request: Request, next: Next) -> Response {
+    let from = came_from(&request, &state);
+    if let Some(from) = from {
+        request.extensions_mut().insert(from);
+    }
     let path = request.uri().path();
-    let ours = host_ok(&request, state.port)
-        && (request.method() != Method::POST || origin_ok(&request, state.port));
-    let mut response = if !ours {
+    let mut response = if from.is_none() {
         (StatusCode::FORBIDDEN, "Forbidden.").into_response()
     } else if !is_public(request.method(), path)
         && state
@@ -252,15 +272,46 @@ fn allowed_hosts(port: u16) -> [String; 2] {
     [format!("127.0.0.1:{port}"), format!("localhost:{port}")]
 }
 
-fn host_ok(request: &Request, port: u16) -> bool {
-    let Some(host) = request
-        .headers()
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
-    else {
-        return false;
+/// What a proxy adds when it passes a request on.
+const PASSED_ON: [&str; 5] = [
+    "forwarded",
+    "via",
+    "x-forwarded-for",
+    "x-forwarded-host",
+    "x-forwarded-proto",
+];
+
+/// None when the request may not come in at all. A page of this computer may do everything,
+/// the further address only shows: everything not named here is refused there.
+fn came_from(request: &Request, state: &AppState) -> Option<Way> {
+    let headers = request.headers();
+    let mut hosts = headers.get_all(header::HOST).iter();
+    let host = hosts.next()?.to_str().ok()?;
+    if hosts.next().is_some() {
+        return None;
+    }
+    let sends = request.method() == Method::POST;
+    if allowed_hosts(state.port).iter().any(|ours| ours == host) {
+        // A browser on this computer comes straight here. Whatever was passed on comes from
+        // somewhere else, so a proxy that changes the host opens nothing. These headers can
+        // be made up, but they only ever refuse.
+        let passed_on = PASSED_ON.iter().any(|name| headers.contains_key(*name));
+        let fine = !passed_on && (!sends || origin_ok(request, state.port));
+        return fine.then_some(Way::ThisComputer);
+    }
+    if state.further.as_deref() != Some(host) {
+        return None;
+    }
+    let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
+    let fine = match *request.method() {
+        Method::GET | Method::HEAD => true,
+        Method::POST => {
+            ["/login", "/logout"].contains(&request.uri().path())
+                && origin.and_then(|o| o.strip_prefix("https://")) == Some(host)
+        }
+        _ => false,
     };
-    allowed_hosts(port).iter().any(|allowed| allowed == host)
+    fine.then_some(Way::Further)
 }
 
 /// DNS rebinding needs a browser to send a foreign Origin on every POST.

@@ -1,12 +1,12 @@
 //! Login: the token file, constant-time check, lockout and the session cookie.
 
 use super::{
-    AppState,
+    AppState, Way,
     sessions::{self, Sessions},
 };
 use askama::Template;
 use axum::{
-    Form,
+    Extension, Form,
     extract::{Request, State},
     http::{HeaderValue, StatusCode, header},
     response::{Html, IntoResponse, Response},
@@ -133,9 +133,11 @@ impl Auth {
             .map_err(|e| format!("cannot end the session: {e}"))
     }
 
-    pub fn cookie(id: &str) -> String {
+    /// Over the further address a browser must send it back over HTTPS only.
+    pub(crate) fn cookie(id: &str, from: Way) -> String {
+        let secure = if from == Way::Further { "; Secure" } else { "" };
         format!(
-            "{COOKIE}={id}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}",
+            "{COOKIE}={id}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}{secure}",
             sessions::LIFETIME
         )
     }
@@ -207,13 +209,17 @@ pub struct LoginForm {
     token: String,
 }
 
-pub async fn login(State(state): State<AppState>, Form(form): Form<LoginForm>) -> Response {
+pub(super) async fn login(
+    State(state): State<AppState>,
+    Extension(from): Extension<Way>,
+    Form(form): Form<LoginForm>,
+) -> Response {
     match state.auth.login(&form.token) {
         Ok(LoginOutcome::Ok(id)) => (
             StatusCode::SEE_OTHER,
             [
                 (header::LOCATION, "/".to_string()),
-                (header::SET_COOKIE, Auth::cookie(&id)),
+                (header::SET_COOKIE, Auth::cookie(&id, from)),
             ],
         )
             .into_response(),

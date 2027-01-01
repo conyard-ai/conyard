@@ -169,6 +169,48 @@ pub struct Settings {
     pub reviews: Reviews,
     #[serde(default)]
     pub work: Work,
+    #[serde(default)]
+    pub board: Board,
+}
+
+/// How the board can be reached besides the address on this computer.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Board {
+    further_address: Option<String>,
+}
+
+impl Board {
+    /// The host, with its port if it has one, of the one further address. It must be a
+    /// plain `https://` address, so that the login never travels in the open.
+    pub fn further_host(&self) -> Result<Option<String>, String> {
+        let Some(address) = self.further_address.as_deref() else {
+            return Ok(None);
+        };
+        let wrong = || {
+            format!(
+                "further_address in the settings must look like https://board.example.net, \
+                 not {address:?}"
+            )
+        };
+        let host = address.strip_prefix("https://").ok_or_else(wrong)?;
+        let (name, port) = match host.split_once(':') {
+            Some((name, port)) => (name, Some(port)),
+            None => (host, None),
+        };
+        let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || ".-".contains(c);
+        // A name with a letter after its last dot is no number, so it is never this computer.
+        let named = name.rsplit_once('.').is_some_and(|(before, last)| {
+            !before.is_empty() && last.starts_with(|c: char| c.is_ascii_lowercase())
+        });
+        let port_ok = port.is_none_or(|p| {
+            p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|p| p > 0)
+        });
+        if !name.chars().all(plain) || !named || name.ends_with(".localhost") || !port_ok {
+            return Err(wrong());
+        }
+        Ok(Some(host.to_string()))
+    }
 }
 
 /// `provider/model`, where the model may hold more slashes.
@@ -252,6 +294,48 @@ mod tests {
         assert_eq!(read(""), 5);
         assert_eq!(read("[work]\nresults_waiting = 12\n"), 12);
         assert_eq!(read("[work]\nresults_waiting = 0\n"), 1);
+    }
+
+    #[test]
+    fn a_further_address_is_one_plain_https_name_or_an_error() {
+        let host = |address: &str| {
+            let text = format!("[board]\nfurther_address = {address:?}\n");
+            toml::from_str::<Settings>(&text)
+                .unwrap()
+                .board
+                .further_host()
+        };
+        assert_eq!(Settings::default().board.further_host(), Ok(None));
+        let name = || Some("board.example.net".to_string());
+        assert_eq!(host("https://board.example.net"), Ok(name()));
+        let port = "board.example.net:8443";
+        assert_eq!(host(&format!("https://{port}")), Ok(Some(port.into())));
+        for wrong in [
+            "",
+            "board.example.net",
+            "http://board.example.net",
+            "https://",
+            "https://board",
+            "https://localhost",
+            "https://board.localhost",
+            "https://127.0.0.1",
+            "https://127.1",
+            "https://[::1]",
+            "https://*.example.net",
+            "https://.net",
+            "https://board.example.net/",
+            "https://board.example.net/x",
+            "https://me@board.example.net",
+            "https://Board.example.net",
+            "https://board.example.net:",
+            "https://board.example.net:0",
+            "https://board.example.net:+443",
+            "https://board.example.net:99999",
+            "https://board.example.net, https://b.example.net",
+        ] {
+            let why = host(wrong).unwrap_err();
+            assert!(why.contains("https://board.example.net"), "{wrong}: {why}");
+        }
     }
 
     #[test]
