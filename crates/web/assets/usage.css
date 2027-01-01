@@ -16,7 +16,7 @@
 .usage-empty { text-align: left; font-family: var(--sans); color: var(--muted); }
 .usage-table .usage-refused { color: var(--bad); font-weight: 700; }
 @media (max-width: 640px) {
-  /* Stack each worker's row as one fact below the other; keep the head for readers. */
+  /* One fact below the other. The label before each number is also read aloud. */
   .usage-table thead th { position: absolute; width: 1px; height: 1px; padding: 0;
     border: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .usage-table, .usage-table caption, .usage-table tbody, .usage-table tr, .usage-table th, .usage-table td { display: block; }

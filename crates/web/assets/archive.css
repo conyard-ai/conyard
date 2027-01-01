@@ -10,7 +10,7 @@
 .archive-empty { margin: 0; padding: 16px; text-align: center; color: var(--muted);
   background: var(--surface-2); border: 1px dashed var(--line); border-radius: 6px; }
 @media (max-width: 640px) {
-  /* Each row becomes a small block; the column head stays for screen readers. */
+  /* Each row becomes a small block. The label before each value is also read aloud. */
   .archive thead th { position: absolute; width: 1px; height: 1px; padding: 0;
     border: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .archive, .archive tbody, .archive tr, .archive th, .archive td { display: block; }

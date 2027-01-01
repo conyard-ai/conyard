@@ -245,11 +245,22 @@ fn each_numbered_cell_names_its_column() {
     assert_eq!(rows, 1);
 }
 
+/// What stands between the braces of the narrow-screen rule, and nothing after it.
+fn narrow(styles: &str) -> &str {
+    let rest = styles.split_once("@media (max-width: 640px) {").unwrap().1;
+    let mut depth = 1;
+    let end = rest.find(|c| {
+        depth += i32::from(c == '{') - i32::from(c == '}');
+        depth == 0
+    });
+    &rest[..end.unwrap()]
+}
+
 #[test]
 fn usage_stacks_rows_on_narrow_screens() {
     let styles = css(USAGE_CSS);
     assert_eq!(styles.matches("@media (max-width: 640px)").count(), 1);
-    let block = styles.split_once("@media (max-width: 640px)").unwrap().1;
+    let block = narrow(&styles);
     for need in [
         "position: absolute",
         "1px",

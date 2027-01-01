@@ -203,12 +203,23 @@ fn each_labelled_cell_names_its_column() {
     assert_eq!(rows, 4);
 }
 
+/// What stands between the braces of the narrow-screen rule, and nothing after it.
+fn narrow(styles: &str) -> &str {
+    let rest = styles.split_once("@media (max-width: 640px) {").unwrap().1;
+    let mut depth = 1;
+    let end = rest.find(|c| {
+        depth += i32::from(c == '{') - i32::from(c == '}');
+        depth == 0
+    });
+    &rest[..end.unwrap()]
+}
+
 #[test]
 fn archive_stacks_rows_on_narrow_screens() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let css = fs::read_to_string(dir.join("assets/archive.css")).unwrap();
     assert_eq!(css.matches("@media (max-width: 640px)").count(), 1);
-    let block = css.split_once("@media (max-width: 640px)").unwrap().1;
+    let block = narrow(&css);
     for need in [
         "position: absolute",
         "1px",
@@ -224,7 +235,7 @@ fn archive_stacks_rows_on_narrow_screens() {
     }
     let page = fs::read_to_string(dir.join("assets/archive-page.css")).unwrap();
     assert_eq!(page.matches("@media (max-width: 640px)").count(), 1);
-    let search = page.split_once("@media (max-width: 640px)").unwrap().1;
+    let search = narrow(&page);
     for need in [
         ".archive-search",
         "width: 100%",
