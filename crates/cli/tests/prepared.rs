@@ -306,3 +306,24 @@ fn a_well_prepared_task_with_a_reason_has_no_event_of_anyway() {
         "{text}"
     );
 }
+
+#[test]
+fn adding_a_known_task_again_does_not_repeat_the_reason_of_anyway() {
+    let home = Home::new();
+    let (root, task) = setup(&home);
+    for reason in ["it is on another branch", "said a second time"] {
+        let added = home.call(&[
+            "add",
+            task.to_str().unwrap(),
+            "--project",
+            root.to_str().unwrap(),
+            "--anyway",
+            reason,
+        ]);
+        assert!(added.status.success(), "{}", Home::text(&added));
+    }
+    let events = home.queue().events(1).unwrap();
+    let reasons: Vec<_> = events.iter().filter(|e| e.1 == "anyway").collect();
+    assert_eq!(reasons.len(), 1, "{events:?}");
+    assert_eq!(reasons[0].2, "it is on another branch");
+}
