@@ -189,6 +189,7 @@ CREATE TABLE publications (
     ALTER TABLE publications ADD COLUMN ci_commit TEXT;
     ALTER TABLE publications ADD COLUMN ci TEXT;
     ALTER TABLE publications ADD COLUMN ci_at INTEGER;
+    ALTER TABLE projects ADD COLUMN has_checks INTEGER NOT NULL DEFAULT 0;
     ",
 ];
 

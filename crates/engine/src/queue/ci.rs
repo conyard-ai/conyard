@@ -50,33 +50,27 @@ impl Queue {
         if changed == 0 {
             return Err(format!("task {id} has no publication yet"));
         }
+        // For the project and not only here: the next commit takes this answer's place before its
+        // own checks have started.
+        if matches!(said, Ci::Passed | Ci::Failed(_) | Ci::Running) {
+            tx.execute(
+                "UPDATE projects SET has_checks = 1
+                 WHERE id = (SELECT project_id FROM tasks WHERE id = ?1)",
+                [id],
+            )
+            .map_err(text)?;
+        }
         tx.commit().map_err(text)
     }
 
-    /// Projects where any publication has ever kept a check that started or finished.
+    /// Projects in which a check has ever started.
     pub(super) fn projects_with_checks(&self) -> Result<HashSet<String>, String> {
         let mut q = self
             .db
-            .prepare(
-                "SELECT p.path, pub.ci FROM publications pub
-                 JOIN tasks t ON t.id = pub.task_id
-                 JOIN projects p ON p.id = t.project_id
-                 WHERE pub.ci IS NOT NULL",
-            )
+            .prepare("SELECT path FROM projects WHERE has_checks = 1")
             .map_err(text)?;
-        let rows = q
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-            .map_err(text)?;
-        let mut found = HashSet::new();
-        for row in rows {
-            let (project, raw) = row.map_err(text)?;
-            if let Ok(ci) = serde_json::from_str::<Ci>(&raw)
-                && !matches!(ci, Ci::Nothing | Ci::Unknown)
-            {
-                found.insert(project);
-            }
-        }
-        Ok(found)
+        let found = q.query_map([], |r| r.get(0)).map_err(text)?;
+        found.collect::<Result<_, _>>().map_err(text)
     }
 }
 
@@ -160,11 +154,12 @@ mod tests {
         let (_home, mut q) = open();
         let id = published_in(&mut q, "/p", "ci");
         let events = q.events(id).unwrap().len();
+        // Nothing comes first, because afterwards the project is known to have checks.
         for said in [
+            Ci::Nothing,
             Ci::Passed,
             failed("build"),
             Ci::Running,
-            Ci::Nothing,
             Ci::Unknown,
         ] {
             q.record_ci(id, "c", &said).unwrap();
@@ -215,6 +210,18 @@ mod tests {
                 })
             );
             assert_eq!(seen(&q, other).unwrap().said, Ci::Nothing);
+        }
+    }
+
+    #[test]
+    fn a_new_commit_of_the_only_pull_request_waits_for_its_checks() {
+        for said in [Ci::Passed, failed("build"), Ci::Running] {
+            let (_home, mut q) = open();
+            let id = published_in(&mut q, "/p", "only");
+            q.record_ci(id, "c", &said).unwrap();
+            q.record_newest_commit(id, "new").unwrap();
+            q.record_ci(id, "new", &Ci::Nothing).unwrap();
+            assert_eq!(seen(&q, id).unwrap().said, Ci::Unknown);
         }
     }
 
