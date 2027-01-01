@@ -213,6 +213,60 @@ fn show_says_what_a_queued_task_waits_for() {
     assert!(!out.contains("Waits for"), "{out}");
 }
 
+/// One more task in review, with its own path so it does not hold back another.
+fn reviewed(queue: &mut Queue, key: &str) -> i64 {
+    let id = add(queue, key);
+    let c = claim(queue, id);
+    queue.step(&c, State::Checking).unwrap();
+    queue
+        .finish(
+            &c,
+            &Ending {
+                state: State::Review,
+                reason: None,
+                session: None,
+                patch: None,
+                tokens_in: 0,
+                tokens_out: 0,
+            },
+        )
+        .unwrap();
+    id
+}
+
+#[test]
+fn show_says_what_the_code_review_found() {
+    let home = Home::new();
+    let mut queue = home.queue();
+    let id = in_state(&mut queue, State::Review);
+    let other = reviewed(&mut queue, "other.rs");
+    queue.reserve(id, "branch", "c").unwrap();
+    queue
+        .record_pull_request(id, "https://github.com/o/r/pull/7")
+        .unwrap();
+    queue.record_code_review(id, "c", Some(2)).unwrap();
+    drop(queue);
+
+    // Both have a report card, so only the missing review keeps the sentence away.
+    for task in [id, other] {
+        let dir = home.0.path().join(format!("conyard/runs/{task}/1"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("result.json"),
+            "{\"verified\": true, \"flags\": []}",
+        )
+        .unwrap();
+    }
+
+    let out = home.conyard(&["show", &id.to_string()]);
+    assert!(
+        out.contains("A model read the newest commit and had 2 findings. Nobody proved them yet."),
+        "{out}"
+    );
+    let out = home.conyard(&["show", &other.to_string()]);
+    assert!(!out.contains("A model read"), "{out}");
+}
+
 fn stop(queue: &mut Queue, key: &str, why: &str) -> i64 {
     let id = add(queue, key);
     let c = claim(queue, id);
