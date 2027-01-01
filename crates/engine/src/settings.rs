@@ -3,6 +3,7 @@
 
 use serde::Deserialize;
 use std::{
+    collections::BTreeMap,
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
@@ -103,6 +104,9 @@ pub struct Provider {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Reviews {
+    /// The reviewers of a watch that names none, each with its share: with 4 and 1, one of five
+    /// reviews goes to the second. Empty: the choice is as for a task.
+    pub readers: BTreeMap<String, u32>,
     /// Letters of a change that one reading holds.
     pub part: usize,
     /// The same for a model on an own machine, and for one that is asked directly. The
@@ -122,6 +126,7 @@ pub struct Reviews {
 impl Default for Reviews {
     fn default() -> Self {
         Self {
+            readers: BTreeMap::new(),
             part: 60_000,
             small_part: 14_000,
             parts: 8,

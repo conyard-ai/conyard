@@ -76,6 +76,24 @@ fn reviews(conyard_home: &Path, from: i64) -> Vec<(String, PathBuf)> {
         .collect()
 }
 
+/// Who began the last reviews, newest first. A review that failed counts too.
+pub(crate) fn last_readers(conyard_home: &Path) -> Vec<String> {
+    let entries = fs::read_dir(conyard_home.join("runs"));
+    let mut all: Vec<_> = entries
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| (e.file_name().to_str()).is_some_and(|name| name.starts_with("review-")))
+        .filter_map(|e| {
+            let file = e.path().join(READER);
+            let at = fs::metadata(&file).and_then(|m| m.modified()).ok()?;
+            Some((at, fs::read_to_string(file).ok()?))
+        })
+        .collect();
+    all.sort_by(|a, b| b.cmp(a));
+    all.into_iter().map(|(_, name)| name).collect()
+}
+
 /// Reads one attempt's `events.jsonl`. A missing file counts as one unknown
 /// run and adds nothing to the known sums. Broken lines are skipped.
 fn read(dir: &Path, from: i64, to: i64) -> (usage::Total, Option<f64>, usize) {
@@ -413,5 +431,27 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn the_last_readers_come_newest_first() {
+        let home = tempfile::tempdir().unwrap();
+        assert!(last_readers(home.path()).is_empty());
+        for (run, by, age) in [
+            ("review-1-a", "old", 30),
+            ("review-2-b", "new", 10),
+            ("review-3-c", "middle", 20),
+            ("7", "a task", 1),
+        ] {
+            let dir = home.path().join("runs").join(run);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join(READER), by).unwrap();
+            let file = fs::File::options().write(true).open(dir.join(READER));
+            let at = SystemTime::now() - std::time::Duration::from_secs(age);
+            file.unwrap().set_modified(at).unwrap();
+        }
+        // An older version did not note who read.
+        fs::create_dir_all(home.path().join("runs/review-4-d")).unwrap();
+        assert_eq!(last_readers(home.path()), ["new", "middle", "old"]);
     }
 }
