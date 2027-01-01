@@ -40,9 +40,10 @@ pub fn stops(
             ));
         }
     }
-    let sentences = sentences(&text);
+    let mut said = sentences(&contract.goal);
+    said.extend(sentences(&contract.done_when));
     for p in &contract.paths {
-        if plain(p) && !holds(p, files) && !named(&sentences, p) {
+        if plain(p) && !holds(p, files) && !named(&said, p) {
             problems.push(format!(
                 "{p} does not exist. Correct it, or say that it is new."
             ));
@@ -58,12 +59,14 @@ fn plain(path: &str) -> bool {
 
 /// Whether the path stands in `files`, or is a folder of one of them.
 fn holds(path: &str, files: &[String]) -> bool {
+    let path = path.trim_end_matches('/');
     let folder = format!("{path}/");
     files.iter().any(|f| f == path || f.starts_with(&folder))
 }
 
 /// Whether a sentence names the path or its file name and calls it new.
 fn named(sentences: &[&str], path: &str) -> bool {
+    let path = path.trim_end_matches('/');
     let name = path.rsplit('/').next().unwrap_or(path);
     sentences
         .iter()
@@ -77,7 +80,7 @@ fn stands(text: &str, word: &str) -> bool {
     }
     let chars: Vec<char> = text.chars().collect();
     let want: Vec<char> = word.chars().collect();
-    (0..chars.len().saturating_sub(want.len())).any(|at| {
+    (0..(chars.len() + 1).saturating_sub(want.len())).any(|at| {
         chars[at..at + want.len()] == want
             && (at == 0 || !edge(chars[at - 1]))
             && (at + want.len() == chars.len() || !edge(chars[at + want.len()]))
@@ -170,6 +173,13 @@ mod tests {
     }
 
     #[test]
+    fn the_last_word_of_the_text_counts() {
+        let c = contract(&["src/a.rs"], "g", "its test stands in needs_lock");
+        let told = stops(&c, &[], &words(&["needs_lock"]), &words(&["src/a.rs"]));
+        assert_eq!(told.unwrap().len(), 1);
+    }
+
+    #[test]
     fn missing_paths_need_the_word_new() {
         let files = words(&["src/a.rs", "docs/x.md"]);
         let named = contract(
@@ -185,7 +195,12 @@ mod tests {
         );
         let other = contract(&["src/gone.rs"], "It is new.", "Add src/gone.rs.");
         assert_eq!(stops(&other, &[], &[], &files).unwrap().len(), 1);
-        let wide = contract(&["src/*.rs", "docs"], "make it", "d");
+        // A goal without a dot at its end is still a sentence of its own.
+        let apart = contract(&["src/gone.rs"], "Change src/gone.rs", "A new test.");
+        assert_eq!(stops(&apart, &[], &[], &files).unwrap().len(), 1);
+        let last = contract(&["src/late.rs"], "g", "src/late.rs is new");
+        assert!(stops(&last, &[], &[], &files).unwrap().is_empty());
+        let wide = contract(&["src/*.rs", "docs", "docs/"], "make it", "d");
         assert!(stops(&wide, &[], &[], &files).unwrap().is_empty());
     }
 
