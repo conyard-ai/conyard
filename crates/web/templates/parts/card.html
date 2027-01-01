@@ -62,7 +62,7 @@
   {% when None %}
   {% endmatch %}
   {% if card.show_question %}
-  <div class="extra"><div class="question"><b>Needs you</b>{{ card.reason.as_deref().unwrap_or_default() }}</div></div>
+  <div class="extra"><div class="question"><b>Needs you</b>{{ card.reason.as_deref().unwrap_or_default() }}{% match card.reason_href %}{% when Some with (href) %} <a class="link-btn" href="{{ href }}" target="_blank" rel="noreferrer">check details</a>{% when None %}{% endmatch %}</div></div>
   {% endif %}
   {% if card.show_review %}
   <div class="extra facts">

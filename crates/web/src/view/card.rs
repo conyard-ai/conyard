@@ -58,6 +58,8 @@ pub struct CardView {
     pub elapsed: Option<String>,
     pub attempt: Option<i64>,
     pub reason: Option<String>,
+    /// Safe link to the details of the first failed check, when there is one.
+    pub reason_href: Option<String>,
     pub retry: Option<Retry>,
     /// One quiet line for a queued card's wait, from `waits::words`.
     pub waits: Option<String>,
@@ -305,6 +307,7 @@ pub fn from_card(card: &overview::Card) -> CardView {
         elapsed: card.seconds.map(format_time),
         attempt: card.attempt,
         reason: card.reason.as_deref().map(short),
+        reason_href: None,
         retry,
         waits,
         show_progress: working,
@@ -333,6 +336,16 @@ pub fn from_card(card: &overview::Card) -> CardView {
         kinds,
         more_kinds,
     }
+}
+
+/// The view of a pull request whose GitHub checks failed: it stands in Needs you.
+pub fn from_failed(card: &overview::Card, words: String, reason_href: Option<String>) -> CardView {
+    let mut needs = card.clone();
+    needs.state = queue::State::NeedsYou;
+    let mut view = from_card(&needs);
+    view.reason = Some(words);
+    view.reason_href = reason_href;
+    view
 }
 
 /// Names the reviewer in words so the review never depends on colour alone.

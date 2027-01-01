@@ -37,6 +37,8 @@ Eight columns follow, in this order:
 7. **Approved** — a person approved the pull request; ready to merge. An approved card stays here even while a new commit waits for review.
 8. **Done** — merged work, newest first. Older merged tasks fold away, and a note says how many more are in the archive. Rejected and cancelled tasks fold away too.
 
+On the web board a pull request stands under Ready for you only when GitHub's checks of its newest commit passed: a failed check moves it to Needs you with the failure and a link to the check, checks still running or of unknown answer move it to Code review with a `Waits` look, and a project without checks on GitHub says `no checks on GitHub`.
+
 On a narrow screen, a row of column names with their counts lets you move sideways to one column at a time, and live updates keep your place.
 
 Colour never stands alone; each badge also carries a word:

@@ -6,7 +6,11 @@ use crate::view::{
     worker::{self, Strip},
 };
 use askama::Template;
-use conyard_engine::{overview, queue};
+use conyard_engine::{
+    ci::Ci,
+    overview::{self, Held},
+    queue,
+};
 use std::collections::HashMap;
 
 /// Done stays short, so old merged work does not push the board down.
@@ -63,6 +67,7 @@ pub fn board(data: &overview::Overview) -> Board {
         .collect();
     let resting = !reviewers.is_empty() && reviewers.iter().all(|w| w.state == "cooling down");
     for c in &data.cards {
+        let held = data.held(c);
         let mut view = card::from_card(c);
         view.mark = c
             .worker
@@ -77,19 +82,41 @@ pub fn board(data: &overview::Overview) -> Board {
             queue::State::Queued => queued.push(view),
             queue::State::Running | queue::State::Checking => active.push(view),
             queue::State::NeedsYou => needs_you.push(view),
-            // Approval is a fact from GitHub; the task's state stays review.
-            queue::State::Review if c.review == Some(queue::Review::Approved) => {
-                approved.push(view)
-            }
-            queue::State::Review if data.waits_for_code_review(c) => {
-                view.code_review_line = None;
-                view.code_review_waiting = false;
-                let look = review_look(c, data, resting);
-                view.reader = look.reader.clone();
-                view.review_look = Some(look);
-                code_review.push(view)
-            }
-            queue::State::Review => review.push(view),
+            queue::State::Review => match held {
+                Some(Held::Failed(words)) => {
+                    view = card::from_failed(c, words, failed_link(c));
+                    needs_you.push(view)
+                }
+                Some(Held::Waits(words)) => {
+                    if data.waits_for_code_review(c) {
+                        set_code_review_look(&mut view, c, data, resting);
+                    } else {
+                        view.code_review_line = None;
+                        view.code_review_waiting = false;
+                        view.review_look = Some(card::ReviewLook {
+                            key: "wait",
+                            word: "Waits",
+                            live: false,
+                            line: words,
+                            reader: None,
+                        });
+                    }
+                    code_review.push(view)
+                }
+                None if c.review == Some(queue::Review::Approved) => approved.push(view),
+                None if data.waits_for_code_review(c) => {
+                    set_code_review_look(&mut view, c, data, resting);
+                    code_review.push(view)
+                }
+                None => {
+                    if c.pull_request.is_some()
+                        && c.ci.as_ref().is_some_and(|seen| seen.said == Ci::Nothing)
+                    {
+                        view.waits = Some("no checks on GitHub".into());
+                    }
+                    review.push(view)
+                }
+            },
             queue::State::Merged => merged.push(view),
             queue::State::Rejected | queue::State::Cancelled => {}
         }
@@ -323,6 +350,32 @@ fn review_look(
         live: false,
         line,
         reader: None,
+    }
+}
+
+/// Give a card in Code review its look from the code review that is live or waiting.
+fn set_code_review_look(
+    view: &mut CardView,
+    c: &overview::Card,
+    data: &overview::Overview,
+    resting: bool,
+) {
+    view.code_review_line = None;
+    view.code_review_waiting = false;
+    let look = review_look(c, data, resting);
+    view.reader = look.reader.clone();
+    view.review_look = Some(look);
+}
+
+/// Safe link to the first failed check, when GitHub gave one.
+fn failed_link(c: &overview::Card) -> Option<String> {
+    match &c.ci.as_ref()?.said {
+        Ci::Failed(checks) => checks
+            .first()
+            .and_then(|check| check.link.as_deref())
+            .filter(|link| link.starts_with("https://"))
+            .map(str::to_string),
+        _ => None,
     }
 }
 
