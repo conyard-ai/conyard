@@ -699,6 +699,7 @@ pub fn ready(place: &Place) -> Result<Queue, String> {
     let mut over = HashMap::new();
     recovery::recover(place, &mut queue, &mut over)?;
     retire_runs(place, &queue)?;
+    queue.forget_old_reviews(unix_now() - KEEP_RUNS.as_secs() as i64)?;
     retire_work(place, |pid| process::started(pid).is_some())?;
     Ok(queue)
 }

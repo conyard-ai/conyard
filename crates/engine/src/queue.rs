@@ -19,6 +19,8 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+pub mod reviews;
+
 /// A running attempt renews its lease every 10 seconds.
 pub const RENEW: Duration = Duration::from_secs(10);
 pub const LEASE_S: i64 = 40;
@@ -28,7 +30,7 @@ const MAX_INTERRUPTED: i64 = 3;
 const CLAIM_TRIES: usize = 3;
 
 /// One step per version. Never change a step that was released; add a new one.
-const MIGRATIONS: [&str; 14] = [
+const MIGRATIONS: [&str; 15] = [
     "
 CREATE TABLE projects (
     id INTEGER PRIMARY KEY,
@@ -166,6 +168,18 @@ CREATE TABLE publications (
     ALTER TABLE publications ADD COLUMN reading_since INTEGER;
     ALTER TABLE publications ADD COLUMN reading_pid INTEGER;
     ALTER TABLE publications ADD COLUMN reading_started TEXT;
+    ",
+    "
+    CREATE TABLE code_reviews (
+        id INTEGER PRIMARY KEY,
+        task_id INTEGER NOT NULL REFERENCES tasks(id),
+        commit_sha TEXT NOT NULL,
+        reader TEXT NOT NULL,
+        changed_at INTEGER NOT NULL,
+        steps TEXT NOT NULL,
+        findings TEXT
+    );
+    CREATE INDEX code_reviews_by_task ON code_reviews (task_id);
     ",
 ];
 
