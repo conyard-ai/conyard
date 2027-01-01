@@ -10,6 +10,10 @@ use std::{
 /// Several workers look at the same time, and each look must not ask the network.
 const FETCH_GAP: Duration = Duration::from_secs(60);
 
+/// A file in the folder of git, with the time of the last fetch by Conyard. The one of git itself
+/// also changes when somebody fetches from another place or only one branch.
+const MARK: &str = "conyard-fetched";
+
 /// Gets the newest code from `origin`, at most once every `FETCH_GAP`.
 /// False when there is no `origin`, or when the last fetch is still recent.
 pub(crate) fn fetch(root: &Path, now: SystemTime) -> Result<bool, String> {
@@ -17,7 +21,7 @@ pub(crate) fn fetch(root: &Path, now: SystemTime) -> Result<bool, String> {
     if !remotes.lines().any(|name| name.trim() == "origin") {
         return Ok(false);
     }
-    let path = tool("git", &["rev-parse", "--git-path", "FETCH_HEAD"], root)?;
+    let path = tool("git", &["rev-parse", "--git-path", MARK], root)?;
     let path = root.join(path.trim());
     // A time in the future counts as old, so it never hides new code.
     if let Ok(at) = fs::metadata(&path).and_then(|m| m.modified())
@@ -26,6 +30,8 @@ pub(crate) fn fetch(root: &Path, now: SystemTime) -> Result<bool, String> {
         return Ok(false);
     }
     tool("git", &["fetch", "-q", "origin"], root)?;
+    // Without the mark the next look only fetches again.
+    let _ = fs::write(&path, "");
     Ok(true)
 }
 
@@ -33,7 +39,7 @@ pub(crate) fn fetch(root: &Path, now: SystemTime) -> Result<bool, String> {
 /// itself.
 #[cfg(test)]
 mod needs_lock {
-    use super::{FETCH_GAP, fetch};
+    use super::{FETCH_GAP, MARK, fetch};
     use crate::workspace::git;
     use std::{
         fs,
@@ -103,15 +109,15 @@ mod needs_lock {
         commit.trim().into()
     }
 
-    fn fetch_head(p: &Pair) -> PathBuf {
-        let rel = git(&p.local, &["rev-parse", "--git-path", "FETCH_HEAD"])
+    fn mark(p: &Pair) -> PathBuf {
+        let rel = git(&p.local, &["rev-parse", "--git-path", MARK])
             .unwrap()
             .trim()
             .to_string();
         p.local.join(rel)
     }
 
-    fn age_fetch_head(path: &Path, at: SystemTime) {
+    fn set_mark(path: &Path, at: SystemTime) {
         let f = fs::File::create(path).unwrap();
         f.set_modified(at).unwrap();
     }
@@ -123,7 +129,7 @@ mod needs_lock {
         assert!(fetch(&p.local, SystemTime::now()).unwrap());
         let made = commit(&p.origin, "later.txt");
         assert_ne!(made, before);
-        age_fetch_head(&fetch_head(&p), SystemTime::now() - FETCH_GAP * 2);
+        set_mark(&mark(&p), SystemTime::now() - FETCH_GAP * 2);
         assert!(fetch(&p.local, SystemTime::now()).unwrap());
         assert_eq!(known(&p), made);
     }
@@ -137,12 +143,23 @@ mod needs_lock {
         assert!(!fetch(&p.local, SystemTime::now()).unwrap());
         assert_eq!(known(&p), before);
         // A time in the future also counts as old.
-        age_fetch_head(&fetch_head(&p), SystemTime::now() + FETCH_GAP * 2);
+        set_mark(&mark(&p), SystemTime::now() + FETCH_GAP * 2);
         assert!(fetch(&p.local, SystemTime::now()).unwrap());
         assert_eq!(known(&p), made);
         let newest = commit(&p.origin, "newest.txt");
         assert!(fetch(&p.local, SystemTime::now() + FETCH_GAP * 2).unwrap());
         assert_eq!(known(&p), newest);
+    }
+
+    #[test]
+    fn a_fetch_from_another_place_does_not_count() {
+        let p = pair();
+        let made = commit(&p.origin, "later.txt");
+        let other = pair();
+        let from = other.origin.to_str().unwrap();
+        git(&p.local, &["fetch", "-q", from, "main"]).unwrap();
+        assert!(fetch(&p.local, SystemTime::now()).unwrap());
+        assert_eq!(known(&p), made);
     }
 
     #[test]
@@ -157,7 +174,7 @@ mod needs_lock {
     fn a_gone_origin_gives_an_error() {
         let p = pair();
         fs::remove_dir_all(&p.origin).unwrap();
-        age_fetch_head(&fetch_head(&p), SystemTime::now() - FETCH_GAP * 2);
+        set_mark(&mark(&p), SystemTime::now() - FETCH_GAP * 2);
         assert!(fetch(&p.local, SystemTime::now()).is_err());
     }
 }
