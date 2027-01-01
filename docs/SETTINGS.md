@@ -94,6 +94,7 @@ do there; it never widens the settings of the computer.
 | `keep_builds` | Folders at the top of the project a build tool fills, kept between checks. | none | `["target"]` |
 | `timeout_s` | Longest time one check may take, in seconds. | 300 | `600` |
 | `max_diff_lines` | Longest patch a task may leave behind, in lines. | 400 | `250` |
+| `max_test_lines` | The same for files that match `tests`, counted apart. Without it they count in `max_diff_lines`. | none | `400` |
 
 `conyard init` writes this file from what it finds in the project, without using a model, and
 then you change it. The file is read from the main branch, never from the working folder, and
