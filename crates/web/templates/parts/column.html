@@ -1,4 +1,4 @@
-<section class="col{% if col.locked %} locked{% endif %}" data-column="{{ col.key }}" aria-label="{{ col.title }} column">
+<section class="col{% if col.locked %} locked{% endif %}" id="col-{{ col.key }}" data-column="{{ col.key }}" aria-label="{{ col.title }} column">
   <div class="col-head">
     <h2>{{ col.title }}</h2>
     <span class="count">{{ col.total }}</span>

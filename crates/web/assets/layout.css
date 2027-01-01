@@ -43,7 +43,7 @@ nav a[aria-current="page"] { background: var(--surface); border-color: var(--lin
 .head-counts { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; }
 @media (max-width: 640px) {
   .app { padding: 0 10px; }
-  header.top { gap: 8px; }
+  header.top { gap: 8px; height: auto; min-height: 56px; padding: 6px 0; flex-wrap: wrap; }
   .project-tag, .hint { display: none; }
   nav a { padding: 7px 8px; }
 }

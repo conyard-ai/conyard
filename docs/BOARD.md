@@ -37,6 +37,8 @@ Eight columns follow, in this order:
 7. **Approved** — a person approved the pull request; ready to merge. An approved card stays here even while a new commit waits for review.
 8. **Done** — merged work, newest first. Older merged tasks fold away, and a note says how many more are in the archive. Rejected and cancelled tasks fold away too.
 
+On a narrow screen, a row of column names with their counts lets you move sideways to one column at a time, and live updates keep your place.
+
 Colour never stands alone; each badge also carries a word:
 
 - Grey — queued or cancelled, nothing happening.
