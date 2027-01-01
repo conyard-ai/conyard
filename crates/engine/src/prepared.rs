@@ -52,6 +52,65 @@ pub fn stops(
     Ok(problems)
 }
 
+/// The names that the checks leave out: each word that stands after `--skip` or
+/// `--deselect`, and the part after the sign in `--skip=WORD` and
+/// `--deselect=WORD`, in the order they stand, each only once. A sign without a
+/// word after it gives nothing, and a word that starts with `-` is no name.
+pub fn skipped(checks: &[String]) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for check in checks {
+        let mut waiting = false;
+        for word in check.split_whitespace() {
+            if let Some(rest) = joined(word) {
+                keep(&mut names, rest);
+                waiting = false;
+            } else if stands_alone(word) {
+                waiting = true;
+            } else if waiting && !word.starts_with('-') {
+                keep(&mut names, word);
+                waiting = false;
+            } else if waiting {
+                waiting = false;
+            }
+        }
+    }
+    names
+}
+
+/// The signs that leave names out of a run.
+const SIGNS: [&str; 2] = ["--skip", "--deselect"];
+
+/// Whether the word is only a sign, with no word behind its `=`.
+fn stands_alone(word: &str) -> bool {
+    SIGNS.contains(&word)
+}
+
+/// The part after the sign in `--skip=WORD` and `--deselect=WORD`.
+fn joined(word: &str) -> Option<&str> {
+    SIGNS
+        .iter()
+        .find_map(|s| word.strip_prefix(&format!("{s}=")))
+}
+
+/// The word with the quotes around it left out.
+fn bare(word: &str) -> &str {
+    let bytes = word.as_bytes();
+    if bytes.len() >= 2 && matches!(bytes[0], b'"' | b'\'') && *bytes.last().unwrap() == bytes[0] {
+        &word[1..word.len() - 1]
+    } else {
+        word
+    }
+}
+
+/// Keep a name once, when it holds something.
+fn keep(names: &mut Vec<String>, word: &str) {
+    let word = bare(word);
+    if word.is_empty() || names.iter().any(|n| n == word) {
+        return;
+    }
+    names.push(word.to_string());
+}
+
 /// Whether the path has none of the signs that make it a pattern.
 fn plain(path: &str) -> bool {
     !path.chars().any(|c| matches!(c, '*' | '?' | '[' | '{'))
@@ -220,5 +279,45 @@ mod tests {
                 "src/e.rs does not exist. Correct it, or say that it is new.",
             ]
         );
+    }
+
+    #[test]
+    fn a_sign_takes_the_word_that_follows() {
+        let check = words(&["cargo test --offline --locked -- --skip needs_lock"]);
+        assert_eq!(skipped(&check), words(&["needs_lock"]));
+    }
+
+    #[test]
+    fn the_names_of_two_checks_come_in_order() {
+        let checks = words(&[
+            "cargo test -- --skip needs_lock",
+            "cargo test -- --skip slow --deselect timed",
+        ]);
+        assert_eq!(skipped(&checks), words(&["needs_lock", "slow", "timed"]));
+    }
+
+    #[test]
+    fn a_name_stands_once() {
+        let checks = words(&[
+            "cargo test -- --skip needs_lock",
+            "cargo test --skip needs_lock",
+        ]);
+        assert_eq!(skipped(&checks), words(&["needs_lock"]));
+    }
+
+    #[test]
+    fn the_sign_with_the_equals_works() {
+        let checks = words(&["cargo test -- --skip=needs_lock --deselect='slow'"]);
+        assert_eq!(skipped(&checks), words(&["needs_lock", "slow"]));
+    }
+
+    #[test]
+    fn a_sign_without_a_word_gives_nothing() {
+        let bare_sign = words(&["cargo test -- --skip"]);
+        assert!(skipped(&bare_sign).is_empty());
+        let other_sign = words(&["cargo test -- --skip --offline"]);
+        assert!(skipped(&other_sign).is_empty());
+        assert!(skipped(&words(&["cargo test --offline"])).is_empty());
+        assert!(skipped(&[]).is_empty());
     }
 }
