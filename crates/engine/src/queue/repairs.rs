@@ -156,6 +156,29 @@ pub(super) fn has_for_newest(tx: &Transaction, id: i64) -> Result<bool, String> 
     .map_err(text)
 }
 
+/// Puts the task of a failed repair back to review with the reason, so its pull request stays
+/// watched. The attempt may have ended before any check ran, and `can_become` allows no way from
+/// running to review, so this writes the state itself. The caller holds the attempt.
+pub(super) fn repair_failed(
+    tx: &Transaction,
+    id: i64,
+    attempt: i64,
+    why: Option<&str>,
+) -> Result<(), String> {
+    tx.execute(
+        "UPDATE tasks SET state = 'review', reason = ?1, not_before = NULL WHERE id = ?2",
+        params![why, id],
+    )
+    .map_err(text)?;
+    event(
+        tx,
+        id,
+        Some(attempt),
+        State::Review.name(),
+        why.unwrap_or(""),
+    )
+}
+
 fn tail(long: &str, most: usize) -> String {
     let skip = long.chars().count().saturating_sub(most);
     long.chars().skip(skip).collect()
@@ -471,6 +494,75 @@ mod tests {
 
         q.decide(id, State::Merged, None).unwrap();
         assert_eq!(q.task(id).unwrap().state, State::Merged);
+    }
+
+    #[test]
+    fn a_repair_that_fails_before_any_check_ends_in_review() {
+        let (_home, mut q) = open();
+        let id = real_published(&mut q, "p", "c");
+        q.start_repair(id, "c", &proof("ci/test"), 3).unwrap();
+        let owner = Owner {
+            pid: 1,
+            started: "x".into(),
+        };
+        let c = q
+            .claim(Some(id), &owner, |_| Ok(("w".into(), "sha".into())))
+            .unwrap()
+            .unwrap();
+        q.finish(&c, &ending(State::NeedsYou, "the agent gave up"))
+            .unwrap();
+        let task = q.task(id).unwrap();
+        assert_eq!(task.state, State::Review);
+        assert_eq!(task.reason.as_deref(), Some("the agent gave up"));
+        let open: i64 =
+            q.db.query_row(
+                "SELECT COUNT(*) FROM attempts WHERE ended_at IS NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(open, 0);
+        let last = q.timeline(id).unwrap().pop().unwrap();
+        assert_eq!((last.1, last.2.as_str()), (Some(c.n), "review"));
+    }
+
+    #[test]
+    fn the_patch_of_a_failed_repair_never_counts_as_proven() {
+        let (_home, mut q) = open();
+        let id = add(&mut q, "p");
+        let c = claim_to_checking(&mut q, id);
+        let with = |state, patch| Ending {
+            patch: Some(patch),
+            ..ending(state, "r")
+        };
+        q.finish(&c, &with(State::Review, "proven.patch")).unwrap();
+        q.reserve(id, "b", "c").unwrap();
+        q.record_pull_request(id, "https://github.com/o/r/pull/7")
+            .unwrap();
+
+        q.start_repair(id, "c", &proof("ci"), 3).unwrap();
+        let c = claim_to_checking(&mut q, id);
+        q.finish(&c, &with(State::NeedsYou, "broken.patch"))
+            .unwrap();
+        assert_eq!(q.patch(id).unwrap().as_deref(), Some("proven.patch"));
+
+        q.record_newest_commit(id, "c2").unwrap();
+        q.start_repair(id, "c2", &proof("ci"), 3).unwrap();
+        let c = claim_to_checking(&mut q, id);
+        q.finish(&c, &with(State::Review, "better.patch")).unwrap();
+        assert_eq!(q.patch(id).unwrap().as_deref(), Some("better.patch"));
+    }
+
+    #[test]
+    fn a_repair_of_an_older_commit_asks_like_any_task() {
+        let (_home, mut q) = open();
+        let id = real_published(&mut q, "p", "c");
+        q.start_repair(id, "c", &proof("ci"), 3).unwrap();
+        let c = claim_to_checking(&mut q, id);
+        q.record_newest_commit(id, "c2").unwrap();
+        q.finish(&c, &ending(State::NeedsYou, "checks still fail"))
+            .unwrap();
+        assert_eq!(q.task(id).unwrap().state, State::NeedsYou);
     }
 
     #[test]

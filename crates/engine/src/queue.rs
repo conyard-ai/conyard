@@ -264,8 +264,9 @@ impl State {
         match (self, to) {
             // Work Conyard proposes, or that waits for an answer, starts only by the user.
             (Proposed | NeedsYou, Queued) => user,
-            // `start_repair` is the one exception that takes a task from `review` back to
-            // `queued`, and only together with a stored proof.
+            // Two exceptions, both in `repairs`: `start_repair` takes a task from `review` back to
+            // `queued` with a stored proof, and `repair_failed` takes it back to `review`. Work
+            // that was not checked never gets there in another way.
             (Review, Merged | Rejected) => user,
             (Merged | Rejected | Cancelled, _) => false,
             (_, Cancelled) => user,
@@ -1279,6 +1280,10 @@ impl Queue {
     pub fn finish(&mut self, claim: &Claim, end: &Ending) -> Result<(), String> {
         let tx = self.write()?;
         owned(&tx, claim, now())?;
+        let failed_repair = end.state == NeedsYou && repairs::has_for_newest(&tx, claim.task.id)?;
+        // The task of a failed repair stands in review again, where its newest patch counts as
+        // proven. So the patch of the failed attempt may not become the newest one.
+        let patch = end.patch.filter(|_| !failed_repair);
         tx.execute(
             "UPDATE attempts SET state = ?1, stop_reason = ?2, session_id = ?3, patch_path = ?4,
                  tokens_in = ?5, tokens_out = ?6, ended_at = ?7 WHERE id = ?8",
@@ -1290,7 +1295,7 @@ impl Queue {
                 },
                 end.reason,
                 end.session,
-                end.patch,
+                patch,
                 end.tokens_in as i64,
                 end.tokens_out as i64,
                 now(),
@@ -1301,15 +1306,10 @@ impl Queue {
         let (id, attempt) = (claim.task.id, Some(claim.attempt));
         if end.state == Queued {
             requeue(&tx, id, claim.attempt)?;
+        } else if failed_repair {
+            repairs::repair_failed(&tx, id, claim.attempt, end.reason)?;
         } else {
-            // A repair that fails goes back to review with its reason, so the pull request
-            // stays watched; otherwise the end state stands.
-            let to = if end.state == NeedsYou && repairs::has_for_newest(&tx, id)? {
-                Review
-            } else {
-                end.state
-            };
-            change(&tx, id, attempt, to, By::Conyard, end.reason)?;
+            change(&tx, id, attempt, end.state, By::Conyard, end.reason)?;
         }
         tx.commit().map_err(text)
     }
