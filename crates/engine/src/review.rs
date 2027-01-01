@@ -235,9 +235,8 @@ fn oldest_first(json: &str) -> Result<Vec<(u64, String)>, String> {
     Ok(open)
 }
 
-/// Whether somebody pushed a newer commit while this one was read. When GitHub cannot be
-/// asked, the reading goes on, because it may still be the newest.
-fn replaced(root: &Path, number: &str, commit: &str) -> bool {
+/// The newest commit of a pull request, or None when GitHub does not say.
+fn newest(root: &Path, number: &str) -> Option<String> {
     let args = [
         "pr",
         "view",
@@ -247,7 +246,13 @@ fn replaced(root: &Path, number: &str, commit: &str) -> bool {
         "-q",
         ".headRefOid",
     ];
-    tool("gh", &args, root).is_ok_and(|newest| is_other_commit(&newest, commit))
+    Some(tool("gh", &args, root).ok()?.trim().to_string())
+}
+
+/// Whether somebody pushed a newer commit while this one was read. When GitHub cannot be
+/// asked, the reading goes on, because it may still be the newest.
+fn replaced(root: &Path, number: &str, commit: &str) -> bool {
+    newest(root, number).is_some_and(|newest| is_other_commit(&newest, commit))
 }
 
 /// Pure: no files, no network.
@@ -380,6 +385,10 @@ fn review(
     if parts.is_empty() {
         return Err("it changes nothing that a model could judge".into());
     }
+    // Preparing took a while, and the note below says that this commit is the newest.
+    if replaced(root, &n, &commit) {
+        return Err("it got a newer commit meanwhile, which is read next".into());
+    }
     // A dry run posts nothing, so nobody has to wait for it.
     let noted = (!dry_run)
         .then(|| {
@@ -429,7 +438,10 @@ fn review(
         root,
     )?;
     println!("Posted on pull request {number}.");
-    if let Some(noted) = noted {
+    // Without a clear yes the next sync writes it down, because a newer commit may be there.
+    if let Some(noted) = noted
+        && newest(root, &n).as_deref() == Some(commit.as_str())
+    {
         noted.posted(review.count());
     }
     Ok(())

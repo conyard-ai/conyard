@@ -1105,6 +1105,7 @@ print(json.dumps({"reviews": [{"author": {"login": read("author")}, "body": read
 PY
 ;;
 "pr view 7 --json number"*) echo "{\"number\":7,\"title\":\"t\",\"state\":\"OPEN\",\"baseRefName\":\"main\",\"url\":\"https://example.test/pull/7\",\"headRefOid\":\"$(cat "$here/head")\"}" ;;
+"pr view 7 --json headRefOid"*) cat "$here/newest" ;;
 "pr review 7 --comment --body"*) printf '%s' "$6" > "$here/posted" ;;
 *) echo "unexpected: $*" >&2; exit 9 ;;
 esac
@@ -1265,6 +1266,20 @@ esac
         // A trial posts nothing, so the pull request still waits.
         review(&["7", "--dry-run"]);
         assert_eq!(answer(), Some(CodeReview::Waiting));
+        // A newer commit came in while the reading was prepared: nothing is read or posted.
+        let posted = s.dir.path().join("bin/posted");
+        s.write("bin/newest", "newer");
+        review(&[]);
+        assert!(!posted.exists());
+        // GitHub does not say whether it is still the newest: the next sync finds out.
+        fs::remove_file(s.dir.path().join("bin/newest")).unwrap();
+        review(&[]);
+        assert!(posted.exists());
+        assert_eq!(answer(), Some(CodeReview::Waiting));
+        // It is read once more, because that review now belongs to someone else.
+        s.write("bin/author", "stranger");
+        let head = fs::read_to_string(s.dir.path().join("bin/head")).unwrap();
+        s.write("bin/newest", &head);
         review(&[]);
         assert_eq!(answer(), Some(CodeReview::Read(Some(1))));
     }
