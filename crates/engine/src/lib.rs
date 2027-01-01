@@ -30,6 +30,7 @@ pub mod plan_use;
 pub mod process;
 pub mod project;
 pub mod publish;
+pub mod pull;
 pub mod queue;
 pub mod reasons;
 pub mod refusal;
