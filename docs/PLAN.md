@@ -121,6 +121,7 @@ test_format = "unittest"           # how to read test names and results
 protected = [".github/**", ".conyard/**"]   # never changed by an agent; .conyard/ is always protected
 timeout_s = 300
 max_diff_lines = 400
+max_test_lines = 400               # optional: test files counted apart, so that good tests do not push out the code
 keep_builds = ["target"]           # optional: stays between the checks an agent asks for, never for the proof
 ```
 
