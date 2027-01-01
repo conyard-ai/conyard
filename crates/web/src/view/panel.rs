@@ -431,6 +431,7 @@ mod tests {
                 },
             ],
             note: None,
+            code_review: Default::default(),
         }
     }
 

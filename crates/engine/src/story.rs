@@ -2,8 +2,8 @@
 //! Never writes task state or creates files (docs/UI.md layers).
 
 use crate::{
-    grades,
-    queue::{self, Queue},
+    grades, overview, process,
+    queue::{self, Queue, reviews::Kept},
     settings::Settings,
 };
 use serde_json::Value;
@@ -36,6 +36,18 @@ pub struct Story {
     pub entries: Vec<Entry>,
     /// Set when entries were cut or a run folder is gone.
     pub note: Option<String>,
+    pub code_review: CodeReview,
+}
+
+/// What is known about the code review of the pull request.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CodeReview {
+    /// Whether the newest commit was read. None without a pull request.
+    pub answer: Option<queue::CodeReview>,
+    /// Who reads right now, and since when.
+    pub reading: Option<(String, i64)>,
+    /// What each reading did and found, the newest first.
+    pub kept: Vec<Kept>,
 }
 
 #[derive(Debug, Clone)]
@@ -506,13 +518,15 @@ pub fn read(conyard_home: &Path, id: i64) -> Result<Story, String> {
         });
     }
 
-    let code_review = queue
-        .summaries()?
-        .into_iter()
-        .find(|s| s.id == id)
-        .and_then(|s| s.code_review);
+    let summary = queue.summaries()?.into_iter().find(|s| s.id == id);
+    let mut code_review = CodeReview {
+        answer: summary.as_ref().and_then(|s| s.code_review),
+        reading: summary.and_then(|s| overview::reading(s.reading.as_ref(), process::started)),
+        kept: queue.reviews(id)?,
+    };
+    code_review.kept.reverse();
     if let Some(card) = attempts.last_mut().and_then(|a| a.card.as_mut()) {
-        grades::tell_review(card, code_review);
+        grades::tell_review(card, code_review.answer);
     }
 
     let local = newest_result(conyard_home, id, &rows)
@@ -537,6 +551,7 @@ pub fn read(conyard_home: &Path, id: i64) -> Result<Story, String> {
         attempts,
         entries,
         note,
+        code_review,
     })
 }
 
@@ -1021,6 +1036,43 @@ mod tests {
             ]
         );
         assert_eq!(grades::summary(card), (Some(grades::Grade::Weak), 3));
+    }
+
+    #[test]
+    fn a_story_holds_each_code_review_the_newest_first() {
+        let home = tempfile::tempdir().unwrap();
+        let mut q = Queue::open(home.path()).unwrap();
+        let id = add(&mut q, "1025");
+        assert_eq!(
+            read(home.path(), id).unwrap().code_review,
+            CodeReview::default()
+        );
+
+        let claimed = claim(&mut q, id);
+        finish(&mut q, &claimed, queue::State::Review, 1, None);
+        q.reserve(id, "branch", "c").unwrap();
+        q.record_pull_request(id, "https://github.com/o/r/pull/7")
+            .unwrap();
+        q.begin_review(id, "old", "first").unwrap();
+        q.begin_review(id, "c", "second").unwrap();
+        let pid = std::process::id();
+        let mut reading = queue::Reading {
+            by: "second".into(),
+            since: 1000,
+            pid,
+            started: process::started(pid).unwrap(),
+        };
+        q.start_reading(id, "c", &reading).unwrap();
+        let review = read(home.path(), id).unwrap().code_review;
+        let commits: Vec<&str> = review.kept.iter().map(|k| k.commit.as_str()).collect();
+        assert_eq!(commits, ["c", "old"]);
+        assert_eq!(review.answer, Some(queue::CodeReview::Waiting));
+        assert_eq!(review.reading, Some(("second".into(), 1000)));
+
+        // Its program is gone, so nobody reads any more.
+        reading.started = "another start".into();
+        q.start_reading(id, "c", &reading).unwrap();
+        assert_eq!(read(home.path(), id).unwrap().code_review.reading, None);
     }
 
     #[test]

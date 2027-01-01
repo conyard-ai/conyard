@@ -81,6 +81,7 @@ mod tests {
             }],
             entries: Vec::new(),
             note: None,
+            code_review: Default::default(),
         };
         let views = from_story(&story);
         assert_eq!(views.len(), 2);
