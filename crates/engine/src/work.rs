@@ -10,7 +10,7 @@ pub(crate) use view::{newest_run, step_lines};
 use crate::{
     fresh, grades,
     intake::{Contract, missing},
-    limits, overview,
+    limits, overview, prepared,
     process::{self, Family},
     project::Project,
     publish,
@@ -378,11 +378,54 @@ fn worker_waits(place: &Place, worker: Option<&str>) -> Result<bool, String> {
 }
 
 /// `conyard add`
-pub fn add(file: &Path, dir: &Path, worker: Option<&str>, priority: i64) -> Result<(), String> {
+/// The problems that stop a task before it is put in the queue, from the files of the main branch.
+fn preparation(contract: &Contract, project: &Project) -> Result<Vec<String>, String> {
+    let files: Vec<String> = git(
+        &project.root,
+        &["ls-tree", "-r", "--name-only", &project.base_sha],
+    )?
+    .lines()
+    .map(str::to_string)
+    .collect();
+    prepared::stops(
+        contract,
+        &project.config.tests,
+        &prepared::skipped(&project.config.checks),
+        &files,
+    )
+}
+
+/// Refuses a task whose preparation has problems, unless a reason was given.
+fn stops_add(problems: &[String], anyway: Option<&str>) -> Result<(), String> {
+    if problems.is_empty() || anyway.is_some() {
+        return Ok(());
+    }
+    let mut lines = vec!["The task was not added:".to_string()];
+    lines.extend(problems.iter().map(|p| format!("- {p}")));
+    lines.push("Correct it, or add it with --anyway \"REASON\".".to_string());
+    Err(lines.join("\n"))
+}
+
+/// Says what was wrong with a task that was added with a reason.
+fn says_anyway(problems: &[String]) {
+    for p in problems {
+        println!("Added anyway: {p}");
+    }
+}
+
+pub fn add(
+    file: &Path,
+    dir: &Path,
+    worker: Option<&str>,
+    priority: i64,
+    anyway: Option<&str>,
+) -> Result<(), String> {
     let place = Place::find()?;
+    let (contract, project) = read(file, dir, &place.conyard_home)?;
+    let problems = preparation(&contract, &project)?;
+    stops_add(&problems, anyway)?;
     let waiting = worker_waits(&place, worker)?;
     let mut queue = Queue::open(&place.conyard_home)?;
-    let (contract, project) = read(file, dir, &place.conyard_home)?;
     let key = serde_json::to_string(&contract).map_err(|e| e.to_string())?;
     let (id, new) = queue.add(&New {
         project: &project.root,
@@ -407,6 +450,7 @@ pub fn add(file: &Path, dir: &Path, worker: Option<&str>, priority: i64) -> Resu
     for line in missing_hints(&contract, &project.root, &project.config.tests) {
         println!("{line}");
     }
+    says_anyway(&problems);
     Ok(())
 }
 
@@ -439,11 +483,18 @@ fn add_and_look(queue: &mut Queue, new: &New) -> Result<(i64, bool, bool), Strin
 }
 
 /// `conyard add --issue`
-pub fn add_issue(number: u64, dir: &Path, worker: Option<&str>) -> Result<(), String> {
+pub fn add_issue(
+    number: u64,
+    dir: &Path,
+    worker: Option<&str>,
+    anyway: Option<&str>,
+) -> Result<(), String> {
     let place = Place::find()?;
-    let waiting = worker_waits(&place, worker)?;
     let project = run::open_enabled(dir, &place.conyard_home)?;
     let issue = publish::read_issue(&project.root, number)?;
+    let problems = preparation(&issue.contract, &project)?;
+    stops_add(&problems, anyway)?;
+    let waiting = worker_waits(&place, worker)?;
     let mut queue = Queue::open(&place.conyard_home)?;
     let (id, new, updated) = add_and_look(
         &mut queue,
@@ -467,6 +518,7 @@ pub fn add_issue(number: u64, dir: &Path, worker: Option<&str>) -> Result<(), St
     for line in missing_hints(&issue.contract, &project.root, &project.config.tests) {
         println!("{line}");
     }
+    says_anyway(&problems);
     Ok(())
 }
 

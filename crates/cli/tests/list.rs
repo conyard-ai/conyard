@@ -356,7 +356,11 @@ fn silent_setup(home: &Home) -> (PathBuf, PathBuf) {
     git(&["add", "-A"]);
     git(&["commit", "-q", "-m", "x"]);
     let task = home.0.path().join("task.toml");
-    fs::write(&task, "goal='g'\ndone_when='d'\nkind='code'\npaths=['a']\n").unwrap();
+    fs::write(
+        &task,
+        "goal='g'\ndone_when='a is new'\nkind='code'\npaths=['a']\n",
+    )
+    .unwrap();
     fs::create_dir_all(home.0.path().join("conyard")).unwrap();
     fs::write(
         home.0.path().join("conyard/settings.toml"),
@@ -465,7 +469,7 @@ fn add_issue_queues_a_task_for_a_silent_worker_and_refuses_unknown() {
     let (root, _) = silent_setup(&home);
     fake_issue(
         &home,
-        "```toml\ngoal='g'\ndone_when='d'\nkind='code'\npaths=['a']\n```\n",
+        "```toml\ngoal='g'\ndone_when='a is new'\nkind='code'\npaths=['a']\n```\n",
     );
     let root = root.to_str().unwrap();
     let call = |args: &[&str]| {

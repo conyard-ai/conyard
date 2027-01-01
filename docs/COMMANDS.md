@@ -104,6 +104,7 @@ A cancelled task or a rejected GitHub issue can be added again; it becomes queue
 `--project DIR` names the project (`.` by default).
 `--worker NAME` names the approved worker for this task.
 `--priority N` (or `-p`) puts 0 first and 3 last, with 2 as the default. It is only for a task file: an issue has its own priority.
+`--anyway "REASON"` adds the task even when its preparation has problems, and prints each one, for example `conyard add task.toml --anyway "a.rs is on another branch"`.
 ```sh
 conyard add task.toml -p 1
 ```
