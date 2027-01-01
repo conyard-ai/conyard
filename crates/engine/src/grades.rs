@@ -2,7 +2,10 @@
 //! Pure: it reads neither files nor task state, and runs no commands.
 //! A model's claim never raises a grade; only what Conyard recorded does.
 
-use crate::intake::{Contract, TaskKind};
+use crate::{
+    intake::{Contract, TaskKind},
+    queue::CodeReview,
+};
 use serde_json::Value;
 
 /// The areas of a proven result, in the order they are reported.
@@ -168,6 +171,33 @@ pub fn card(contract: &Contract, result: &Value) -> Option<Vec<Entry>> {
             ),
         ),
     ])
+}
+
+use std::borrow::Cow;
+
+/// Says what the code review did in the evidence of `Area::IndependentReview`,
+/// leaving its grade at `NotChecked`: the text of a model proves nothing.
+pub fn tell_review(entries: &mut [Entry], review: Option<CodeReview>) {
+    let words: Cow<'static, str> = match review {
+        None => return,
+        Some(CodeReview::Read(Some(0))) => {
+            "A model read the newest commit and found nothing. That proves nothing.".into()
+        }
+        Some(CodeReview::Read(Some(1))) => {
+            "A model read the newest commit and had 1 finding. Nobody proved it yet.".into()
+        }
+        Some(CodeReview::Read(Some(n))) => {
+            format!("A model read the newest commit and had {n} findings. Nobody proved them yet.")
+                .into()
+        }
+        Some(CodeReview::Read(None)) => "A model read only a part of the newest commit.".into(),
+        Some(CodeReview::Waiting) => "No model has read the newest commit yet.".into(),
+    };
+    for entry in entries {
+        if entry.area == Area::IndependentReview {
+            entry.evidence = words.to_string();
+        }
+    }
 }
 
 /// The worst grade of the checked areas, and how many areas were not checked.
@@ -451,5 +481,49 @@ mod tests {
             summary(&card(&c, &result(true, &[])).unwrap()),
             (Some(Grade::Weak), 3)
         );
+    }
+
+    #[test]
+    fn tell_review_changes_only_the_evidence_of_independent_review() {
+        let c = contract("kind='code'\n");
+        let before = card(&c, &result(true, &[])).unwrap();
+        let cases = [
+            (
+                Some(CodeReview::Read(Some(0))),
+                "A model read the newest commit and found nothing. That proves nothing.",
+            ),
+            (
+                Some(CodeReview::Read(Some(1))),
+                "A model read the newest commit and had 1 finding. Nobody proved it yet.",
+            ),
+            (
+                Some(CodeReview::Read(Some(2))),
+                "A model read the newest commit and had 2 findings. Nobody proved them yet.",
+            ),
+            (
+                Some(CodeReview::Read(None)),
+                "A model read only a part of the newest commit.",
+            ),
+            (
+                Some(CodeReview::Waiting),
+                "No model has read the newest commit yet.",
+            ),
+            (None, "No independent review of the change was recorded."),
+        ];
+        for (review, words) in cases {
+            let mut entries = before.clone();
+            tell_review(&mut entries, review);
+            assert_eq!(entries.len(), before.len());
+            for (got, old) in entries.iter().zip(&before) {
+                assert_eq!(got.area, old.area);
+                assert_eq!(got.grade, old.grade);
+                if got.area == Area::IndependentReview {
+                    assert_eq!(got.evidence, words);
+                    assert_eq!(got.grade, Grade::NotChecked);
+                } else {
+                    assert_eq!(got.evidence, old.evidence);
+                }
+            }
+        }
     }
 }
