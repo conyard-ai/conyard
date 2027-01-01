@@ -158,6 +158,8 @@ fn strip_head(line: &str) -> &str {
     let Some((step, rest)) = job.1.split_once('\t') else {
         return line;
     };
+    // GitHub puts a byte order mark before the first time of a log.
+    let rest = rest.strip_prefix('\u{feff}').unwrap_or(rest);
     let Some((time, text)) = rest.split_once(' ') else {
         return line;
     };
@@ -432,6 +434,21 @@ mod tests {
         assert_eq!(
             got.output,
             "running 2 tests\ntest keeps_bound ... FAILED\ntest stays_open ... ok\n##[error]Task failed"
+        );
+    }
+
+    #[test]
+    fn a_mark_before_the_first_time_goes_away_and_names_keep_their_file() {
+        let log = concat!(
+            "Job\tTest\t\u{feff}2027-01-01T13:36:02.4900287Z      Running tests/a.rs (target/a)\n",
+            "Job\tTest\t2027-01-01T13:36:02.4900287Z test bad ... FAILED\n",
+        );
+        let got = failure(log);
+        // The same names as in Conyard's own checks, so that both can be compared.
+        assert_eq!(got.failing, vec!["tests/a.rs: bad".to_string()]);
+        assert_eq!(
+            got.output,
+            "     Running tests/a.rs (target/a)\ntest bad ... FAILED"
         );
     }
 
