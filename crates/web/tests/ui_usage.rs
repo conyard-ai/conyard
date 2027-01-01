@@ -182,3 +182,97 @@ fn every_usage_class_in_the_template_has_a_rule() {
         );
     }
 }
+
+#[test]
+fn each_numbered_cell_names_its_column() {
+    let hour = vec![used(
+        "alpha",
+        Total {
+            requests: 3,
+            refused: 1,
+            tokens_in: Some(120),
+            tokens_out: Some(40),
+        },
+        Some(1.5),
+    )];
+    let html = render(usage::usage(&hour, &[], &[]));
+    let head = html
+        .split_once("<thead>")
+        .unwrap()
+        .1
+        .split_once("</thead>")
+        .unwrap()
+        .0;
+    let titles: Vec<&str> = head
+        .split("<th scope=\"col\">")
+        .skip(1)
+        .map(|s| s.split_once("</th>").unwrap().0)
+        .collect();
+    assert_eq!(
+        titles,
+        [
+            "Worker",
+            "Requests",
+            "Refused",
+            "Tokens in",
+            "Tokens out",
+            "Reported cost"
+        ]
+    );
+    let body = html
+        .split_once("<tbody>")
+        .unwrap()
+        .1
+        .split_once("</tbody>")
+        .unwrap()
+        .0;
+    let mut rows = 0;
+    for row in body.split("<tr>").skip(1) {
+        if !row.contains("<th scope=\"row\">") {
+            continue;
+        }
+        rows += 1;
+        let cells: Vec<&str> = row
+            .split("<td")
+            .skip(1)
+            .map(|s| s.split_once('>').unwrap().0)
+            .collect();
+        assert_eq!(cells.len(), titles.len() - 1);
+        for (cell, title) in cells.iter().zip(titles.iter().skip(1)) {
+            assert!(cell.contains(&format!("data-label=\"{title}\"")), "{cell}");
+        }
+    }
+    assert_eq!(rows, 1);
+}
+
+/// What stands between the braces of the narrow-screen rule, and nothing after it.
+fn narrow(styles: &str) -> &str {
+    let rest = styles.split_once("@media (max-width: 640px) {").unwrap().1;
+    let mut depth = 1;
+    let end = rest.find(|c| {
+        depth += i32::from(c == '{') - i32::from(c == '}');
+        depth == 0
+    });
+    &rest[..end.unwrap()]
+}
+
+#[test]
+fn usage_stacks_rows_on_narrow_screens() {
+    let styles = css(USAGE_CSS);
+    assert_eq!(styles.matches("@media (max-width: 640px)").count(), 1);
+    let block = narrow(&styles);
+    for need in [
+        "position: absolute",
+        "1px",
+        "display: block",
+        "min-width: 0",
+        "content: attr(data-label)",
+        "var(--muted)",
+        "overflow-wrap: anywhere",
+    ] {
+        assert!(
+            block.contains(need),
+            "{need} missing from narrow-screen block"
+        );
+    }
+}

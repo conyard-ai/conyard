@@ -162,3 +162,89 @@ fn archive_styles_use_only_theme_tokens() {
         assert!(css.contains(&format!(".{class}")), "no rule for {class}");
     }
 }
+
+#[test]
+fn each_labelled_cell_names_its_column() {
+    let html = view(&archive::archive(&fixture()));
+    let head = html
+        .split_once("<thead>")
+        .unwrap()
+        .1
+        .split_once("</thead>")
+        .unwrap()
+        .0;
+    let titles: Vec<&str> = head
+        .split("<th scope=\"col\">")
+        .skip(1)
+        .map(|s| s.split_once("</th>").unwrap().0)
+        .collect();
+    assert_eq!(
+        titles,
+        ["#", "Goal", "Area", "Worker", "Took", "State", "PR"]
+    );
+    let mut rows = 0;
+    for part in html.split("<tr class=\"archive-row\"").skip(1) {
+        let row = part.split_once("</tr>").unwrap().0;
+        rows += 1;
+        let cells: Vec<&str> = row
+            .split("<td")
+            .skip(1)
+            .map(|s| s.split_once('>').unwrap().0)
+            .collect();
+        assert_eq!(cells.len(), titles.len());
+        for (cell, title) in cells.iter().zip(&titles) {
+            if *title == "#" || *title == "Goal" {
+                assert!(!cell.contains("data-label"), "{cell}");
+            } else {
+                assert!(cell.contains(&format!("data-label=\"{title}\"")), "{cell}");
+            }
+        }
+    }
+    assert_eq!(rows, 4);
+}
+
+/// What stands between the braces of the narrow-screen rule, and nothing after it.
+fn narrow(styles: &str) -> &str {
+    let rest = styles.split_once("@media (max-width: 640px) {").unwrap().1;
+    let mut depth = 1;
+    let end = rest.find(|c| {
+        depth += i32::from(c == '{') - i32::from(c == '}');
+        depth == 0
+    });
+    &rest[..end.unwrap()]
+}
+
+#[test]
+fn archive_stacks_rows_on_narrow_screens() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let css = fs::read_to_string(dir.join("assets/archive.css")).unwrap();
+    assert_eq!(css.matches("@media (max-width: 640px)").count(), 1);
+    let block = narrow(&css);
+    for need in [
+        "position: absolute",
+        "1px",
+        "display: block",
+        "content: attr(data-label)",
+        "var(--muted)",
+        "overflow-wrap: anywhere",
+    ] {
+        assert!(
+            block.contains(need),
+            "{need} missing from narrow-screen block"
+        );
+    }
+    let page = fs::read_to_string(dir.join("assets/archive-page.css")).unwrap();
+    assert_eq!(page.matches("@media (max-width: 640px)").count(), 1);
+    let search = narrow(&page);
+    for need in [
+        ".archive-search",
+        "width: 100%",
+        "flex-wrap: wrap",
+        "min-width: 0",
+    ] {
+        assert!(
+            search.contains(need),
+            "{need} missing from narrow-screen block"
+        );
+    }
+}
