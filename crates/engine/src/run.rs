@@ -614,6 +614,7 @@ fn own<'a>(job: &Job<'a>) -> Result<(Own<'a>, PathBuf), String> {
         }),
         tools: RefCell::new(Box::new(desk)),
         check: Box::new(move || own::ask_check(&asked)),
+        looks: None,
         time_limit: job.worker.time_limit(),
         silence: job.worker.silence(),
         pauses: own::PAUSES.to_vec(),

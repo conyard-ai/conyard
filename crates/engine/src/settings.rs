@@ -32,7 +32,8 @@ pub struct Worker {
     #[serde(default)]
     pub direct: bool,
     /// Conyard's own agent does tasks with this model, instead of another agent program. A
-    /// trial: it is used only for tasks that name this worker.
+    /// trial: it is used only for tasks that name this worker. As a reviewer it can open files,
+    /// which a direct model cannot.
     #[serde(default)]
     pub own_agent: bool,
     /// For our own agent: letters of a conversation before old results of tools are left out.
@@ -114,6 +115,8 @@ pub struct Reviews {
     /// More parts than this are left unread, and the review says so.
     pub parts: usize,
     pub findings: usize,
+    /// How often our own agent may search or open a file for one part. Then it has to answer.
+    pub looks: usize,
     /// Longest answer of a model that is asked directly, with its thinking.
     pub answer_tokens: u32,
     /// Longest pause for a provider that asks to slow down. Then the review gives up.
@@ -128,6 +131,7 @@ impl Default for Reviews {
             small_part: 14_000,
             parts: 8,
             findings: 10,
+            looks: 20,
             answer_tokens: 4_000,
             wait_s: 90,
         }
