@@ -20,7 +20,6 @@ ALLOWED = {
     "engine::meter::window": "first step of #220",
     "engine::overview::tail": "unconnected (#806)",
     "engine::plan_use": "unconnected (#806)",
-    "engine::prepared": "first step of #500",
     "web::view::ideas": "unconnected (#806)",
     "web::view::steps": "unconnected (#806)",
     "web::view::theme": "unconnected (#806)",

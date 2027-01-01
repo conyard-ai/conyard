@@ -159,6 +159,9 @@ enum Command {
         /// 0 is the most urgent, 3 can wait
         #[arg(long, short, default_value_t = 2, value_parser = clap::value_parser!(i64).range(0..=3))]
         priority: i64,
+        /// Why the task is added even when its preparation has problems
+        #[arg(long, value_name = "REASON")]
+        anyway: Option<String>,
     },
     /// Work through the queue, most urgent first
     Work {
@@ -312,12 +315,24 @@ fn main() -> ExitCode {
             project,
             worker,
             priority,
-        } => match (task, issue) {
-            (Some(task), _) => work::add(&task, &project, worker.as_deref(), priority),
-            (None, Some(issue)) => work::add_issue(issue, &project, worker.as_deref()),
-            (None, None) => Err("name a task file or an issue".into()),
+            anyway,
+        } => {
+            let anyway = anyway.as_deref();
+            if anyway.is_some_and(|r| r.trim().is_empty()) {
+                Err("--anyway needs a reason".into())
+            } else {
+                match (task, issue) {
+                    (Some(task), _) => {
+                        work::add(&task, &project, worker.as_deref(), priority, anyway)
+                    }
+                    (None, Some(issue)) => {
+                        work::add_issue(issue, &project, worker.as_deref(), anyway)
+                    }
+                    (None, None) => Err("name a task file or an issue".into()),
+                }
+                .map(|()| true)
+            }
         }
-        .map(|()| true),
         Command::Work {
             watch,
             publish,
