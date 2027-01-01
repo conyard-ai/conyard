@@ -251,3 +251,40 @@ fn a_card_without_a_pull_request_stands_as_today() {
     assert!(!card.contains("check details"), "{card}");
     assert!(!card.contains("no checks on GitHub"), "{card}");
 }
+
+#[test]
+fn a_failed_card_keeps_its_worker_mark_and_its_reader() {
+    let worker = |name: &str, reviews_only: bool| overview::WorkerInfo {
+        name: name.into(),
+        local: true,
+        effort: "default".into(),
+        own_agent: true,
+        reviews_only,
+        state: "idle",
+        tasks: Vec::new(),
+    };
+    let mut card = ci_card(1, Ci::Failed(vec![failed("build", None)]));
+    card.worker = Some("writer".into());
+    card.read_by = Some("alice".into());
+    let mut data = of(vec![card]);
+    data.workers = vec![worker("writer", false), worker("alice", true)];
+    let all = board::board(&data);
+    let needs = all.columns.iter().find(|c| c.key == "needs").unwrap();
+    assert!(needs.cards[0].mark.is_some());
+    assert!(needs.cards[0].reader.is_some());
+}
+
+#[test]
+fn only_a_safe_link_leads_to_the_failed_check() {
+    for link in ["http://example.com/build", "javascript:alert(1)"] {
+        let data = of(vec![ci_card(
+            1,
+            Ci::Failed(vec![failed("build", Some(link))]),
+        )]);
+        let html = board::page(&data).unwrap();
+        let card = card_html(&html, 1);
+        assert!(card.contains("GitHub: build failed"), "{card}");
+        assert!(!card.contains("check details"), "{card}");
+        assert!(!card.contains(link), "{card}");
+    }
+}

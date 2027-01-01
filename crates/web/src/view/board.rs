@@ -84,7 +84,11 @@ pub fn board(data: &overview::Overview) -> Board {
             queue::State::NeedsYou => needs_you.push(view),
             queue::State::Review => match held {
                 Some(Held::Failed(words)) => {
-                    view = card::from_failed(c, words, failed_link(c));
+                    view = CardView {
+                        mark: view.mark,
+                        reader: view.reader,
+                        ..card::from_failed(c, words, failed_link(c))
+                    };
                     needs_you.push(view)
                 }
                 Some(Held::Waits(words)) => {
