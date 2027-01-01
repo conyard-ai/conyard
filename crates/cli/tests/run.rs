@@ -836,6 +836,84 @@ mod needs_lock {
         assert!(!list.contains("review"), "{list}");
     }
 
+    /// A task waits a minute before looking again; let it look now without sleeping.
+    fn clear_waits(s: &Setup) {
+        let db = s.dir.path().join("home/conyard.db");
+        let out = Command::new("python3")
+            .args([
+                "-c",
+                "import sqlite3, sys; db = sqlite3.connect(sys.argv[1]); \
+                 db.execute('UPDATE tasks SET not_before = NULL'); db.commit()",
+            ])
+            .arg(&db)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+    }
+
+    #[test]
+    fn a_broken_main_branch_holds_three_tasks_until_it_is_repaired() {
+        let s = Setup::new("fix");
+        s.write(
+            "project/tests/test_calc.py",
+            &OLD_TEST.replace("0), 0)", "0), 1)"),
+        );
+        s.commit();
+        s.enable();
+        for (i, goal) in ["first", "second", "third"].iter().enumerate() {
+            let file = format!("task{i}.toml");
+            s.write(&file, &BUG.replace("add adds", goal));
+            let out = s.conyard(&["add", &format!("../{file}")]);
+            assert!(out.status.success(), "{}", text(&out));
+        }
+
+        let out = text(&s.conyard(&["work"]));
+        assert!(!out.contains("is working"), "{out}");
+        let queue = Queue::open_read_only(&s.dir.path().join("home")).unwrap();
+        let all = queue.summaries().unwrap();
+        assert_eq!(all.len(), 3, "{all:?}");
+        assert!(all.iter().all(|t| t.state == State::Queued), "{all:?}");
+        assert!(!all.iter().any(|t| t.state == State::NeedsYou), "{all:?}");
+        assert_eq!(queue.all_broken().unwrap().len(), 1);
+        // Only the first task ran the checks. The others wait because of what it found.
+        let tries: usize = all
+            .iter()
+            .map(|t| queue.attempts(t.id).unwrap().len())
+            .sum();
+        assert_eq!(tries, 1);
+        let shown = text(&s.conyard(&["show", &all[0].id.to_string()]));
+        assert!(
+            shown.contains("the main branch fails its own checks"),
+            "{shown}"
+        );
+
+        s.write("project/tests/test_calc.py", OLD_TEST);
+        s.commit();
+
+        for _ in 0..3 {
+            clear_waits(&s);
+            let out = text(&s.conyard(&["work"]));
+            assert!(out.contains("VERIFIED"), "{out}");
+            let queue = Queue::open_read_only(&s.dir.path().join("home")).unwrap();
+            let review: Vec<i64> = queue
+                .summaries()
+                .unwrap()
+                .into_iter()
+                .filter(|t| t.state == State::Review)
+                .map(|t| t.id)
+                .collect();
+            assert_eq!(review.len(), 1, "{review:?}");
+            assert!(
+                s.conyard(&["reject", &review[0].to_string()])
+                    .status
+                    .success()
+            );
+        }
+        let queue = Queue::open_read_only(&s.dir.path().join("home")).unwrap();
+        let all = queue.summaries().unwrap();
+        assert!(all.iter().all(|t| t.state == State::Rejected), "{all:?}");
+    }
+
     #[test]
     fn killing_conyard_loses_nothing_and_leaves_no_processes() {
         let s = Setup::new("orphan_971");
