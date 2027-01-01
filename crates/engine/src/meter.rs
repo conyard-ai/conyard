@@ -76,6 +76,24 @@ fn reviews(conyard_home: &Path, from: i64) -> Vec<(String, PathBuf)> {
         .collect()
 }
 
+/// Who began the last reviews, newest first. A review that failed counts too.
+pub(crate) fn last_readers(conyard_home: &Path) -> Vec<String> {
+    let entries = fs::read_dir(conyard_home.join("runs"));
+    let mut all: Vec<_> = entries
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| (e.file_name().to_str()).is_some_and(|name| name.starts_with("review-")))
+        .filter_map(|e| {
+            let file = e.path().join(READER);
+            let at = fs::metadata(&file).and_then(|m| m.modified()).ok()?;
+            Some((at, fs::read_to_string(file).ok()?))
+        })
+        .collect();
+    all.sort_by(|a, b| b.cmp(a));
+    all.into_iter().map(|(_, name)| name).collect()
+}
+
 /// Reads one attempt's `events.jsonl`. A missing file counts as one unknown
 /// run and adds nothing to the known sums. Broken lines are skipped.
 fn read(dir: &Path, from: i64, to: i64) -> (usage::Total, Option<f64>, usize) {

@@ -19,7 +19,7 @@ use crate::{
 use serde::Deserialize;
 use serde_json::json;
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs::{self, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
@@ -122,9 +122,47 @@ pub fn run(
 
 /// The worker that may read now. Its switch, end date, rest and budget hold as for a task.
 fn reader<'a>(place: &'a Place, name: Option<&str>) -> Result<&'a Worker, String> {
-    place.reader(name, &|worker| {
-        work::may_start_now(place, &worker.name, unix_now()).and_then(|may| may)
-    })
+    let readers = &place.settings.reviews.readers;
+    // A wrong name is told at once, and not only when its turn comes.
+    for name in readers.keys() {
+        place.settings.approved(name)?;
+    }
+    let ask = |name: Option<&str>| {
+        place.reader(name, &|worker| {
+            work::may_start_now(place, &worker.name, unix_now()).and_then(|may| may)
+        })
+    };
+    let due = match name {
+        None => due(readers, &meter::last_readers(&place.conyard_home)),
+        Some(_) => vec![],
+    };
+    let mut why = None;
+    for name in due {
+        match ask(Some(name)) {
+            Ok(worker) => return Ok(worker),
+            // The others read meanwhile. Nobody else does, because the user chose these.
+            Err(first) => why = why.or(Some(first)),
+        }
+    }
+    why.map_or_else(|| ask(name), Err)
+}
+
+/// The reviewers by who is due, from who began the last reviews, newest first. Only so many
+/// of these count that one round of all shares is full with the next one.
+fn due<'a>(readers: &'a BTreeMap<String, u32>, last: &[String]) -> Vec<&'a str> {
+    let round: usize = readers.values().map(|share| *share as usize).sum();
+    let known = last.iter().filter(|name| readers.contains_key(*name));
+    let last: Vec<_> = known.take(round.saturating_sub(1)).collect();
+    let mut due: Vec<_> = readers
+        .iter()
+        .filter(|(_, share)| **share > 0)
+        .map(|(name, share)| {
+            let had = last.iter().filter(|n| **n == name).count();
+            (had as i64 - i64::from(*share), name.as_str())
+        })
+        .collect();
+    due.sort_unstable();
+    due.into_iter().map(|(_, name)| name).collect()
 }
 
 fn round(
@@ -928,6 +966,67 @@ mod tests {
         assert!(read().unwrap_err().contains("request budget"));
         queue.clear_budget_requests("mine").unwrap();
         assert_eq!(read().unwrap(), "mine");
+    }
+
+    #[test]
+    fn reviewers_take_turns_by_their_shares() {
+        let readers = BTreeMap::from([("big".into(), 4), ("small".into(), 1), ("no".into(), 0)]);
+        let mut last: Vec<String> = vec![];
+        for _ in 0..10 {
+            last.insert(0, due(&readers, &last)[0].into());
+            // Somebody who is not in the list changes nothing.
+            last.insert(0, "other".into());
+        }
+        last.retain(|n| n != "other");
+        last.reverse();
+        let round = ["big", "big", "big", "big", "small"];
+        assert_eq!(last, [round, round].concat());
+        // After a long time with only one, the other is due once and not many times.
+        let mut last = vec!["big".to_string(); 50];
+        assert_eq!(due(&readers, &last), ["small", "big"]);
+        last.insert(0, "small".into());
+        assert_eq!(due(&readers, &last)[0], "big");
+        assert!(due(&BTreeMap::new(), &last).is_empty());
+    }
+
+    #[test]
+    fn another_reviewer_reads_when_the_one_that_is_due_may_not() {
+        let home = tempfile::tempdir().unwrap();
+        let worker = |name: &str| {
+            format!("[[workers]]\nname='{name}'\ncli='opencode'\nmodel='a/{name}'\ndirect=true\n")
+        };
+        let settings = |readers: &str| {
+            let text = format!(
+                "[reviews.readers]\n{readers}\n{}{}",
+                worker("x"),
+                worker("y")
+            );
+            toml::from_str(&text).unwrap()
+        };
+        let mut place = Place {
+            home: home.path().into(),
+            conyard_home: home.path().into(),
+            settings: settings("x = 1\ny = 1"),
+        };
+        let queue = Queue::open(home.path()).unwrap();
+        let chosen = |place: &Place, name| reader(place, name).map(|w| w.name.clone());
+        assert_eq!(chosen(&place, None).unwrap(), "x");
+        // The folder of a review says whose turn it was, also when nothing was read.
+        let run = home.path().join("runs/review-7-1");
+        fs::create_dir_all(&run).unwrap();
+        fs::write(run.join(meter::READER), "x").unwrap();
+        assert_eq!(chosen(&place, None).unwrap(), "y");
+        assert_eq!(chosen(&place, Some("x")).unwrap(), "x");
+        queue.set_off("y", "costs").unwrap();
+        assert_eq!(chosen(&place, None).unwrap(), "x");
+        queue.set_off("x", "costs").unwrap();
+        assert!(chosen(&place, None).is_err());
+        place.settings = settings("x = 1\nz = 1");
+        assert!(
+            chosen(&place, None)
+                .unwrap_err()
+                .contains("z is not an approved worker")
+        );
     }
 
     #[test]

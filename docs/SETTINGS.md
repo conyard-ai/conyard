@@ -58,6 +58,7 @@ the key comes from `conyard key add`, never from this file.
 | Name | What it does | Default | Example |
 |---|---|---|---|
 | `part` | Letters of one change that a single reading holds. | 60 000 | `40000` |
+| `readers` | Reviewers that share the pull requests, each with its share. When the one that is due is off or at a limit, another one reads. `--worker` goes before it. | none, chosen as for a task | `{ first = 4, second = 1 }` |
 | `small_part` | The same for a model on your own machine and for a direct one. | 14 000 | `10000` |
 | `parts` | More parts than this are left unread, and the review says so. | 8 | `5` |
 | `findings` | Most findings that one review keeps. | 10 | `6` |
