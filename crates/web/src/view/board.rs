@@ -493,6 +493,7 @@ mod tests {
             code_review: None,
             reading: None,
             read_by: None,
+            ci: None,
         }
     }
 

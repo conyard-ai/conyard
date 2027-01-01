@@ -52,6 +52,7 @@ fn card(goal: &str) -> overview::Card {
         code_review: None,
         reading: None,
         read_by: None,
+        ci: None,
     }
 }
 
