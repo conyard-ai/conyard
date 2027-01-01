@@ -164,7 +164,8 @@ fn reader<'a>(place: &'a Place, name: Option<&str>) -> Result<&'a Worker, String
 /// of these count that one round of all shares is full with the next one.
 fn due<'a>(readers: &'a BTreeMap<String, u32>, last: &[String]) -> Vec<&'a str> {
     let round: usize = readers.values().map(|share| *share as usize).sum();
-    let known = last.iter().filter(|name| readers.contains_key(*name));
+    let has_share = |name: &&String| readers.get(*name).is_some_and(|share| *share > 0);
+    let known = last.iter().filter(has_share);
     let last: Vec<_> = known.take(round.saturating_sub(1)).collect();
     let mut due: Vec<_> = readers
         .iter()
@@ -1024,10 +1025,10 @@ mod tests {
         let mut last: Vec<String> = vec![];
         for _ in 0..10 {
             last.insert(0, due(&readers, &last)[0].into());
-            // Somebody who is not in the list changes nothing.
-            last.insert(0, "other".into());
+            // Somebody without a share changes nothing, in the list or not.
+            last.splice(0..0, ["other".into(), "no".into()]);
         }
-        last.retain(|n| n != "other");
+        last.retain(|n| n != "other" && n != "no");
         last.reverse();
         let round = ["big", "big", "big", "big", "small"];
         assert_eq!(last, [round, round].concat());
