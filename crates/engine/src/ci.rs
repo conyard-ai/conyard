@@ -75,7 +75,14 @@ fn field<'a>(entry: &'a Value, name: &str) -> Option<&'a str> {
 fn verdict(entry: &Value) -> Verdict {
     let conclusion = field(entry, "conclusion");
     let state = field(entry, "state");
-    if matches!(
+    // First, because a check that runs again may still carry its old conclusion.
+    if entry
+        .get("status")
+        .is_some_and(|s| s.as_str() != Some("COMPLETED"))
+        || matches!(state, Some("PENDING" | "EXPECTED"))
+    {
+        Verdict::Running
+    } else if matches!(
         conclusion,
         Some("FAILURE" | "TIMED_OUT" | "STARTUP_FAILURE" | "ACTION_REQUIRED")
     ) || matches!(state, Some("FAILURE" | "ERROR"))
@@ -85,12 +92,6 @@ fn verdict(entry: &Value) -> Verdict {
         || state == Some("SUCCESS")
     {
         Verdict::Passed
-    } else if entry
-        .get("status")
-        .is_some_and(|s| s.as_str() != Some("COMPLETED"))
-        || matches!(state, Some("PENDING" | "EXPECTED"))
-    {
-        Verdict::Running
     } else {
         Verdict::Unknown
     }
@@ -108,7 +109,9 @@ fn clean_name(entry: &Value) -> String {
 
 fn clean_link(entry: &Value) -> Option<String> {
     let link = field(entry, "detailsUrl").or_else(|| field(entry, "targetUrl"))?;
-    (link.starts_with("https://") && link.chars().count() <= 500).then(|| link.to_string())
+    // A browser drops line breaks inside an address, which could change where it leads.
+    let plain = !link.chars().any(|c| c.is_control() || c.is_whitespace());
+    (link.starts_with("https://") && plain && link.chars().count() <= 500).then(|| link.to_string())
 }
 
 #[cfg(test)]
@@ -264,5 +267,25 @@ mod tests {
         let ci = Ci::Failed(vec![check("build", Some("https://example.com/build"))]);
         let json = serde_json::to_string(&ci).unwrap();
         assert_eq!(serde_json::from_str::<Ci>(&json).unwrap(), ci);
+    }
+
+    #[test]
+    fn a_check_that_runs_again_has_no_old_result() {
+        for old in ["SUCCESS", "FAILURE"] {
+            for status in ["QUEUED", "IN_PROGRESS"] {
+                let again = serde_json::json!([{"name": "a", "status": status, "conclusion": old}]);
+                assert_eq!(read(&again), Ci::Running, "{status} {old}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_link_with_a_line_break_is_left_out() {
+        let link = "https://github.com\n.example.com/";
+        let failed = serde_json::json!([{"name": "a", "status": "COMPLETED", "conclusion": "FAILURE", "detailsUrl": link}]);
+        let Ci::Failed(checks) = read(&failed) else {
+            panic!("it failed")
+        };
+        assert_eq!(checks[0].link, None);
     }
 }
