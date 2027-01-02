@@ -20,6 +20,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+pub mod at_work;
 mod ci;
 pub mod joined;
 pub mod repairs;
@@ -39,7 +40,7 @@ const CLAIM_TRIES: usize = 3;
 const ANYWAY_MAX: usize = 500;
 
 /// One step per version. Never change a step that was released; add a new one.
-pub(crate) const MIGRATIONS: [&str; 18] = [
+pub(crate) const MIGRATIONS: [&str; 19] = [
     "
 CREATE TABLE projects (
     id INTEGER PRIMARY KEY,
@@ -209,6 +210,16 @@ CREATE TABLE publications (
     ",
     "
     ALTER TABLE worker_limits ADD COLUMN on_since INTEGER;
+    ",
+    "
+    CREATE TABLE at_work (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, who TEXT NOT NULL,
+        kind TEXT NOT NULL, subject TEXT NOT NULL,
+        started_at INTEGER NOT NULL, pid INTEGER NOT NULL,
+        pid_started TEXT NOT NULL, step TEXT NOT NULL,
+        step_at INTEGER NOT NULL, ended_at INTEGER, end_reason TEXT
+    );
+    CREATE INDEX at_work_open ON at_work (ended_at, started_at, id);
     ",
 ];
 

@@ -20,6 +20,7 @@ ALLOWED = {
     "engine::meter::window": "first step of #220",
     "engine::overview::tail": "unconnected (#806)",
     "engine::plan_use": "unconnected (#806)",
+    "engine::queue::at_work": "first step of #1033",
     "engine::queue::joined": "only methods of Queue, used by publish.rs",
     "web::view::ideas": "unconnected (#806)",
     "web::view::steps": "unconnected (#806)",
