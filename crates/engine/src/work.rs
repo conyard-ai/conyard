@@ -2679,14 +2679,18 @@ mod tests {
         assert_eq!(retries.borrow()[&id].next, start + Duration::from_secs(6));
 
         // Busy leaves the entry alone.
+        let mut busy = 0;
         pass_with(
             &mut f.queue,
-            start + FIRST_WAIT,
+            start + Duration::from_secs(6),
             &mut retries.borrow_mut(),
             &mut lines.borrow_mut(),
-            |_, _| Ok(publish::Published::Busy),
+            |_, _| {
+                busy += 1;
+                Ok(publish::Published::Busy)
+            },
         );
-        assert_eq!(tries.get(), 2, "Busy does not try again");
+        assert_eq!(busy, 1);
         assert_eq!(retries.borrow()[&id].next, start + Duration::from_secs(6));
 
         // A success forgets the entry, so the next failure waits only FIRST_WAIT.
