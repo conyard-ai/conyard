@@ -81,8 +81,8 @@ impl GitHub {
         publish::tool("gh", &words, &self.dir).map(Some)
     }
 
-    /// Whether a check with the same name failed on `commit` in the repository of a failed
-    /// check's job link. `None` when the link is unknown or the answer says nothing conclusive
+    /// Whether the newest run of a check with the same name failed on `commit` in the repository
+    /// of a failed check's job link. `None` when the link is unknown or the answer says nothing conclusive
     /// about that check on that commit.
     pub fn failed_on(&self, link: &str, check: &str, commit: &str) -> Result<Option<bool>, String> {
         let Some((repo, _)) = job_of(link) else {
@@ -93,7 +93,9 @@ impl GitHub {
                 "the commit {commit:?} is not 40 hexadecimal characters"
             ));
         }
-        let path = format!("repos/{repo}/commits/{commit}/check-runs?per_page=100");
+        // Only the newest run of each check: a failure that passed when it was repeated was
+        // chance, and says nothing against the commit.
+        let path = format!("repos/{repo}/commits/{commit}/check-runs?filter=latest&per_page=100");
         let found = publish::tool("gh", &["api", &path], &self.dir)?;
         said_about(&found, check)
     }
