@@ -194,9 +194,9 @@ impl Verifier<'_> {
             flags.push(format!("the checks had to update {path}"));
         }
         if self.contract.bug
-            && let Some(reason) = self.bug_not_proven(&changes, &new_tests)?
+            && let Some((reason, output)) = self.bug_not_proven(&changes, &new_tests)?
         {
-            return no(reason);
+            return Ok(Verdict::Rejected(reason, output));
         }
         // Names are needed to tell the new tests apart. For a bug fix it is proven above.
         let mut without_change = None;
@@ -359,9 +359,10 @@ impl Verifier<'_> {
         &self,
         changes: &[Change],
         new_tests: &[&String],
-    ) -> Result<Option<String>, String> {
+    ) -> Result<Option<(String, String)>, String> {
         if new_tests.is_empty() {
-            return Ok(Some("a bug fix needs a new test, and none ran".into()));
+            let reason = "a bug fix needs a new test, and none ran";
+            return Ok(Some((reason.into(), String::new())));
         }
         let tests = globs(&self.config.tests)?;
         let (result, old) = (self.ws.fresh(Some(&self.patch()))?, self.ws.fresh(None)?);
@@ -378,14 +379,11 @@ impl Verifier<'_> {
             copied += 1;
         }
         if copied == 0 {
-            return Ok(Some(
-                "the new test must be in a test file of its own".into(),
-            ));
+            let reason = "the new test must be in a test file of its own";
+            return Ok(Some((reason.into(), String::new())));
         }
         let report = self.check(&old, "old-code")?;
-        Ok((!catches(&report, new_tests)).then(|| {
-            "the new test also passes on the old code, so it does not show the bug".into()
-        }))
+        Ok(bug_not_shown(&report, new_tests))
     }
 
     /// Runs the new tests on the old code. Unlike for a bug fix, tests that stand in the
@@ -586,6 +584,40 @@ fn random() -> Result<String, String> {
         .and_then(|mut f| f.read_exact(&mut bytes))
         .map_err(|e| format!("cannot make a random name: {e}"))?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Why the new tests do not show the bug on the old code, and the output that helps to repair
+/// them. Only a test that really ran there and failed shows it.
+fn bug_not_shown(report: &Report, new_tests: &[&String]) -> Option<(String, String)> {
+    match WithoutChange::of(report, new_tests) {
+        WithoutChange::Fail if !report.passed => None,
+        WithoutChange::CannotRun => {
+            let mut reason = "the new test did not run on the old code, so it does not show the \
+                              bug; test through what was there before the repair"
+                .to_string();
+            // Without any result the tests were not even built.
+            if report.tests.is_empty()
+                && let Some(error) = first_error(&report.output)
+            {
+                reason += &format!("; the old code does not build with it: {error}");
+            }
+            Some((reason, report.brief(6000)))
+        }
+        _ => Some((
+            "the new test also passes on the old code, so it does not show the bug".into(),
+            String::new(),
+        )),
+    }
+}
+
+/// The first line of an output that is an error, cut to what fits in a reason: it starts with
+/// the word, or names a kind of error such as `ImportError: `. Names and warnings do not count.
+fn first_error(output: &str) -> Option<String> {
+    let line = output.lines().map(str::trim).find(|l| {
+        let l = l.to_lowercase();
+        l.starts_with("error") || (l.contains("error: ") && !l.starts_with("warning"))
+    })?;
+    Some(line.chars().filter(|c| !c.is_control()).take(200).collect())
 }
 
 /// True when the checks fail and at least one new test no longer passes.
@@ -865,5 +897,49 @@ mod tests {
     fn missing_new_test_catches() {
         let new = "test_new".to_string();
         assert!(catches(&report(false, &[]), &[&new]));
+    }
+
+    #[test]
+    fn only_a_test_that_ran_and_failed_on_the_old_code_shows_the_bug() {
+        let new = "test_new".to_string();
+        let why = |passed, tests: &[(&str, Status)]| {
+            bug_not_shown(&report(passed, tests), &[&new]).map(|(reason, _)| reason)
+        };
+        assert_eq!(why(false, &[("test_new", Status::Fail)]), None);
+        let passes = why(false, &[("test_new", Status::Pass)]).unwrap();
+        assert!(passes.contains("also passes on the old code"), "{passes}");
+        for tests in [
+            &[("test_old", Status::Pass)][..],
+            &[("test_new", Status::Skip)],
+            &[("test_new", Status::Unknown)],
+        ] {
+            let reason = why(false, tests).unwrap();
+            assert!(
+                reason.contains("did not run on the old code"),
+                "{tests:?}: {reason}"
+            );
+            assert!(!reason.contains("build"), "{tests:?}: {reason}");
+        }
+    }
+
+    #[test]
+    fn one_new_test_that_failed_on_the_old_code_is_enough() {
+        let (a, b) = ("test_a".to_string(), "test_b".to_string());
+        let old = report(false, &[("test_b", Status::Fail)]);
+        assert_eq!(bug_not_shown(&old, &[&a, &b]), None);
+    }
+
+    #[test]
+    fn old_code_that_does_not_build_with_the_test_says_so() {
+        let new = "test_new".to_string();
+        let mut old = report(false, &[]);
+        old.output =
+            "   Compiling thiserror v1\nwarning: unused `last_error`\nerror[E0425]: cannot find function `add_all`\n --> a\n".into();
+        let (reason, _) = bug_not_shown(&old, &[&new]).unwrap();
+        assert!(
+            reason
+                .ends_with("does not build with it: error[E0425]: cannot find function `add_all`"),
+            "{reason}"
+        );
     }
 }

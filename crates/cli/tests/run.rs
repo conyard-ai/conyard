@@ -432,6 +432,7 @@ mod needs_lock {
             ("delete_test", 1, "tests/test_calc.py is an existing test"),
             ("no_test", 1, "a bug fix needs a new test"),
             ("empty_test", 1, "also passes on the old code"),
+            ("new_name", 1, "did not run on the old code"),
             ("link", 1, "links to a place outside"),
             ("git_trap", 1, "it created git data"),
             ("big", 1, "the limit is 400"),

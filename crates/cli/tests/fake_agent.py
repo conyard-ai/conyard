@@ -194,6 +194,10 @@ elif behaviour == "no_test":
     fix(test=None)
 elif behaviour == "empty_test":
     fix(TEST.replace("self.assertEqual(add(2, 3), 5)", "pass"))
+elif behaviour == "new_name":
+    # The new test needs a function that only the change brings.
+    fix(TEST.replace("import add", "import total").replace("add(2, 3)", "total(2, 3)"))
+    write("calc.py", GOOD + "\n\ntotal = add\n")
 elif behaviour == "link":
     fix()
     os.symlink("/etc/passwd", "tests/test_link.py")
