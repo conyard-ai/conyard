@@ -237,6 +237,30 @@ impl Queue {
         self.set(worker, "budget_tokens", Value::Null)
     }
 
+    /// How many different tasks of `worker` failed in a row from `since` on.
+    /// A `needs_you` or a failed repair (`review` with `data`) on an ended attempt is a
+    /// failure; a proven result (`review` with empty `data`) starts the count again.
+    pub fn failed_in_a_row(&self, worker: &str, since: i64) -> Result<u64, String> {
+        check_name(worker)?;
+        let count: i64 = self
+            .db
+            .query_row(
+                "SELECT COUNT(DISTINCT e.task_id)
+                 FROM events e JOIN attempts a ON a.id = e.attempt_id
+                 WHERE a.worker = ?1 AND a.state = 'ended' AND e.at >= ?2
+                   AND e.id > COALESCE((SELECT MAX(p.id) FROM events p
+                       JOIN attempts pa ON pa.id = p.attempt_id
+                       WHERE pa.worker = ?1 AND pa.state = 'ended'
+                         AND p.kind = 'review' AND p.data = ''), 0)
+                   AND (e.kind = 'needs_you'
+                        OR (e.kind = 'review' AND e.data <> ''))",
+                params![worker, since],
+                |r| r.get(0),
+            )
+            .map_err(text)?;
+        Ok(count as u64)
+    }
+
     /// Changes one column of one worker's limits; clearing never creates a row.
     fn set(&self, worker: &str, column: &'static str, value: Value) -> Result<(), String> {
         check_name(worker)?;
@@ -614,5 +638,97 @@ mod tests {
             used_in_meter(&conyard_home, "nobody", now).unwrap(),
             used(0, Some(0), Some(0))
         );
+    }
+
+    // Writes one ended (or otherwise) attempt and one event for a task, using SQL.
+    fn log(q: &Queue, task: &str, worker: &str, state: &str, at: i64, kind: &str, data: &str) {
+        q.db.execute(
+            "INSERT OR IGNORE INTO projects (id, path) VALUES (1, '/p')",
+            [],
+        )
+        .unwrap();
+        q.db.execute(
+            "INSERT OR IGNORE INTO tasks (project_id, source, source_key,
+                     contract_json, worker, state, priority, created_at)
+                 VALUES (1, 'test', ?1, '{}', ?2, 'queued', 0, ?3)",
+            rusqlite::params![task, worker, at],
+        )
+        .unwrap();
+        q.db.execute(
+            "INSERT INTO attempts (task_id, n, worker, base_sha, state, lease_token,
+                     lease_until, owner_pid, owner_started, started_at)
+                 SELECT id, (SELECT COUNT(*) FROM attempts WHERE task_id = id) + 1,
+                        ?2, 'sha', ?3, 't', 0, 1, 'x', ?4
+                 FROM tasks WHERE source_key = ?1",
+            rusqlite::params![task, worker, state, at],
+        )
+        .unwrap();
+        q.db.execute(
+            "INSERT INTO events (task_id, attempt_id, at, kind, data)
+                 SELECT t.id, (SELECT MAX(id) FROM attempts WHERE task_id = t.id),
+                        ?2, ?3, ?4 FROM tasks t WHERE t.source_key = ?1",
+            rusqlite::params![task, at, kind, data],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn three_failed_tasks_in_a_row_give_three() {
+        let (_home, q) = open();
+        for task in ["a", "b", "c"] {
+            log(&q, task, "w", "ended", 100, "needs_you", "checks failed");
+        }
+        assert_eq!(q.failed_in_a_row("w", 100).unwrap(), 3);
+        assert_eq!(q.failed_in_a_row("nobody", 100).unwrap(), 0);
+        for name in ["", "   "] {
+            assert!(q.failed_in_a_row(name, 100).is_err());
+        }
+    }
+
+    #[test]
+    fn a_proven_result_starts_the_count_again() {
+        let (_home, q) = open();
+        log(&q, "a", "w", "ended", 100, "needs_you", "bad");
+        log(&q, "b", "w", "ended", 110, "review", "");
+        log(&q, "c", "w", "ended", 120, "needs_you", "bad");
+        log(&q, "d", "w", "ended", 130, "needs_you", "bad");
+        assert_eq!(q.failed_in_a_row("w", 100).unwrap(), 2);
+        assert_eq!(q.failed_in_a_row("w", 115).unwrap(), 2);
+    }
+
+    #[test]
+    fn a_failed_repair_counts() {
+        let (_home, q) = open();
+        log(&q, "a", "w", "ended", 100, "review", "checks still fail");
+        assert_eq!(q.failed_in_a_row("w", 100).unwrap(), 1);
+    }
+
+    #[test]
+    fn the_same_task_failing_twice_counts_once() {
+        let (_home, q) = open();
+        log(&q, "a", "w", "ended", 100, "needs_you", "bad");
+        log(&q, "b", "w", "ended", 110, "needs_you", "bad");
+        log(&q, "a", "w", "ended", 120, "review", "still bad");
+        assert_eq!(q.failed_in_a_row("w", 100).unwrap(), 2);
+    }
+
+    #[test]
+    fn pauses_interruptions_other_workers_and_old_failures_do_not_count() {
+        let (_home, q) = open();
+        log(&q, "old", "w", "ended", 90, "needs_you", "bad");
+        log(&q, "paused", "w", "ended", 100, "queued", "");
+        log(&q, "postponed", "w", "ended", 101, "postponed", "wait");
+        log(&q, "limited", "w", "ended", 102, "limited", "resting");
+        log(&q, "cut", "w", "interrupted", 103, "needs_you", "bad");
+        log(&q, "else", "other", "ended", 104, "needs_you", "bad");
+        q.db.execute(
+            "INSERT INTO events (task_id, attempt_id, at, kind, data)
+                 VALUES (1, NULL, 105, 'needs_you', 'bad')",
+            [],
+        )
+        .unwrap();
+        log(&q, "a", "w", "ended", 110, "needs_you", "bad");
+        log(&q, "b", "w", "ended", 120, "needs_you", "bad");
+        assert_eq!(q.failed_in_a_row("w", 100).unwrap(), 2);
     }
 }
