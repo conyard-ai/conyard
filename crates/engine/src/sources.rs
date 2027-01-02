@@ -2,10 +2,7 @@
 
 use crate::{intake::Contract, publish};
 use serde_json::Value;
-use std::{
-    collections::BTreeSet,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 const GITHUB: &str = "github";
 
@@ -177,44 +174,37 @@ fn digits(s: &str) -> bool {
 enum Next {
     /// The job ran only once so far.
     Repeat,
-    /// The job ran again, and another link says how that ended.
+    /// A newer attempt lists this job again, and that link says how things stand.
     Newer,
     /// The job ran again, and this is its newest run, so its failure counts.
     Counts,
 }
 
 /// Decides from GitHub's answer about the job and from the jobs of all attempts of its run, each
-/// as `attempt start name`. A new attempt lists every job again, and one that did not run again keeps
-/// its old start. So a job ran as often as it has different starts.
+/// as `attempt start name`. A new attempt lists every job again, and one that did not run again
+/// keeps its old start. So the attempt in which a start appears first is the one that ran it.
 fn next_step(found: &str, all: &str) -> Result<Next, String> {
     let text = |v: &Value| v.as_str().map(str::to_string);
-    let (name, began) = (
+    let (name, start) = (
         field(found, "name", text)?,
         field(found, "started_at", text)?,
     );
-    let (mut attempts, mut starts) = (BTreeSet::new(), BTreeSet::new());
-    for line in all.lines() {
-        let mut parts = line.splitn(3, ' ');
-        if let (Some(attempt), Some(start), Some(this)) = (parts.next(), parts.next(), parts.next())
-            && this == name
-        {
-            if !attempts.insert(attempt) {
-                return Err(format!("two jobs of one run are called {name:?}"));
-            }
-            starts.insert(start);
-        }
-    }
-    if !starts.contains(began.as_str()) {
+    let attempt = field(found, "run_attempt", Value::as_u64)?;
+    let attempts = |same: &dyn Fn(&str) -> bool| -> Vec<u64> {
+        let lines = all.lines().filter_map(|line| line.split_once(' '));
+        let lines = lines.filter(|(_, job)| same(job));
+        lines.filter_map(|(n, _)| n.parse().ok()).collect()
+    };
+    let this = format!("{start} {name}");
+    let Some(ran) = attempts(&|job| job == this).into_iter().min() else {
         return Err(format!("GitHub does not list the job {name:?}"));
-    }
-    // Times like 2027-01-02T13:36:02Z, so their order is the one of the letters. A job that
-    // still waits has `null`, which comes after all of them.
-    Ok(if starts.len() == 1 {
-        Next::Repeat
-    } else if starts.last() == Some(&began.as_str()) {
-        Next::Counts
-    } else {
+    };
+    Ok(if attempts(&|_| true).into_iter().any(|n| n > attempt) {
         Next::Newer
+    } else if ran == 1 {
+        Next::Repeat
+    } else {
+        Next::Counts
     })
 }
 
@@ -449,38 +439,45 @@ mod tests {
 
     #[test]
     fn a_failed_job_is_repeated_once_and_then_counts() {
-        let next = |start: &str, all: &[&str]| {
-            let job = format!(r#"{{"name": "test (linux)", "started_at": "{start}"}}"#);
+        let next = |attempt: u8, start: &str, all: &[&str]| {
+            let job = format!(
+                r#"{{"name": "test (linux)", "started_at": "{start}", "run_attempt": {attempt}}}"#
+            );
             next_step(&job, &all.join("\n"))
         };
-        let (first, second) = ("2027-01-02T09:00:04Z", "2027-01-02T10:00:04Z");
-        let job = |attempt: u8, start: &str| format!("{attempt} {start} test (linux)");
-        let (one, two) = (job(1, first), job(2, second));
-        let lint = "2 2027-01-02T10:00:05Z lint";
-        assert_eq!(next(first, &[&one]), Ok(Next::Repeat));
-        assert_eq!(next(first, &[&one, lint, &two]), Ok(Next::Newer));
-        assert_eq!(next(second, &[&one, lint, &two]), Ok(Next::Counts));
+        let one = "1 09:00 test (linux)";
+        let two = "2 10:00 test (linux)";
+        let lint = "2 10:01 lint";
+        assert_eq!(next(1, "09:00", &[one]), Ok(Next::Repeat));
+        assert_eq!(next(1, "09:00", &[one, lint, two]), Ok(Next::Newer));
+        assert_eq!(next(2, "10:00", &[one, lint, two]), Ok(Next::Counts));
         // A person repeated only `lint`, before or after: this job is listed again each time.
-        assert_eq!(next(first, &[&one, lint, &job(2, first)]), Ok(Next::Repeat));
-        let third = job(3, second);
-        assert_eq!(next(second, &[&one, &two, &third]), Ok(Next::Counts));
-        // Its second run still waits for a machine.
-        assert_eq!(next(first, &[&one, &job(2, "null")]), Ok(Next::Newer));
+        let copy = "2 09:00 test (linux)";
+        assert_eq!(next(2, "09:00", &[one, lint, copy]), Ok(Next::Repeat));
+        let copy = "3 10:00 test (linux)";
+        assert_eq!(next(3, "10:00", &[one, two, copy]), Ok(Next::Counts));
+        // Two jobs of the run have the same name.
+        let other = "1 09:05 test (linux)";
+        assert_eq!(next(1, "09:00", &[one, other]), Ok(Next::Repeat));
+        let copy = "2 09:05 test (linux)";
+        assert_eq!(next(2, "10:00", &[one, other, two, copy]), Ok(Next::Counts));
+        assert_eq!(next(2, "09:05", &[one, other, two, copy]), Ok(Next::Repeat));
     }
 
     #[test]
-    fn an_answer_that_is_not_clear_repeats_nothing() {
-        let job = r#"{"name": "test", "started_at": "2027-01-02T09:00:04Z"}"#;
-        let one = "1 2027-01-02T09:00:04Z test";
-        let twice = format!("{one}\n1 2027-01-02T09:00:09Z test");
+    fn an_answer_that_is_not_complete_repeats_nothing() {
+        let job = r#"{"name": "test", "started_at": "09:00", "run_attempt": 1}"#;
         for (job, all) in [
-            ("", one),
-            (r#"{"name": "test"}"#, one),
-            (r#"{"started_at": "2027-01-02T09:00:04Z"}"#, one),
+            ("", "1 09:00 test"),
+            (r#"{"name": "test", "run_attempt": 1}"#, "1 09:00 test"),
+            (
+                r#"{"started_at": "09:00", "run_attempt": 1}"#,
+                "1 09:00 test",
+            ),
+            (r#"{"name": "test", "started_at": "09:00"}"#, "1 09:00 test"),
             (job, ""),
-            (job, "1 2027-01-02T09:00:04Z other"),
-            (job, "1 2027-01-02T09:00:09Z test"),
-            (job, twice.as_str()),
+            (job, "1 09:00 other"),
+            (job, "1 09:05 test"),
         ] {
             assert!(next_step(job, all).is_err(), "{job} {all}");
         }
