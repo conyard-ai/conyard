@@ -657,7 +657,7 @@ mod tests {
         q.db.execute(
             "INSERT INTO attempts (task_id, n, worker, base_sha, state, lease_token,
                      lease_until, owner_pid, owner_started, started_at)
-                 SELECT id, (SELECT COUNT(*) FROM attempts WHERE task_id = id) + 1,
+                 SELECT id, (SELECT COUNT(*) FROM attempts WHERE task_id = tasks.id) + 1,
                         ?2, 'sha', ?3, 't', 0, 1, 'x', ?4
                  FROM tasks WHERE source_key = ?1",
             rusqlite::params![task, worker, state, at],
