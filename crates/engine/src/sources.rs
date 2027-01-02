@@ -34,7 +34,7 @@ pub struct Found {
 pub enum Repeat {
     /// It runs again now, or did so since this link was made. The newest link says how it ended.
     Started,
-    /// This link is to the newest job of a run that was repeated, so the failure counts.
+    /// This link is to the second run of the job, so its failure counts.
     Already,
 }
 
@@ -81,33 +81,33 @@ impl GitHub {
         publish::tool("gh", &words, &self.dir).map(Some)
     }
 
-    /// Runs the failed jobs of a GitHub Actions run once more, unless that already happened.
-    /// A job keeps its number and its attempt for good. A repeat lists every job of the run again
-    /// with a new number, also one that did not run again. So a job that is missing among the
-    /// newest has a newer entry, and the next look at the pull request brings that link.
-    // shortcut: when a person repeats only one of several failed jobs, the others count as
-    // repeated too. Compare the start of the job with that of the run when this matters.
+    /// Runs the failed jobs of a GitHub Actions run once more, unless this job already did.
     pub fn repeat_once(&self, link: &str) -> Result<Option<Repeat>, String> {
         let Some((repo, job)) = job_of(link) else {
             return Ok(None);
         };
-        let path = format!("repos/{repo}/actions/jobs/{job}");
-        let found = publish::tool("gh", &["api", &path], &self.dir)?;
-        let (run, attempt) = (number(&found, "run_id")?, number(&found, "run_attempt")?);
-        let run = run.to_string();
-        let path = format!("repos/{repo}/actions/runs/{run}/jobs?filter=latest&per_page=100");
-        // One number in each line, from all pages. An answer without jobs is an error of `gh`.
-        let words = ["api", "--paginate", &path, "--jq", ".jobs[].id"];
+        let ask = |path: &str| publish::tool("gh", &["api", path], &self.dir);
+        let found = ask(&format!("repos/{repo}/actions/jobs/{job}"))?;
+        let run = format!(
+            "repos/{repo}/actions/runs/{}",
+            field(&found, "run_id", Value::as_u64)?
+        );
+        let began = ask(&run)?;
+        let path = format!("{run}/jobs?filter=latest&per_page=100");
+        // One job in each line, from all pages. An answer without jobs is an error of `gh`.
+        let line = ".jobs[] | \"\\(.id) \\(.started_at) \\(.name)\"";
+        let words = ["api", "--paginate", &path, "--jq", line];
         let newest = publish::tool("gh", &words, &self.dir)?;
-        if !newest.lines().any(|id| id.trim() == job) {
-            return Ok(Some(Repeat::Started));
+        let next = next_step(&job, &found, &began, &newest)?;
+        if next == Next::Repeat {
+            let run = run.rsplit('/').next().unwrap_or_default();
+            let words = ["run", "rerun", run, "--repo", &repo, "--failed"];
+            publish::tool("gh", &words, &self.dir)?;
         }
-        if attempt > 1 {
-            return Ok(Some(Repeat::Already));
-        }
-        let words = ["run", "rerun", &run, "--repo", &repo, "--failed"];
-        publish::tool("gh", &words, &self.dir)?;
-        Ok(Some(Repeat::Started))
+        Ok(Some(match next {
+            Next::Counts => Repeat::Already,
+            Next::Repeat | Next::Newer => Repeat::Started,
+        }))
     }
 
     /// One call of `gh issue list` with the extra words and the limit.
@@ -174,14 +174,51 @@ fn digits(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// A whole number of at least 1 in GitHub's answer about a job or a run.
-fn number(json: &str, name: &str) -> Result<u64, String> {
+/// What a link to a failed job asks for.
+#[derive(Debug, PartialEq, Eq)]
+enum Next {
+    /// The job ran only once so far.
+    Repeat,
+    /// The job ran again, and another link says how that ended.
+    Newer,
+    /// This is the second run of the job, so its failure counts.
+    Counts,
+}
+
+/// Decides from GitHub's answers about the job, its run and the newest jobs of that run, each
+/// as `id start name`. A new attempt lists every job again with a new number. One that did not
+/// run again keeps its old start, so it began before the attempt did.
+fn next_step(job: &str, found: &str, run: &str, newest: &str) -> Result<Next, String> {
+    let text = |v: &Value| v.as_str().map(str::to_string);
+    let name = field(found, "name", text)?;
+    let began = field(run, "run_started_at", text)?;
+    if field(run, "run_attempt", Value::as_u64)? == 1 {
+        return Ok(Next::Repeat);
+    }
+    let (id, start) = newest
+        .lines()
+        .filter_map(|line| {
+            let (id, rest) = line.split_once(' ')?;
+            let (start, this) = rest.split_once(' ')?;
+            (this == name).then_some((id, start))
+        })
+        .next()
+        .ok_or_else(|| format!("GitHub does not list the job {name:?} any more"))?;
+    // Both are times like 2027-01-02T13:36:02Z, so their order is the one of the letters.
+    Ok(if start < began.as_str() {
+        Next::Repeat
+    } else if id == job {
+        Next::Counts
+    } else {
+        Next::Newer
+    })
+}
+
+/// One field of GitHub's answer about a job or a run.
+fn field<T>(json: &str, name: &str, read: impl Fn(&Value) -> Option<T>) -> Result<T, String> {
     let v: Value =
         serde_json::from_str(json).map_err(|_| "GitHub's answer is not readable".to_string())?;
-    match v[name].as_u64() {
-        Some(n) if n >= 1 => Ok(n),
-        _ => Err(format!("GitHub's answer has no {name}")),
-    }
+    read(&v[name]).ok_or_else(|| format!("GitHub's answer has no {name}"))
 }
 
 /// A GitHub owner or repository name: letters, digits, `-`, `_` and `.`, not starting with `-`.
@@ -407,26 +444,37 @@ mod tests {
     }
 
     #[test]
-    fn number_reads_a_whole_number() {
-        assert_eq!(number(r#"{"run_attempt": 1}"#, "run_attempt"), Ok(1));
-        assert_eq!(number(r#"{"run_attempt": 2}"#, "run_attempt"), Ok(2));
+    fn a_failed_job_is_repeated_once_and_then_counts() {
+        let job = r#"{"name": "test (linux)", "run_id": 1}"#;
+        let run =
+            |n: u64| format!(r#"{{"run_attempt": {n}, "run_started_at": "2027-01-02T10:00:00Z"}}"#);
+        let newest = "7 2027-01-02T10:00:05Z lint\n8 2027-01-02T10:00:04Z test (linux)\n";
+        let next = |id: &str, n: u64, newest: &str| next_step(id, job, &run(n), newest);
+        assert_eq!(next("8", 1, newest), Ok(Next::Repeat));
+        assert_eq!(next("3", 2, newest), Ok(Next::Newer), "the link is old");
+        assert_eq!(next("8", 2, newest), Ok(Next::Counts));
+        // A person repeated only `lint`: this job has a new number, but never ran again.
+        let only_lint = "7 2027-01-02T10:00:05Z lint\n8 2027-01-02T09:00:04Z test (linux)\n";
+        for id in ["3", "8"] {
+            assert_eq!(next(id, 2, only_lint), Ok(Next::Repeat), "{id}");
+        }
     }
 
     #[test]
-    fn number_refuses_a_missing_or_bad_one() {
-        for json in [
-            r#"{"run_attempt": 0}"#,
-            r#"{"id": 456}"#,
-            r#"{"run_attempt": "1"}"#,
-            r#"{"run_attempt": 1.5}"#,
-            r#"{"run_attempt": -1}"#,
-            "",
-            "{",
-            "{}",
+    fn an_answer_that_is_not_complete_repeats_nothing() {
+        let job = r#"{"name": "test"}"#;
+        let run = r#"{"run_attempt": 2, "run_started_at": "2027-01-02T10:00:00Z"}"#;
+        for (job, run, newest) in [
+            ("", run, "8 2027-01-02T10:00:04Z test"),
+            ("{}", run, "8 2027-01-02T10:00:04Z test"),
+            (job, "{}", "8 2027-01-02T10:00:04Z test"),
+            (job, r#"{"run_attempt": "1", "run_started_at": "x"}"#, ""),
+            (job, run, ""),
+            (job, run, "8 2027-01-02T10:00:04Z other"),
         ] {
             assert!(
-                number(json, "run_attempt").is_err(),
-                "unexpected attempt for {json:?}"
+                next_step("8", job, run, newest).is_err(),
+                "{job} {run} {newest}"
             );
         }
     }
