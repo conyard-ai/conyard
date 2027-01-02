@@ -73,6 +73,13 @@ the key comes from `conyard key add`, never from this file.
 | `checks_at_once` | Checks of all tasks running at the same moment on this computer. | a quarter of the processors, at least 1 | `2` |
 | `results_waiting` | Results of one project that may wait for review, with or without a pull request. From this number on its queued tasks hold, until enough are merged or closed. A worker reads it when it starts, so start your workers again after a change; the board shows the new number at once. | `5` | `10` |
 
+### `[repairs]`
+
+| Name | What it does | Default | Example |
+|---|---|---|---|
+| `projects` | Folders of the projects where a failed check on GitHub sends the result back to its worker. The check runs once more first, and nothing starts when it fails on the main branch too or when GitHub gives no clear answer. | none, so it is off | `["/home/me/project"]` |
+| `rounds` | Repairs of one pull request. After that you are asked. More than 5 counts as 5, and 0 switches it off. | `2` | `1` |
+
 ### `[board]`
 
 | Name | What it does | Default | Example |
