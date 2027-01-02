@@ -1146,6 +1146,17 @@ esac
     }
 
     #[test]
+    fn a_repair_cannot_take_out_a_test_of_the_earlier_change() {
+        let (_s, _, before, q) = repaired("go_on_less");
+        let why = q.task(1).unwrap().reason.unwrap();
+        assert!(
+            why.contains("test_new") && why.contains("disappeared"),
+            "{why}"
+        );
+        assert_eq!(q.patch(1).unwrap().unwrap(), before);
+    }
+
+    #[test]
     fn a_closed_issue_is_asked_about_before_the_agent_starts_and_only_once() {
         let s = Setup::new("fix");
         s.enable();

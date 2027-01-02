@@ -115,9 +115,12 @@ elif behaviour == "repair":
 elif behaviour.startswith("go_on"):
     with open("calc.py") as f:
         assert "a + b" in f.read(), "the earlier change is missing"
-    assert os.path.exists("tests/test_new.py") and "failed on GitHub: ci/test" in args[-1]
+    assert os.path.exists("tests/test_new.py")
+    assert ("tests of the earlier change changed" if resumed else "failed on GitHub: ci/test") in args[-1]
     if behaviour == "go_on":
         write("calc.py", GOOD + "\n\ndef double(a):\n    return add(a, a)\n")
+    elif behaviour == "go_on_less":
+        write("tests/test_new.py", TEST.replace("test_new", "test_other"))
 elif behaviour == "review":
     assert "BEGIN" in args[-1] and "a + b" in args[-1]
     found = [{"file": "calc.py", "line": 2, "problem": "wrong for @everyone", "example": "add(1, 2) gives 4"},
