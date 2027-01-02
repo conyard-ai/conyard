@@ -94,9 +94,22 @@ impl GitHub {
             ));
         }
         // With `latest`, GitHub leaves out every run that was repeated. So each workflow has
-        // one entry for a name, and two entries are checks of two workflows.
-        let path = format!("repos/{repo}/commits/{commit}/check-runs?filter=latest&per_page=100");
-        let found = publish::tool("gh", &["api", &path], &self.dir)?;
+        // one entry for the name, and two entries are checks of two workflows.
+        let path = format!("repos/{repo}/commits/{commit}/check-runs");
+        let name = format!("check_name={check}");
+        let words = [
+            "api",
+            "-X",
+            "GET",
+            &path,
+            "-f",
+            "filter=latest",
+            "-f",
+            "per_page=100",
+            "-f",
+            &name,
+        ];
+        let found = publish::tool("gh", &words, &self.dir)?;
         said_about(&found, check)
     }
 
