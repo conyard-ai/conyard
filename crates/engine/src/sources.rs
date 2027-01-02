@@ -94,9 +94,22 @@ impl GitHub {
             ));
         }
         // With `latest`, GitHub leaves out every run that was repeated. So each workflow has
-        // one entry for a name, and two entries are checks of two workflows.
-        let path = format!("repos/{repo}/commits/{commit}/check-runs?filter=latest&per_page=100");
-        let found = publish::tool("gh", &["api", &path], &self.dir)?;
+        // one entry for the name, and two entries are checks of two workflows.
+        let path = format!("repos/{repo}/commits/{commit}/check-runs");
+        let name = format!("check_name={check}");
+        let words = [
+            "api",
+            "-X",
+            "GET",
+            &path,
+            "-f",
+            "filter=latest",
+            "-f",
+            "per_page=100",
+            "-f",
+            &name,
+        ];
+        let found = publish::tool("gh", &words, &self.dir)?;
         said_about(&found, check)
     }
 
@@ -190,11 +203,9 @@ fn digits(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// A full git object name: 40 lowercase hexadecimal characters.
+/// A full git object name.
 fn commit_sha(s: &str) -> bool {
-    s.len() == 40
-        && s.bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// What GitHub's `check-runs` answer says about the checks with this name. They can belong to
@@ -648,9 +659,10 @@ mod tests {
         let source = GitHub::new(Path::new("no-such-folder-for-conyard-tests"));
         let good = "0123456789".repeat(4);
         assert!(commit_sha(&good) && commit_sha(&good.replace('9', "f")));
+        assert!(commit_sha(&good.replace('9', "F")));
         let (short, long) = (&good[1..], format!("{good}0"));
-        let (upper, other) = (good.replace('9', "A"), good.replace('9', "g"));
-        for commit in ["", short, &long, &upper, &other] {
+        let other = good.replace('9', "g");
+        for commit in ["", short, &long, &other] {
             let err = source.failed_on(LINK, "test", commit).unwrap_err();
             assert!(err.contains("commit"), "{commit}: {err}");
         }
