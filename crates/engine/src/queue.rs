@@ -803,12 +803,13 @@ impl Queue {
     }
 
     /// Adds a task, or returns the existing one with the same source. True when new.
-    /// A known task that was cancelled, or that was rejected on github, comes back:
-    /// the same transaction stores the new contract, worker and priority, sets the
-    /// state to queued, clears the reason, deletes its old publication and records
-    /// an event, and returns the same id with true. A cancelled or rejected github
-    /// issue records `updated` before `added` when its contract changed, and only
-    /// `added` when it did not. A github issue that is queued or
+    /// A known task that was cancelled, or that was rejected on github, comes back
+    /// without its earlier repairs or publication: the same transaction stores the new
+    /// contract, worker and priority, sets the state to queued, clears the reason,
+    /// deletes its old publication and repairs, and records an event, and returns
+    /// the same id with true. The `repair` events stay, so the history still shows
+    /// the earlier repairs. A cancelled or rejected github issue records `updated`
+    /// before `added` when its contract changed, and only `added` when it did not. A github issue that is queued or
     /// proposed and has no attempt yet, or that is in needs_you even when it has
     /// attempts, takes the new contract, worker and priority when one of them
     /// differs and records an `updated` event, staying in its state; a worker that
@@ -858,6 +859,8 @@ impl Queue {
                 // The old branch and pull request belong to the previous attempt.
                 tx.execute("DELETE FROM publications WHERE task_id = ?1", [id])
                     .map_err(text)?;
+                // A task added again starts without its earlier repairs, but keeps its events.
+                repairs::forget(&tx, id)?;
                 if new.source == "github" && contract != old_contract {
                     event(&tx, id, None, "updated", new.source)?;
                 }

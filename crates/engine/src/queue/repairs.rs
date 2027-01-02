@@ -154,6 +154,17 @@ pub(super) fn has_repair(tx: &Transaction, id: i64) -> Result<bool, String> {
     .map_err(text)
 }
 
+/// Deletes the repairs of a task that is added again. Its `repair` events stay, so the history
+/// still shows them. Does nothing in a database older than `SINCE`.
+pub(super) fn forget(tx: &Transaction, id: i64) -> Result<(), String> {
+    if version(tx)? < SINCE {
+        return Ok(());
+    }
+    tx.execute("DELETE FROM repairs WHERE task_id = ?1", [id])
+        .map_err(text)?;
+    Ok(())
+}
+
 fn tail(long: &str, most: usize) -> String {
     let skip = long.chars().count().saturating_sub(most);
     long.chars().skip(skip).collect()
@@ -662,5 +673,130 @@ mod tests {
         q.finish(&c, &ending(State::NeedsYou, "checks still fail"))
             .unwrap();
         assert_eq!(q.task(id).unwrap().state, State::Review);
+    }
+
+    fn add_from(q: &mut Queue, key: &str, source: &str) -> (i64, bool) {
+        let contract =
+            Contract::parse("goal='g'\ndone_when='d'\nkind='code'\npaths=['a']").unwrap();
+        let new = New {
+            project: Path::new("/p"),
+            source,
+            source_key: key,
+            contract: &contract,
+            worker: None,
+            priority: 0,
+        };
+        q.add(&new).unwrap()
+    }
+
+    fn has(q: &mut Queue, id: i64) -> bool {
+        let tx = q.db.transaction().unwrap();
+        let found = has_repair(&tx, id).unwrap();
+        tx.commit().unwrap();
+        found
+    }
+
+    fn republish(q: &mut Queue, id: i64, commit: &str) {
+        to_review(q, id);
+        q.reserve(id, "b", commit).unwrap();
+        q.record_pull_request(id, &format!("https://github.com/o/r/pull/{id}"))
+            .unwrap();
+    }
+
+    #[test]
+    fn adding_a_cancelled_task_again_starts_without_its_earlier_repair() {
+        let (_home, mut q) = open();
+        let id = published(&mut q, "p", "c");
+        assert_eq!(
+            q.start_repair(id, "c", &proof("ci"), 3),
+            Ok(Repair::Started(1))
+        );
+        assert!(has(&mut q, id));
+        assert!(q.repair(id).unwrap().is_some());
+        q.decide(id, State::Cancelled, None).unwrap();
+
+        assert_eq!(add_from(&mut q, "p", "test"), (id, true));
+        assert!(!has(&mut q, id));
+        assert_eq!(q.repair(id).unwrap(), None);
+        assert_eq!(count(&q), 0);
+        assert!(q.events(id).unwrap().iter().any(|e| e.1 == "repair"));
+
+        // The same commit can be repaired again once there is a new publication.
+        republish(&mut q, id, "c");
+        assert_eq!(
+            q.start_repair(id, "c", &proof("ci"), 1),
+            Ok(Repair::Started(1))
+        );
+        assert!(has(&mut q, id));
+    }
+
+    #[test]
+    fn adding_a_rejected_github_task_again_starts_without_its_earlier_repair() {
+        let (_home, mut q) = open();
+        let id = add_from(&mut q, "10", "github").0;
+        republish(&mut q, id, "c");
+        assert_eq!(
+            q.start_repair(id, "c", &proof("ci"), 3),
+            Ok(Repair::Started(1))
+        );
+        assert!(has(&mut q, id));
+        // A failed repair goes back to review, where the user can reject the task.
+        let c = claim_to_checking(&mut q, id);
+        q.finish(&c, &ending(State::NeedsYou, "checks still fail"))
+            .unwrap();
+        q.decide(id, State::Rejected, Some("wrong approach"))
+            .unwrap();
+
+        assert_eq!(add_from(&mut q, "10", "github"), (id, true));
+        assert!(!has(&mut q, id));
+        assert_eq!(q.repair(id).unwrap(), None);
+        assert_eq!(count(&q), 0);
+        assert!(q.events(id).unwrap().iter().any(|e| e.1 == "repair"));
+
+        republish(&mut q, id, "c");
+        assert_eq!(
+            q.start_repair(id, "c", &proof("ci"), 1),
+            Ok(Repair::Started(1))
+        );
+        assert!(has(&mut q, id));
+    }
+
+    #[test]
+    fn adding_a_cancelled_task_again_leaves_another_tasks_repair() {
+        let (_home, mut q) = open();
+        let first = published(&mut q, "first", "c");
+        let other = published(&mut q, "other", "c2");
+        q.start_repair(first, "c", &proof("ci"), 3).unwrap();
+        q.start_repair(other, "c2", &proof("ci"), 3).unwrap();
+
+        q.decide(first, State::Cancelled, None).unwrap();
+        assert_eq!(add_from(&mut q, "first", "test"), (first, true));
+
+        assert!(!has(&mut q, first));
+        assert!(has(&mut q, other));
+        assert!(q.repair(other).unwrap().is_some());
+        assert_eq!(count(&q), 1);
+    }
+
+    #[test]
+    fn adding_a_task_again_without_cancelling_or_rejecting_keeps_its_repair() {
+        let (_home, mut q) = open();
+        let id = published(&mut q, "p", "c");
+        q.start_repair(id, "c", &proof("ci"), 3).unwrap();
+        assert_eq!(add_from(&mut q, "p", "test"), (id, false));
+        assert!(has(&mut q, id));
+        assert!(q.repair(id).unwrap().is_some());
+
+        let issue = add_from(&mut q, "10", "github").0;
+        republish(&mut q, issue, "g");
+        q.start_repair(issue, "g", &proof("ci"), 3).unwrap();
+        let c = claim_to_checking(&mut q, issue);
+        q.finish(&c, &ending(State::NeedsYou, "checks still fail"))
+            .unwrap();
+        let events = q.events(issue).unwrap();
+        assert_eq!(add_from(&mut q, "10", "github"), (issue, false));
+        assert_eq!(q.events(issue).unwrap(), events);
+        assert!(has(&mut q, issue));
+        assert!(q.repair(issue).unwrap().is_some());
     }
 }
