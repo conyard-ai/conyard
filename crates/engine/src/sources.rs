@@ -174,7 +174,7 @@ fn digits(s: &str) -> bool {
 enum Next {
     /// The job ran only once so far.
     Repeat,
-    /// A newer attempt lists this job again, and that link says how things stand.
+    /// The job ran again since this link was made, and another link says how that ended.
     Newer,
     /// The job ran again, and this is its newest run, so its failure counts.
     Counts,
@@ -182,24 +182,23 @@ enum Next {
 
 /// Decides from GitHub's answer about the job and from the jobs of all attempts of its run, each
 /// as `attempt start name`. A new attempt lists every job again, and one that did not run again
-/// keeps its old start. So the attempt in which a start appears first is the one that ran it.
+/// keeps its old start. So the first attempt with this start ran the job, and when the newest
+/// attempt has it no more, the job ran again since.
 fn next_step(found: &str, all: &str) -> Result<Next, String> {
     let text = |v: &Value| v.as_str().map(str::to_string);
-    let (name, start) = (
-        field(found, "name", text)?,
-        field(found, "started_at", text)?,
-    );
-    let attempt = field(found, "run_attempt", Value::as_u64)?;
-    let attempts = |same: &dyn Fn(&str) -> bool| -> Vec<u64> {
-        let lines = all.lines().filter_map(|line| line.split_once(' '));
-        let lines = lines.filter(|(_, job)| same(job));
-        lines.filter_map(|(n, _)| n.parse().ok()).collect()
-    };
-    let this = format!("{start} {name}");
-    let Some(ran) = attempts(&|job| job == this).into_iter().min() else {
+    let name = field(found, "name", text)?;
+    let this = format!("{} {name}", field(found, "started_at", text)?);
+    let jobs: Vec<(u64, &str)> = all
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .filter_map(|(attempt, job)| Some((attempt.parse().ok()?, job)))
+        .collect();
+    let newest = jobs.iter().map(|(attempt, _)| *attempt).max();
+    let listed = || jobs.iter().filter(|(_, job)| *job == this).map(|j| j.0);
+    let Some(ran) = listed().min() else {
         return Err(format!("GitHub does not list the job {name:?}"));
     };
-    Ok(if attempts(&|_| true).into_iter().any(|n| n > attempt) {
+    Ok(if listed().max() != newest {
         Next::Newer
     } else if ran == 1 {
         Next::Repeat
@@ -439,42 +438,36 @@ mod tests {
 
     #[test]
     fn a_failed_job_is_repeated_once_and_then_counts() {
-        let next = |attempt: u8, start: &str, all: &[&str]| {
-            let job = format!(
-                r#"{{"name": "test (linux)", "started_at": "{start}", "run_attempt": {attempt}}}"#
-            );
+        let next = |start: &str, all: &[&str]| {
+            let job = format!(r#"{{"name": "test (linux)", "started_at": "{start}"}}"#);
             next_step(&job, &all.join("\n"))
         };
         let one = "1 09:00 test (linux)";
         let two = "2 10:00 test (linux)";
         let lint = "2 10:01 lint";
-        assert_eq!(next(1, "09:00", &[one]), Ok(Next::Repeat));
-        assert_eq!(next(1, "09:00", &[one, lint, two]), Ok(Next::Newer));
-        assert_eq!(next(2, "10:00", &[one, lint, two]), Ok(Next::Counts));
+        assert_eq!(next("09:00", &[one]), Ok(Next::Repeat));
+        assert_eq!(next("09:00", &[one, lint, two]), Ok(Next::Newer));
+        assert_eq!(next("10:00", &[one, lint, two]), Ok(Next::Counts));
         // A person repeated only `lint`, before or after: this job is listed again each time.
         let copy = "2 09:00 test (linux)";
-        assert_eq!(next(2, "09:00", &[one, lint, copy]), Ok(Next::Repeat));
+        assert_eq!(next("09:00", &[one, lint, copy]), Ok(Next::Repeat));
         let copy = "3 10:00 test (linux)";
-        assert_eq!(next(3, "10:00", &[one, two, copy]), Ok(Next::Counts));
+        assert_eq!(next("10:00", &[one, two, copy]), Ok(Next::Counts));
         // Two jobs of the run have the same name.
         let other = "1 09:05 test (linux)";
-        assert_eq!(next(1, "09:00", &[one, other]), Ok(Next::Repeat));
+        assert_eq!(next("09:00", &[one, other]), Ok(Next::Repeat));
         let copy = "2 09:05 test (linux)";
-        assert_eq!(next(2, "10:00", &[one, other, two, copy]), Ok(Next::Counts));
-        assert_eq!(next(2, "09:05", &[one, other, two, copy]), Ok(Next::Repeat));
+        assert_eq!(next("10:00", &[one, other, two, copy]), Ok(Next::Counts));
+        assert_eq!(next("09:05", &[one, other, two, copy]), Ok(Next::Repeat));
     }
 
     #[test]
     fn an_answer_that_is_not_complete_repeats_nothing() {
-        let job = r#"{"name": "test", "started_at": "09:00", "run_attempt": 1}"#;
+        let job = r#"{"name": "test", "started_at": "09:00"}"#;
         for (job, all) in [
             ("", "1 09:00 test"),
-            (r#"{"name": "test", "run_attempt": 1}"#, "1 09:00 test"),
-            (
-                r#"{"started_at": "09:00", "run_attempt": 1}"#,
-                "1 09:00 test",
-            ),
-            (r#"{"name": "test", "started_at": "09:00"}"#, "1 09:00 test"),
+            (r#"{"name": "test"}"#, "1 09:00 test"),
+            (r#"{"started_at": "09:00"}"#, "1 09:00 test"),
             (job, ""),
             (job, "1 09:00 other"),
             (job, "1 09:05 test"),
