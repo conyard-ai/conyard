@@ -802,7 +802,8 @@ fn publish_proven(
 ) -> Result<(), String> {
     for task in queue.tasks()? {
         let open = queue.publication(task.id)?.is_some_and(|p| p.url.is_some());
-        if task.state != State::Review || open {
+        // A proven repair still has to reach the pull request that is open already.
+        if task.state != State::Review || (open && queue.repaired(task.id)?.is_none()) {
             retries.remove(&task.id);
             continue;
         }
@@ -825,10 +826,12 @@ fn publish_proven(
                 let (wait, fresh) = retry.backoff.error(&why);
                 retry.next = now + wait;
                 if fresh {
-                    say(&format!(
-                        "Task {} is proven, but has no pull request: {why}\n",
-                        task.id
-                    ));
+                    let what = if open {
+                        "its repair is not in its pull request yet"
+                    } else {
+                        "has no pull request"
+                    };
+                    say(&format!("Task {} is proven, but {what}: {why}\n", task.id));
                 }
             }
         }
@@ -2793,6 +2796,51 @@ mod tests {
             lines[1].contains(&format!("Task {second} waits for your review: pr-{second}")),
             "{lines:?}"
         );
+    }
+
+    #[test]
+    fn a_proven_repair_is_published_although_its_pull_request_is_open() {
+        let mut f = Fixture::new();
+        let id = proven(&mut f, "t");
+        f.queue.reserve(id, "b", "c1").unwrap();
+        f.queue.record_pull_request(id, "https://x/1").unwrap();
+        let published = |f: &mut Fixture| {
+            let (mut asked, mut lines) = (0, Vec::new());
+            let mut retries = HashMap::new();
+            let now = Instant::now();
+            pass_with(&mut f.queue, now, &mut retries, &mut lines, |_, _| {
+                asked += 1;
+                Err("offline".into())
+            });
+            (asked, lines)
+        };
+        assert_eq!(published(&mut f).0, 0, "it has its pull request");
+        let proof = crate::queue::repairs::Proof {
+            check: "test".into(),
+            link: None,
+            failing: vec![],
+            output: String::new(),
+        };
+        f.queue.start_repair(id, "c1", &proof, 2).unwrap();
+        let c = f.claim(id);
+        f.queue.step(&c, State::Checking).unwrap();
+        let end = Ending {
+            state: State::Review,
+            reason: None,
+            session: None,
+            patch: None,
+            tokens_in: 0,
+            tokens_out: 0,
+        };
+        f.queue.finish(&c, &end).unwrap();
+        let (asked, lines) = published(&mut f);
+        assert_eq!(asked, 1);
+        assert!(
+            lines[0].contains("its repair is not in its pull request yet"),
+            "{lines:?}"
+        );
+        f.queue.record_repaired(id, "c1", "c2").unwrap();
+        assert_eq!(published(&mut f).0, 0);
     }
 
     #[test]

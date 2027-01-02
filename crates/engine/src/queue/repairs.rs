@@ -167,6 +167,56 @@ impl Queue {
             .map_err(|e| format!("a kept repair is not readable: {e}"))?;
         Ok(Some((round, commit, proof)))
     }
+
+    /// The commit that a proven repair goes on top of, until its new commit is recorded. None
+    /// also after a failed repair: its `review` event has a reason.
+    pub fn repaired(&self, id: i64) -> Result<Option<String>, String> {
+        if version(&self.db)? < SINCE {
+            return Ok(None);
+        }
+        // Compared with our own last commit and not with the newest one of the pull request: a
+        // look at GitHub may already have seen the new commit before it is recorded here.
+        self.db
+            .query_row(
+                "SELECT r.commit_sha FROM repairs r
+                 JOIN publications p ON p.task_id = r.task_id AND p.commit_sha = r.commit_sha
+                 WHERE r.task_id = ?1 AND p.pr_url IS NOT NULL
+                   AND (SELECT MAX(id) FROM events WHERE task_id = ?1 AND kind = 'review'
+                          AND attempt_id IS NOT NULL AND data = '')
+                     > (SELECT MAX(id) FROM events WHERE task_id = ?1 AND kind = 'repair')
+                 ORDER BY r.id DESC LIMIT 1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(text)
+    }
+
+    /// Records a proven repair as the newest commit of the pull request, in one write
+    /// transaction. Refuses without a change when the newest commit is neither `old` nor `new`.
+    pub fn record_repaired(&mut self, id: i64, old: &str, new: &str) -> Result<(), String> {
+        let tx = self.write()?;
+        let newest: Option<String> = tx
+            .query_row(
+                "SELECT COALESCE(newest_commit, commit_sha) FROM publications
+                 WHERE task_id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(text)?;
+        // A look at GitHub may have seen the new commit first.
+        if newest.as_deref() != Some(old) && newest.as_deref() != Some(new) {
+            return Err(format!("commit {old} is not newest for {id}"));
+        }
+        tx.execute(
+            "UPDATE publications SET commit_sha = ?1, newest_commit = ?1 WHERE task_id = ?2",
+            params![new, id],
+        )
+        .map_err(text)?;
+        event(&tx, id, None, "repaired", new)?;
+        tx.commit().map_err(text)
+    }
 }
 
 /// Whether this task was sent back to work once. It then has a pull request and a proven patch.
@@ -827,5 +877,78 @@ mod tests {
         assert_eq!(q.events(issue).unwrap(), events);
         assert!(has(&mut q, issue));
         assert!(q.repair(issue).unwrap().is_some());
+    }
+
+    #[test]
+    fn repaired_waits_for_a_proven_repair_and_not_a_failed_one() {
+        let (_home, mut q) = open();
+        let id = real_published(&mut q, "p", "c");
+        // The review of the first result is older than any repair.
+        assert_eq!(q.repaired(id), Ok(None));
+
+        q.start_repair(id, "c", &proof("ci/test"), 3).unwrap();
+        assert_eq!(q.repaired(id), Ok(None));
+
+        let c = claim_to_checking(&mut q, id);
+        q.finish(&c, &ending(State::NeedsYou, "checks still fail"))
+            .unwrap();
+        assert_eq!(q.repaired(id), Ok(None), "a failed repair is not proven");
+        assert_eq!(q.repair(id).unwrap().unwrap().1, "c");
+
+        q.record_repaired(id, "c", "d").unwrap();
+        q.start_repair(id, "d", &proof("ci/test"), 3).unwrap();
+        assert_eq!(q.repaired(id), Ok(None));
+
+        let c = claim_to_checking(&mut q, id);
+        q.finish(
+            &c,
+            &Ending {
+                state: State::Review,
+                reason: None,
+                session: None,
+                patch: None,
+                tokens_in: 1,
+                tokens_out: 2,
+            },
+        )
+        .unwrap();
+        assert_eq!(q.repaired(id), Ok(Some("d".into())));
+        assert_eq!(q.repair(id).unwrap().unwrap().1, "d");
+
+        q.record_repaired(id, "d", "e").unwrap();
+        assert_eq!(q.repaired(id), Ok(None), "the repair is recorded");
+    }
+
+    #[test]
+    fn record_repaired_needs_the_newest_commit() {
+        let (_home, mut q) = open();
+        let id = published(&mut q, "p", "c");
+        let before = q.events(id).unwrap();
+        assert_eq!(
+            q.record_repaired(id, "wrong", "d"),
+            Err(format!("commit wrong is not newest for {id}"))
+        );
+        assert_eq!(q.events(id).unwrap(), before);
+        let sha: String =
+            q.db.query_row(
+                "SELECT COALESCE(newest_commit, commit_sha) FROM publications WHERE task_id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(sha, "c");
+
+        q.record_repaired(id, "c", "d").unwrap();
+        let (commit, newest): (String, String) =
+            q.db.query_row(
+                "SELECT commit_sha, newest_commit FROM publications WHERE task_id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((commit.as_str(), newest.as_str()), ("d", "d"));
+        let last = q.events(id).unwrap().pop().unwrap();
+        assert_eq!((last.1.as_str(), last.2.as_str()), ("repaired", "d"));
+        assert!(q.record_repaired(id, "c", "e").is_err());
     }
 }

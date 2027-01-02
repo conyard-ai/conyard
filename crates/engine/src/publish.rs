@@ -219,11 +219,17 @@ fn publish_with(
                     }
                 }
             }
-            let commit = commit(place, queue, id, root, &title)?;
+            let commit = commit(place, queue, id, root, &title, None)?;
             queue.reserve(id, &branch(queue, id, &title)?, &commit)?
         }
     };
     if let Some(url) = place_kept.url {
+        // A proven repair becomes one more commit on the branch that is there already.
+        if let Some(old) = queue.repaired(id)? {
+            let made = commit(place, queue, id, root, &title, Some(&old))?;
+            let new = push_repair(root, &place_kept.branch, &old, made)?;
+            queue.record_repaired(id, &old, &new)?;
+        }
         return Ok(Published::Url(url));
     }
     // 2. Push. The same commit to the same branch changes nothing the second time.
@@ -280,6 +286,28 @@ fn publish_with(
     queue.record_pull_request(id, &url)?;
     drop(lock);
     Ok(Published::Url(url))
+}
+
+/// Pushes the commit of a repair onto `old`, never with force, and gives the commit that is on
+/// the branch then. That is the one of an earlier try when Conyard ended before it was recorded.
+fn push_repair(root: &Path, branch: &str, old: &str, made: String) -> Result<String, String> {
+    let there = tool(
+        "git",
+        &["ls-remote", "origin", &format!("refs/heads/{branch}")],
+        root,
+    )?;
+    let there = there.split_whitespace().next().unwrap_or("");
+    // Parent and files. A commit of somebody else is not known here, or it has other ones.
+    let what = |commit: &str| {
+        let (parent, tree) = (format!("{commit}^"), format!("{commit}^{{tree}}"));
+        git(root, &["rev-parse", &parent, &tree]).ok()
+    };
+    if there != old && !there.is_empty() && what(there).is_some_and(|w| Some(w) == what(&made)) {
+        return Ok(there.to_string());
+    }
+    let refspec = format!("{made}:refs/heads/{branch}");
+    tool("git", &["push", "-q", "origin", &refspec], root)?;
+    Ok(made)
 }
 
 /// Chooses the pull request of this task from the answer of `gh pr list`. Only a pull
@@ -430,27 +458,52 @@ fn commit(
     id: i64,
     root: &Path,
     title: &str,
+    parent: Option<&str>,
 ) -> Result<String, String> {
     let patch = queue.patch(id)?.ok_or("the patch is gone")?;
     let base = queue.base(id)?;
     let tree = tree(place, id, root, &base, &patch, false)?;
     let message = format!("{title}\n\nMade and checked by Conyard, task {id}.");
-    checked_commit(place, id, root, &base, &patch, &tree, &message)
+    checked_commit(
+        place,
+        id,
+        root,
+        Checked {
+            base: &base,
+            parent: parent.unwrap_or(&base),
+            patch: &patch,
+            tree: &tree,
+            message: &message,
+        },
+    )
+}
+
+struct Checked<'a> {
+    base: &'a str,
+    parent: &'a str,
+    patch: &'a str,
+    tree: &'a str,
+    message: &'a str,
 }
 
 /// Commits a tree, and refuses when it is anything but the base with the proven patch.
 /// Taking the patch back out must give exactly the base: names, contents and modes.
+/// `parent` is the commit the new one builds on; the tree still comes from `base` and `patch`.
 fn checked_commit(
     place: &Place,
     id: i64,
     root: &Path,
-    base: &str,
-    patch: &str,
-    tree_made: &str,
-    message: &str,
+    checked: Checked<'_>,
 ) -> Result<String, String> {
+    let Checked {
+        base,
+        parent,
+        patch,
+        tree: tree_made,
+        message,
+    } = checked;
     // With the user's settings, because the commit carries the user's name.
-    let args = ["commit-tree", tree_made, "-p", base, "-m", message];
+    let args = ["commit-tree", tree_made, "-p", parent, "-m", message];
     let commit = tool("git", &args, root)?;
     let before = git(root, &["rev-parse", &format!("{base}^{{tree}}")])?;
     let undone = tree(place, id, root, &commit, patch, true);
@@ -1603,15 +1656,57 @@ mod tests {
             newest
         }
 
+        /// A bare repository used as `origin`, with the given branch pushed to it.
+        fn bare_origin(&self, branch: &str, commit: &str) -> PathBuf {
+            let origin = self._home.path().join("origin.git");
+            git(
+                self._home.path(),
+                &["init", "-q", "--bare", &origin.display().to_string()],
+            )
+            .unwrap();
+            git(
+                &self.root,
+                &["remote", "add", "origin", &origin.display().to_string()],
+            )
+            .unwrap();
+            git(
+                &self.root,
+                &[
+                    "push",
+                    "-q",
+                    "origin",
+                    &format!("{commit}:refs/heads/{branch}"),
+                ],
+            )
+            .unwrap();
+            origin
+        }
+
+        /// The files of one commit in a bare repository.
+        fn files_of(root: &Path, commit: &str) -> Vec<(String, String)> {
+            let out = git(root, &["ls-tree", "-r", commit]).unwrap();
+            out.lines()
+                .map(|line| {
+                    let (meta, name) = line.split_once('\t').unwrap();
+                    let sha = meta.split_whitespace().nth(2).unwrap();
+                    let text = git(root, &["cat-file", "-p", sha]).unwrap();
+                    (name.into(), text)
+                })
+                .collect()
+        }
+
         fn commit(&self, tree: &str) -> Result<String, String> {
             checked_commit(
                 &self.place,
                 1,
                 &self.root,
-                &self.base,
-                &self.patch,
-                tree,
-                "m",
+                Checked {
+                    base: &self.base,
+                    parent: &self.base,
+                    patch: &self.patch,
+                    tree,
+                    message: "m",
+                },
             )
         }
     }
@@ -1978,6 +2073,197 @@ mod tests {
             let seen = fs::read_to_string(&ran).unwrap();
             assert!(plain.success() && seen.contains("pre-push"), "{seen}");
             assert!(seen.contains("reference-transaction"), "{seen}");
+        }
+
+        /// A published task on a bare `origin`, with the branch pushed to it.
+        fn published_with_origin() -> (Repo, Queue, i64, PathBuf, String) {
+            let r = Repo::new(&[("a", "1\n")], &[("a", "2\n")]);
+            let mut q = Queue::open(&r.place.conyard_home).unwrap();
+            let id = proven_in(&r.root, &r.base, &mut q, "t", Some(&r.patch));
+            let first = commit(&r.place, &q, id, &r.root, "Fix it", None).unwrap();
+            q.reserve(id, "conyard/1-fix-it", &first).unwrap();
+            let origin = r.bare_origin("conyard/1-fix-it", &first);
+            q.record_pull_request(id, "https://github.com/o/r/pull/1")
+                .unwrap();
+            (r, q, id, origin, first)
+        }
+
+        /// A patch from the base of the task to `after`, kept as the new attempt's patch.
+        fn patch_of(r: &Repo, after: Files) -> String {
+            let tree = r.tree_of(after);
+            let file = r.place.conyard_home.join("next.patch");
+            let out = format!("--output={}", file.display());
+            git(
+                &r.root,
+                &[
+                    "diff",
+                    "--no-renames",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--binary",
+                    &out,
+                    &r.base,
+                    &tree,
+                ],
+            )
+            .unwrap();
+            file.display().to_string()
+        }
+
+        /// Starts a repair of `old` and ends its attempt in review with `after` as the result.
+        fn repair_to(r: &Repo, q: &mut Queue, id: i64, old: &str, after: Files) {
+            use crate::queue::repairs::Proof;
+            q.start_repair(
+                id,
+                old,
+                &Proof {
+                    check: "ci".into(),
+                    link: None,
+                    failing: vec![],
+                    output: String::new(),
+                },
+                3,
+            )
+            .unwrap();
+            let c = q
+                .claim(
+                    Some(id),
+                    &Owner {
+                        pid: 1,
+                        started: "x".into(),
+                    },
+                    |_| Ok(("w".into(), r.base.clone())),
+                )
+                .unwrap()
+                .unwrap();
+            q.step(&c, State::Checking).unwrap();
+            let patch = patch_of(r, after);
+            q.finish(
+                &c,
+                &Ending {
+                    state: State::Review,
+                    reason: None,
+                    session: None,
+                    patch: Some(&patch),
+                    tokens_in: 0,
+                    tokens_out: 0,
+                },
+            )
+            .unwrap();
+        }
+
+        #[test]
+        fn a_proven_repair_pushes_one_new_commit_and_a_second_call_pushes_nothing() {
+            let (r, mut q, id, origin, first) = published_with_origin();
+            let after: Files = &[("a", "3\n"), ("b", "new\n")];
+            repair_to(&r, &mut q, id, &first, after);
+            assert_eq!(q.repaired(id).unwrap().as_deref(), Some(first.as_str()));
+
+            let url = publish_with(&r.place, &mut q, id, &|_, _| report(true)).unwrap();
+            assert!(matches!(url, Published::Url(_)));
+            let head = git(&origin, &["rev-parse", "conyard/1-fix-it"]).unwrap();
+            let head = head.trim();
+            assert_ne!(head, first);
+            assert_eq!(
+                git(&origin, &["rev-parse", &format!("{head}^")])
+                    .unwrap()
+                    .trim(),
+                first,
+                "the new commit builds on the old one"
+            );
+            assert_eq!(
+                git(&origin, &["rev-list", "--count", "conyard/1-fix-it"])
+                    .unwrap()
+                    .trim(),
+                "3",
+                "the base, the first result and its repair"
+            );
+            assert_eq!(
+                Repo::files_of(&origin, head),
+                vec![("a".into(), "3\n".into()), ("b".into(), "new\n".into())],
+                "the branch holds the files of the new result"
+            );
+            let p = q.publication(id).unwrap().unwrap();
+            assert_eq!(p.commit, head);
+            assert_eq!(p.url.as_deref(), Some("https://github.com/o/r/pull/1"));
+            assert_eq!(q.events(id).unwrap().last().unwrap().1, "repaired");
+            assert_eq!(q.repaired(id), Ok(None));
+
+            // The repair is recorded: another pass pushes nothing and makes no new commit.
+            let url = publish_with(&r.place, &mut q, id, &|_, _| report(true)).unwrap();
+            assert!(matches!(url, Published::Url(_)));
+            assert_eq!(
+                git(&origin, &["rev-parse", "conyard/1-fix-it"])
+                    .unwrap()
+                    .trim(),
+                head
+            );
+            assert_eq!(q.publication(id).unwrap().unwrap().commit, head);
+            assert_eq!(q.events(id).unwrap().last().unwrap().1, "repaired");
+        }
+
+        /// Conyard ended between the push and the record, and a sync saw the new commit first.
+        #[test]
+        fn a_repair_that_was_pushed_but_not_recorded_is_taken_over() {
+            let (r, mut q, id, origin, first) = published_with_origin();
+            repair_to(&r, &mut q, id, &first, &[("a", "3\n")]);
+            let tree = r.tree_of(&[("a", "3\n")]);
+            let args = ["commit-tree", &tree, "-p", &first, "-m", "the earlier try"];
+            let pushed = tool("git", &args, &r.root).unwrap();
+            let to = format!("{pushed}:refs/heads/conyard/1-fix-it");
+            git(&r.root, &["push", "-q", "origin", &to]).unwrap();
+            q.record_newest_commit(id, &pushed).unwrap();
+
+            publish_with(&r.place, &mut q, id, &|_, _| report(true)).unwrap();
+            let head = git(&origin, &["rev-parse", "conyard/1-fix-it"]).unwrap();
+            assert_eq!(head.trim(), pushed, "nothing was pushed on top");
+            assert_eq!(q.publication(id).unwrap().unwrap().commit, pushed);
+            assert_eq!(q.repaired(id), Ok(None));
+        }
+
+        #[test]
+        fn a_branch_that_moved_meanwhile_is_not_overwritten() {
+            let (r, mut q, id, origin, first) = published_with_origin();
+            repair_to(&r, &mut q, id, &first, &[("a", "3\n")]);
+
+            // Another commit lands on the branch before our push.
+            let tree = r.tree_of(&[("a", "9\n")]);
+            let other = tool(
+                "git",
+                &["commit-tree", &tree, "-p", &first, "-m", "someone else"],
+                &r.root,
+            )
+            .unwrap();
+            git(
+                &r.root,
+                &[
+                    "push",
+                    "-q",
+                    "origin",
+                    &format!("{}:refs/heads/conyard/1-fix-it", other.trim()),
+                ],
+            )
+            .unwrap();
+            assert_eq!(
+                git(&origin, &["rev-parse", "conyard/1-fix-it"])
+                    .unwrap()
+                    .trim(),
+                other.trim()
+            );
+
+            let why = publish_with(&r.place, &mut q, id, &|_, _| report(true)).unwrap_err();
+            assert!(why.contains("git push"), "{why}");
+            assert_eq!(
+                git(&origin, &["rev-parse", "conyard/1-fix-it"])
+                    .unwrap()
+                    .trim(),
+                other.trim(),
+                "the branch was not overwritten"
+            );
+            let p = q.publication(id).unwrap().unwrap();
+            assert_eq!(p.commit, first);
+            assert_eq!(q.repaired(id).unwrap().as_deref(), Some(first.as_str()));
+            assert_ne!(q.events(id).unwrap().last().unwrap().1, "repaired");
         }
     }
 }
