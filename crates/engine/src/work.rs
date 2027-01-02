@@ -416,6 +416,22 @@ fn says_anyway(problems: &[String], new: bool) {
     }
 }
 
+/// Records the reason of `--anyway` in the history of the task, only when the preparation
+/// had problems and this call added or updated the task. A well prepared task gets no such
+/// event, also with a reason.
+fn record_anyway(
+    queue: &mut Queue,
+    id: i64,
+    changed: bool,
+    problems: &[String],
+    anyway: Option<&str>,
+) -> Result<(), String> {
+    match anyway.filter(|_| changed && !problems.is_empty()) {
+        Some(reason) => queue.added_anyway(id, reason),
+        None => Ok(()),
+    }
+}
+
 /// `conyard add`
 pub fn add(
     file: &Path,
@@ -439,6 +455,7 @@ pub fn add(
         worker,
         priority,
     })?;
+    record_anyway(&mut queue, id, new, &problems, anyway)?;
     let state = queue.task(id)?.state.name();
     if new {
         println!("Task {id} is {state}. Start the queue with: conyard work");
@@ -512,6 +529,7 @@ pub fn add_issue(
         },
     )?;
     queue.set_labels(id, &issue.labels)?;
+    record_anyway(&mut queue, id, new || updated, &problems, anyway)?;
     println!("{}", issue_line(number, id, issue.priority, new, updated));
     if waiting && new {
         println!("{WAITING}");
