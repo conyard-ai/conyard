@@ -32,7 +32,9 @@ pub struct Found {
 /// What happened when a failed job was offered one more run.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Repeat {
+    /// It runs again now, or did so since this link was made. The newest link says how it ended.
     Started,
+    /// This link is to the repeated job, so it failed twice.
     Already,
 }
 
@@ -79,28 +81,25 @@ impl GitHub {
         publish::tool("gh", &words, &self.dir).map(Some)
     }
 
-    /// Runs a failed GitHub Actions job once more, unless that already happened.
+    /// Runs the failed jobs of a GitHub Actions run once more, unless that already happened.
+    /// The job of a link keeps its first attempt for good, so the run says whether a newer one
+    /// exists. `Already` only for a link to a repeated job: its failure is the one that counts.
     pub fn repeat_once(&self, link: &str) -> Result<Option<Repeat>, String> {
         let Some((repo, job)) = job_of(link) else {
             return Ok(None);
         };
-        let path = format!("repos/{repo}/actions/jobs/{job}");
-        let json = publish::tool("gh", &["api", &path], &self.dir)?;
-        match attempt_of(&json)? {
-            1 => {
-                let words = [
-                    "run",
-                    "rerun",
-                    "--repo",
-                    repo.as_str(),
-                    "--job",
-                    job.as_str(),
-                ];
-                publish::tool("gh", &words, &self.dir)?;
-                Ok(Some(Repeat::Started))
-            }
-            _ => Ok(Some(Repeat::Already)),
+        let ask = |path: String| publish::tool("gh", &["api", &path], &self.dir);
+        let job = ask(format!("repos/{repo}/actions/jobs/{job}"))?;
+        if number(&job, "run_attempt")? > 1 {
+            return Ok(Some(Repeat::Already));
         }
+        let run = number(&job, "run_id")?.to_string();
+        let newest = ask(format!("repos/{repo}/actions/runs/{run}"))?;
+        if number(&newest, "run_attempt")? == 1 {
+            let words = ["run", "rerun", &run, "--repo", &repo, "--failed"];
+            publish::tool("gh", &words, &self.dir)?;
+        }
+        Ok(Some(Repeat::Started))
     }
 
     /// One call of `gh issue list` with the extra words and the limit.
@@ -167,13 +166,13 @@ fn digits(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// The attempt number of a GitHub Actions job, starting at 1.
-fn attempt_of(json: &str) -> Result<u64, String> {
+/// A whole number of at least 1 in GitHub's answer about a job or a run.
+fn number(json: &str, name: &str) -> Result<u64, String> {
     let v: Value =
         serde_json::from_str(json).map_err(|_| "GitHub's answer is not readable".to_string())?;
-    match v["run_attempt"].as_u64() {
+    match v[name].as_u64() {
         Some(n) if n >= 1 => Ok(n),
-        _ => Err("GitHub's answer has no run attempt".into()),
+        _ => Err(format!("GitHub's answer has no {name}")),
     }
 }
 
@@ -400,13 +399,13 @@ mod tests {
     }
 
     #[test]
-    fn attempt_of_reads_the_run_attempt() {
-        assert_eq!(attempt_of(r#"{"run_attempt": 1}"#), Ok(1));
-        assert_eq!(attempt_of(r#"{"run_attempt": 2}"#), Ok(2));
+    fn number_reads_a_whole_number() {
+        assert_eq!(number(r#"{"run_attempt": 1}"#, "run_attempt"), Ok(1));
+        assert_eq!(number(r#"{"run_attempt": 2}"#, "run_attempt"), Ok(2));
     }
 
     #[test]
-    fn attempt_of_refuses_a_missing_or_bad_number() {
+    fn number_refuses_a_missing_or_bad_one() {
         for json in [
             r#"{"run_attempt": 0}"#,
             r#"{"id": 456}"#,
@@ -417,7 +416,10 @@ mod tests {
             "{",
             "{}",
         ] {
-            assert!(attempt_of(json).is_err(), "unexpected attempt for {json:?}");
+            assert!(
+                number(json, "run_attempt").is_err(),
+                "unexpected attempt for {json:?}"
+            );
         }
     }
 
