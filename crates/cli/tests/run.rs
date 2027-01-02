@@ -156,7 +156,7 @@ mod needs_lock {
     use super::*;
     use conyard_engine::{
         intake::Contract,
-        queue::{CodeReview, Ending, New, Owner, Queue, State, reviews::Did},
+        queue::{CodeReview, Ending, New, Owner, Proof, Queue, Repair, State, reviews::Did},
     };
 
     fn expect(behaviour: &str, code: i32, text: &str) {
@@ -1083,6 +1083,66 @@ esac
         s.write("bin/state", "MERGED\n");
         let (ok, out) = conyard(&["sync"]);
         assert!(ok && out.contains("Task 1 is now merged"), "{out}");
+    }
+
+    /// A published result whose check failed on GitHub, worked on again by `behaviour` after the
+    /// main branch moved on. Gives the base and the patch of before, and the queue afterwards.
+    fn repaired(behaviour: &str) -> (Setup, String, String, Queue) {
+        let s = Setup::new("fix");
+        s.enable();
+        let (code, first) = s.run();
+        assert_eq!(code, Some(0), "{first}");
+        let home = s.dir.path().join("home");
+        let mut q = Queue::open(&home).unwrap();
+        let (base, patch) = (q.base(1).unwrap(), q.patch(1).unwrap().unwrap());
+        q.reserve(1, "conyard/1-add", "c1").unwrap();
+        q.record_pull_request(1, "https://github.com/o/r/pull/1")
+            .unwrap();
+        let proof = Proof {
+            check: "ci/test".into(),
+            link: None,
+            failing: vec!["test_new".into()],
+            output: "FAILED".into(),
+        };
+        assert_eq!(q.start_repair(1, "c1", &proof, 2), Ok(Repair::Started(1)));
+        drop(q);
+        s.write("project/other.txt", "newer\n");
+        s.commit();
+        let settings = fs::read_to_string(home.join("settings.toml")).unwrap();
+        s.write(
+            "home/settings.toml",
+            &settings.replace("fake/fix", &format!("fake/{behaviour}")),
+        );
+        let out = text(&s.conyard(&["work", "--only", "fake"]));
+        let q = Queue::open(&home).unwrap();
+        assert_eq!(q.task(1).unwrap().state, State::Review, "{out}");
+        assert_eq!(q.attempts(1).unwrap().len(), 2, "{out}");
+        (s, base, patch, q)
+    }
+
+    #[test]
+    fn a_repair_goes_on_from_the_earlier_change() {
+        let (_s, base, before, q) = repaired("go_on");
+        assert_eq!(q.task(1).unwrap().reason, None);
+        assert_eq!(
+            q.base(1).unwrap(),
+            base,
+            "it starts where the first one did"
+        );
+        let after = q.patch(1).unwrap().unwrap();
+        assert_ne!(after, before);
+        let whole = fs::read_to_string(after).unwrap();
+        for part in ["+    return a + b", "+def double(a):", "tests/test_new.py"] {
+            assert!(whole.contains(part), "{part} is missing in {whole}");
+        }
+    }
+
+    #[test]
+    fn a_repair_that_changes_nothing_is_no_result() {
+        let (_s, _, before, q) = repaired("go_on_idle");
+        let why = q.task(1).unwrap().reason.unwrap();
+        assert!(why.contains("the repair changed nothing"), "{why}");
+        assert_eq!(q.patch(1).unwrap().unwrap(), before);
     }
 
     #[test]
