@@ -7,6 +7,7 @@ use std::{
     io::Read,
     net::TcpListener,
     path::{Path, PathBuf},
+    process::Command,
     sync::atomic::{AtomicU32, Ordering},
     time::Duration,
 };
@@ -232,7 +233,26 @@ fn probe(
         _ => {}
     }
 
+    wrong.extend(signals(|script| sh(script, true)).map_err(one)?);
+
     if wrong.is_empty() { Ok(()) } else { Err(wrong) }
+}
+
+/// Tries to end a program outside the lock and one inside it. `sh` runs a script in the lock.
+/// Only what the shell can do itself is used, because other programs may be blocked.
+pub(crate) fn signals(sh: impl Fn(&str) -> Option<i32>) -> std::io::Result<Vec<String>> {
+    let mut wrong = Vec::new();
+    let mut outside = Command::new("/bin/sleep").arg("60").spawn()?;
+    if sh(&format!("kill -TERM {}", outside.id())) == Some(0) {
+        wrong.push("it can end programs outside".into());
+    }
+    let _ = outside.kill();
+    let _ = outside.wait();
+    // 143 is the shell's exit code for a program that ended by this signal.
+    if sh("(while :; do :; done) & kill -TERM $!; wait $!") != Some(143) {
+        wrong.push("it cannot end its own programs".into());
+    }
+    Ok(wrong)
 }
 
 fn unique() -> String {

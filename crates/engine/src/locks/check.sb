@@ -1,5 +1,7 @@
 (version 1)
 (allow default)
+(deny signal)
+(allow signal (target same-sandbox))
 (deny network*)
 (deny file-write*)
 (deny file-read* (subpath (param "HOME")) (subpath "/Users") (subpath "/Volumes") (subpath "/private/tmp") (subpath "/private/var/folders"))
