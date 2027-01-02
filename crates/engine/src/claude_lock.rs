@@ -3,7 +3,10 @@
 //! tool (`check_mcp`). It may start itself, the check, and the system's key store tool, with
 //! which the program reads its own sign-in. Conyard never sees that sign-in.
 
-use crate::{lock::SANDBOX, process};
+use crate::{
+    lock::{SANDBOX, signals},
+    process,
+};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -210,6 +213,7 @@ fn probe(rules: &str, home: &Path, scratch: &Path) -> Result<(), Vec<String>> {
     {
         wrong.push("it can read the clipboard".into());
     }
+    wrong.extend(signals(sh).map_err(one)?);
     if wrong.is_empty() { Ok(()) } else { Err(wrong) }
 }
 
