@@ -92,6 +92,12 @@ impl Backoff {
     }
 }
 
+/// The own backoff and the time of the next try of one proven task.
+struct PublishRetry {
+    backoff: Backoff,
+    next: Instant,
+}
+
 /// Connection pauses start at one minute, doubled each time up to 30 minutes.
 /// After 8 in a row there is no pause: ask the user instead. Pure: no files, no state.
 const FIRST_LATER: u64 = 60;
@@ -642,11 +648,14 @@ fn work_loop(
 ) -> Result<bool, String> {
     let mut asked = Instant::now();
     let mut errors = Backoff::new();
-    let mut said = HashMap::new();
+    let mut retries = HashMap::new();
     let mut over = HashMap::new();
     let mut sync_error: Option<String> = None;
+    let publish_one = |queue: &mut Queue, id| publish::publish(place, queue, id);
     if publish {
-        publish_proven(place, queue, &mut said, |line| println!("{line}"))?;
+        publish_proven(Instant::now(), queue, &mut retries, &publish_one, |line| {
+            println!("{line}")
+        })?;
         sync_or_say(queue, &mut sync_error);
     }
     while !stopping() {
@@ -685,7 +694,9 @@ fn work_loop(
         }
         recovery::recover(place, queue, &mut over)?;
         if publish {
-            publish_proven(place, queue, &mut said, |line| println!("{line}"))?;
+            publish_proven(Instant::now(), queue, &mut retries, &publish_one, |line| {
+                println!("{line}")
+            })?;
         }
     }
     Ok(false)
@@ -711,36 +722,44 @@ fn sync_or_say(queue: &mut Queue, last_error: &mut Option<String>) {
     }
 }
 
-/// Says why a proven task has no pull request once, until its message changes.
+/// Tries proven tasks again after growing pauses, and says each reason only once.
 fn publish_proven(
-    place: &Place,
+    now: Instant,
     queue: &mut Queue,
-    said: &mut HashMap<i64, String>,
+    retries: &mut HashMap<i64, PublishRetry>,
+    mut publish: impl FnMut(&mut Queue, i64) -> Result<publish::Published, String>,
     mut say: impl FnMut(&str),
 ) -> Result<(), String> {
     for task in queue.tasks()? {
         let open = queue.publication(task.id)?.is_some_and(|p| p.url.is_some());
         if task.state != State::Review || open {
-            said.remove(&task.id);
+            retries.remove(&task.id);
             continue;
         }
-        match publish::publish(place, queue, task.id) {
+        if retries.get(&task.id).is_some_and(|r| now < r.next) {
+            continue;
+        }
+        match publish(queue, task.id) {
             Ok(publish::Published::Url(url)) => {
-                said.remove(&task.id);
+                retries.remove(&task.id);
                 say(&format!("Task {} waits for your review: {url}\n", task.id))
             }
             // Another Conyard has this task; it will record the address.
             Ok(publish::Published::Busy) => {}
             // The result is safe in the queue, and `conyard publish` can try again.
             Err(why) => {
-                if said.get(&task.id).is_some_and(|old| old == &why) {
-                    continue;
+                let retry = retries.entry(task.id).or_insert_with(|| PublishRetry {
+                    backoff: Backoff::new(),
+                    next: now,
+                });
+                let (wait, fresh) = retry.backoff.error(&why);
+                retry.next = now + wait;
+                if fresh {
+                    say(&format!(
+                        "Task {} is proven, but has no pull request: {why}\n",
+                        task.id
+                    ));
                 }
-                say(&format!(
-                    "Task {} is proven, but has no pull request: {why}\n",
-                    task.id
-                ));
-                said.insert(task.id, why);
             }
         }
     }
@@ -1405,7 +1424,7 @@ mod tests {
     use super::recovery::recover_with;
     use super::*;
     use crate::settings::Settings;
-    use std::{fs::File, path::PathBuf, time::UNIX_EPOCH};
+    use std::{cell::Cell, fs::File, path::PathBuf, time::UNIX_EPOCH};
 
     const OLD: Duration = Duration::from_secs(31 * 24 * 60 * 60);
     const RECENT: Duration = Duration::from_secs(2 * 24 * 60 * 60);
@@ -2506,11 +2525,29 @@ mod tests {
         id
     }
 
-    fn pass(f: &mut Fixture, said: &mut HashMap<i64, String>, lines: &mut Vec<String>) {
-        publish_proven(&f.place, &mut f.queue, said, |line| {
+    fn pass_with(
+        queue: &mut Queue,
+        now: Instant,
+        retries: &mut HashMap<i64, PublishRetry>,
+        lines: &mut Vec<String>,
+        publish: impl FnMut(&mut Queue, i64) -> Result<publish::Published, String>,
+    ) {
+        publish_proven(now, queue, retries, publish, |line| {
             lines.push(line.to_string())
         })
         .unwrap()
+    }
+
+    fn pass(
+        f: &mut Fixture,
+        now: Instant,
+        retries: &mut HashMap<i64, PublishRetry>,
+        lines: &mut Vec<String>,
+    ) {
+        let place = &f.place;
+        pass_with(&mut f.queue, now, retries, lines, |queue, id| {
+            publish::publish(place, queue, id)
+        });
     }
 
     #[test]
@@ -2523,30 +2560,169 @@ mod tests {
             waiting.push(id);
         }
         let sixth = proven(&mut f, "t5");
-        let mut said = HashMap::new();
+        let mut retries = HashMap::new();
         let mut lines = Vec::new();
+        let mut now = Instant::now();
 
-        pass(&mut f, &mut said, &mut lines);
+        pass(&mut f, now, &mut retries, &mut lines);
         assert_eq!(lines.len(), 6, "{lines:?}");
         assert!(
             lines[5].contains("5 pull requests already wait for review"),
             "{lines:?}"
         );
         assert!(lines[5].contains(&format!("Task {sixth}")), "{lines:?}");
-        pass(&mut f, &mut said, &mut lines);
+        now += MAX_WAIT;
+        pass(&mut f, now, &mut retries, &mut lines);
         assert_eq!(lines.len(), 6, "a message was printed again: {lines:?}");
 
         // With room, the reason changes to the missing patch, and that is said once.
         f.queue.decide(waiting[0], State::Merged, None).unwrap();
-        pass(&mut f, &mut said, &mut lines);
+        now += MAX_WAIT;
+        pass(&mut f, now, &mut retries, &mut lines);
         assert_eq!(lines.len(), 7, "{lines:?}");
         assert!(lines[6].contains("the patch is gone"), "{lines:?}");
-        pass(&mut f, &mut said, &mut lines);
+        now += MAX_WAIT;
+        pass(&mut f, now, &mut retries, &mut lines);
         assert_eq!(
             lines.len(),
             7,
             "the new message was printed again: {lines:?}"
         );
+    }
+
+    #[test]
+    fn a_proven_task_that_cannot_be_published_backs_off_over_ten_minutes() {
+        let mut f = Fixture::new();
+        proven(&mut f, "slow");
+        let mut retries = HashMap::new();
+        let mut lines = Vec::new();
+        let start = Instant::now();
+        let mut tries = 0;
+        // Every two seconds for ten minutes: trying on every pass was 300 tries.
+        for s in (0..600).step_by(FIRST_WAIT.as_secs() as usize) {
+            pass_with(
+                &mut f.queue,
+                start + Duration::from_secs(s),
+                &mut retries,
+                &mut lines,
+                |_, _| {
+                    tries += 1;
+                    Err("GitHub is silent".into())
+                },
+            );
+        }
+        assert!(tries <= 15, "{tries} tries in ten minutes");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+    }
+
+    #[test]
+    fn another_proven_task_is_published_although_the_first_one_fails() {
+        let mut f = Fixture::new();
+        let first = proven(&mut f, "first");
+        let second = proven(&mut f, "second");
+        let mut retries = HashMap::new();
+        let mut lines = Vec::new();
+        pass_with(
+            &mut f.queue,
+            Instant::now(),
+            &mut retries,
+            &mut lines,
+            |_, id| {
+                if id == first {
+                    Err("GitHub is silent".into())
+                } else {
+                    Ok(publish::Published::Url(format!("pr-{id}")))
+                }
+            },
+        );
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(
+            lines[0].contains(&format!("Task {first} is proven, but has no pull request")),
+            "{lines:?}"
+        );
+        assert!(
+            lines[1].contains(&format!("Task {second} waits for your review: pr-{second}")),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn a_failure_after_a_success_or_a_return_to_review_waits_first_wait_again() {
+        let mut f = Fixture::new();
+        let id = proven(&mut f, "again");
+        let retries = RefCell::new(HashMap::new());
+        let lines = RefCell::new(Vec::new());
+        let ok = Cell::new(false);
+        let tries = Cell::new(0);
+        let pass_now = |queue: &mut Queue, now: Instant| {
+            pass_with(
+                queue,
+                now,
+                &mut retries.borrow_mut(),
+                &mut lines.borrow_mut(),
+                |_, _| {
+                    tries.set(tries.get() + 1);
+                    if ok.get() {
+                        Ok(publish::Published::Url("pr".into()))
+                    } else {
+                        Err("GitHub is silent".into())
+                    }
+                },
+            );
+        };
+
+        let start = Instant::now();
+        pass_now(&mut f.queue, start);
+        assert_eq!(tries.get(), 1);
+        pass_now(&mut f.queue, start + FIRST_WAIT);
+        assert_eq!(tries.get(), 2);
+        assert_eq!(retries.borrow()[&id].next, start + Duration::from_secs(6));
+
+        // Busy leaves the entry alone.
+        let mut busy = 0;
+        pass_with(
+            &mut f.queue,
+            start + Duration::from_secs(6),
+            &mut retries.borrow_mut(),
+            &mut lines.borrow_mut(),
+            |_, _| {
+                busy += 1;
+                Ok(publish::Published::Busy)
+            },
+        );
+        assert_eq!(busy, 1);
+        assert_eq!(retries.borrow()[&id].next, start + Duration::from_secs(6));
+
+        // A success forgets the entry, so the next failure waits only FIRST_WAIT.
+        ok.set(true);
+        pass_now(&mut f.queue, start + Duration::from_secs(6));
+        assert_eq!(tries.get(), 3);
+        assert!(retries.borrow().is_empty());
+        ok.set(false);
+        pass_now(&mut f.queue, start + Duration::from_secs(6));
+        assert_eq!(tries.get(), 4);
+        pass_now(&mut f.queue, start + Duration::from_secs(7));
+        assert_eq!(tries.get(), 4, "no try before FIRST_WAIT");
+        pass_now(&mut f.queue, start + Duration::from_secs(8));
+        assert_eq!(tries.get(), 5, "a try after FIRST_WAIT");
+
+        // Leaving review forgets the entry too, even while a pause is still pending.
+        pass_now(&mut f.queue, start + Duration::from_secs(24));
+        assert_eq!(tries.get(), 6);
+        f.queue.decide(id, State::Merged, None).unwrap();
+        pass_now(&mut f.queue, start + Duration::from_secs(24));
+        assert_eq!(tries.get(), 6, "a task outside review is not published");
+        assert!(retries.borrow().is_empty());
+        db(&f)
+            .execute("UPDATE tasks SET state = 'review' WHERE id = ?1", [id])
+            .unwrap();
+        let back = start + Duration::from_secs(25);
+        pass_now(&mut f.queue, back);
+        assert_eq!(tries.get(), 7, "back in review it is tried at once");
+        pass_now(&mut f.queue, back + FIRST_WAIT - Duration::from_nanos(1));
+        assert_eq!(tries.get(), 7, "no try before FIRST_WAIT");
+        pass_now(&mut f.queue, back + FIRST_WAIT);
+        assert_eq!(tries.get(), 8, "a try after FIRST_WAIT");
     }
 
     /// Two hosted workers: `off` can be limited, `free` never is.
