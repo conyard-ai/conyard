@@ -82,8 +82,11 @@ impl GitHub {
     }
 
     /// Runs the failed jobs of a GitHub Actions run once more, unless that already happened.
-    /// A job keeps its number and its attempt for good, and a repeat makes a new job. So only a
-    /// job that is still among the newest of its run says how things stand.
+    /// A job keeps its number and its attempt for good. A repeat lists every job of the run again
+    /// with a new number, also one that did not run again. So a job that is missing among the
+    /// newest has a newer entry, and the next look at the pull request brings that link.
+    // shortcut: when a person repeats only one of several failed jobs, the others count as
+    // repeated too. Compare the start of the job with that of the run when this matters.
     pub fn repeat_once(&self, link: &str) -> Result<Option<Repeat>, String> {
         let Some((repo, job)) = job_of(link) else {
             return Ok(None);
