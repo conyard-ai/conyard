@@ -8,6 +8,7 @@ pub use view::{list, list_open, show};
 pub(crate) use view::{newest_run, step_lines};
 
 use crate::{
+    agent::edit,
     fresh, grades,
     intake::{Contract, missing},
     limits, overview, prepared,
@@ -319,27 +320,78 @@ fn builder_lines(built: &[missing::Built]) -> Vec<String> {
         .collect()
 }
 
-/// The `Hint:` line for existing tests that only a pattern in `paths` covers. Pure.
-fn protected_line(files: &[String]) -> Option<String> {
-    if files.is_empty() {
-        return None;
-    }
+/// At most three names of files, and how many more there are. Pure.
+fn file_names(files: &[&str]) -> String {
     let more = files.len().saturating_sub(3);
-    let shown: Vec<&str> = files.iter().take(3).map(String::as_str).collect();
     let tail = if more > 0 {
         format!(" and {more} more")
     } else {
         String::new()
     };
+    format!(
+        "{}{tail}",
+        files.iter().take(3).copied().collect::<Vec<_>>().join(", ")
+    )
+}
+
+/// The `Hint:` line for existing tests that only a pattern in `paths` covers. Pure.
+fn protected_line(files: &[String]) -> Option<String> {
+    if files.is_empty() {
+        return None;
+    }
+    let names: Vec<&str> = files.iter().map(String::as_str).collect();
     Some(format!(
-        "Hint: these existing tests stay protected, name each file in paths to let it change: {}{tail}.",
-        shown.join(", ")
+        "Hint: these existing tests stay protected, name each file in paths to let it change: {}.",
+        file_names(&names)
+    ))
+}
+
+/// The `Hint:` line for protected files of the main branch that a pattern in `paths` covers. Pure.
+fn protected_pattern_line(
+    paths: &[String],
+    protected: &[String],
+    files: &[String],
+) -> Option<String> {
+    let patterns: Vec<String> = paths
+        .iter()
+        .filter(|p| !prepared::plain(p))
+        .cloned()
+        .collect();
+    if patterns.is_empty() {
+        return None;
+    }
+    let mut entries = protected.to_vec();
+    entries.extend(edit::ALWAYS_PROTECTED.iter().map(|p| (*p).to_string()));
+    let (Ok(patterns), Ok(protected)) = (
+        crate::project::globs(&patterns),
+        crate::project::globs(&entries),
+    ) else {
+        return None;
+    };
+    let mut covered: Vec<&str> = files
+        .iter()
+        .map(String::as_str)
+        .filter(|f| patterns.is_match(f) && protected.is_match(f))
+        .collect();
+    covered.sort_unstable();
+    covered.dedup();
+    if covered.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "Hint: these files stay protected: {}.",
+        file_names(&covered)
     ))
 }
 
 /// Hints about files of the main branch that the contract did not name.
 /// Any error leaves it empty, so a warning never changes the add.
-fn missing_hints(contract: &Contract, root: &Path, tests: &[String]) -> Vec<String> {
+fn missing_hints(
+    contract: &Contract,
+    root: &Path,
+    tests: &[String],
+    protected: &[String],
+) -> Vec<String> {
     let Ok(main) = crate::workspace::main_ref(root) else {
         return Vec::new();
     };
@@ -365,6 +417,9 @@ fn missing_hints(contract: &Contract, root: &Path, tests: &[String]) -> Vec<Stri
     lines.extend(builder_lines(&built));
     let paths: Vec<String> = files.iter().map(|(p, _)| p.clone()).collect();
     if let Some(line) = protected_line(&missing::still_protected(&contract.paths, tests, &paths)) {
+        lines.push(line);
+    }
+    if let Some(line) = protected_pattern_line(&contract.paths, protected, &paths) {
         lines.push(line);
     }
     lines
@@ -393,12 +448,17 @@ fn preparation(contract: &Contract, project: &Project) -> Result<Vec<String>, St
     .lines()
     .map(str::to_string)
     .collect();
-    let problems = prepared::stops(
+    let mut problems = prepared::stops(
         contract,
         &project.config.tests,
         &prepared::skipped(&project.config.checks),
         &files,
     )?;
+    problems.extend(prepared::protected_paths(
+        contract,
+        &project.config.protected,
+        &edit::ALWAYS_PROTECTED,
+    )?);
     let plain = |p: String| p.chars().filter(|c| !c.is_control()).collect();
     Ok(problems.into_iter().map(plain).collect())
 }
@@ -474,7 +534,12 @@ pub fn add(
     if let Some(line) = hint_line(&contract) {
         println!("{line}");
     }
-    for line in missing_hints(&contract, &project.root, &project.config.tests) {
+    for line in missing_hints(
+        &contract,
+        &project.root,
+        &project.config.tests,
+        &project.config.protected,
+    ) {
         println!("{line}");
     }
     says_anyway(&problems, new);
@@ -543,7 +608,12 @@ pub fn add_issue(
     if let Some(line) = hint_line(&issue.contract) {
         println!("{line}");
     }
-    for line in missing_hints(&issue.contract, &project.root, &project.config.tests) {
+    for line in missing_hints(
+        &issue.contract,
+        &project.root,
+        &project.config.tests,
+        &project.config.protected,
+    ) {
         println!("{line}");
     }
     says_anyway(&problems, new);
@@ -2378,6 +2448,67 @@ mod tests {
         );
     }
 
+    fn words(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn a_pattern_over_protected_files_names_three_and_counts_the_rest() {
+        let paths = words(&[".conyard/**"]);
+        let protected = words(&["crates/*/Cargo.toml"]);
+        let files = words(&[
+            "src/a.rs",
+            ".conyard/g/1.md",
+            ".conyard/b.md",
+            ".conyard/c.md",
+            ".conyard/d.md",
+            ".conyard/a.md",
+            "crates/engine/Cargo.toml",
+        ]);
+        assert_eq!(
+            protected_pattern_line(&paths, &protected, &files),
+            Some(
+                "Hint: these files stay protected: .conyard/a.md, .conyard/b.md, \
+                 .conyard/c.md and 2 more."
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            protected_pattern_line(&words(&["src/a.rs"]), &protected, &files),
+            None
+        );
+    }
+
+    #[test]
+    fn a_pattern_over_protected_files_of_the_main_branch_is_hinted() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let at = |args: &[&str]| {
+            let name = ["-c", "user.name=t", "-c", "user.email=t"];
+            git(root, &[&name[..], args].concat()).unwrap()
+        };
+        at(&["init", "-q", "-b", "main"]);
+        fs::create_dir_all(root.join(".conyard")).unwrap();
+        fs::write(root.join(".conyard/project.toml"), "checks=[]\n").unwrap();
+        for name in ["a.md", "b.md", "c.md", "d.md"] {
+            fs::write(root.join(".conyard").join(name), "x\n").unwrap();
+        }
+        at(&["add", "-A"]);
+        at(&["commit", "-q", "-m", "base"]);
+
+        let contract = Contract::parse(
+            "kind='code'\ngoal='Fix it.'\ndone_when='Done.'\npaths=['.conyard/**']\n",
+        )
+        .unwrap();
+        assert_eq!(
+            missing_hints(&contract, root, &[], &[]),
+            [
+                "Hint: these files stay protected: .conyard/a.md, .conyard/b.md, \
+                 .conyard/c.md and 2 more."
+            ]
+        );
+    }
+
     #[test]
     fn a_test_that_builds_the_struct_is_hinted_once() {
         let dir = tempfile::tempdir().unwrap();
@@ -2407,7 +2538,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            missing_hints(&contract, root, &[]),
+            missing_hints(&contract, root, &[], &[]),
             ["Hint: a new field on WidgetKind also changes: crates/x/tests/y.rs."]
         );
     }
@@ -2441,11 +2572,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            missing_hints(&contract, root, &[]),
+            missing_hints(&contract, root, &[], &[]),
             ["Hint: crates/x/tests/y.rs uses foo_bar, but the task may not change it."]
         );
         assert!(
-            missing_hints(&contract, Path::new("/no/such/project"), &[]).is_empty(),
+            missing_hints(&contract, Path::new("/no/such/project"), &[], &[]).is_empty(),
             "an error prints nothing"
         );
     }
