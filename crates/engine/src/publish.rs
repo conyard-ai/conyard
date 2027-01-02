@@ -1516,6 +1516,7 @@ mod tests {
             };
             let first = new.tree_of(before);
             new.base = tool("git", &["commit-tree", &first, "-m", "base"], &new.root).unwrap();
+            git(&new.root, &["update-ref", "refs/heads/main", &new.base]).unwrap();
             let after = new.tree_of(after);
             let file = new.place.conyard_home.join("changes.patch");
             let out = format!("--output={}", file.display());
@@ -1557,6 +1558,15 @@ mod tests {
             }
             let tree = git_index(&self.root, &["write-tree"], &index).unwrap();
             tree.trim().into()
+        }
+
+        /// A newer commit of the main branch with exactly these files.
+        fn move_main(&self, files: Files) -> String {
+            let tree = self.tree_of(files);
+            let args = ["commit-tree", &tree, "-p", "refs/heads/main", "-m", "newer"];
+            let newest = tool("git", &args, &self.root).unwrap();
+            git(&self.root, &["update-ref", "refs/heads/main", &newest]).unwrap();
+            newest
         }
 
         fn commit(&self, tree: &str) -> Result<String, String> {
@@ -1765,6 +1775,124 @@ mod tests {
             assert!(err.contains("git push"), "{err}");
             assert_ne!(objects(&r.root), before, "no commit was made with room");
             assert!(q.publication(sixth).unwrap().is_some());
+        }
+
+        fn report(passed: bool) -> Result<Report, String> {
+            Ok(Report {
+                passed,
+                tests: Default::default(),
+                output: String::new(),
+                ms: 0,
+                doubt: None,
+                steps: Vec::new(),
+                touched: Vec::new(),
+            })
+        }
+
+        /// The error of `publish_with`, and how often the check ran. Even a good result ends in
+        /// an error here, because the repository has no remote to push to.
+        fn try_publish(
+            r: &Repo,
+            q: &mut Queue,
+            id: i64,
+            check: impl Fn(&Path) -> Result<Report, String>,
+        ) -> (String, usize) {
+            let ran = std::cell::Cell::new(0);
+            let why = publish_with(&r.place, q, id, &|files, _| {
+                ran.set(ran.get() + 1);
+                check(files)
+            })
+            .unwrap_err();
+            let work = r.place.conyard_home.join("work");
+            let left = fs::read_dir(work).map_or(0, |found| found.count());
+            assert_eq!(left, 0, "a work folder is left behind");
+            (why, ran.get())
+        }
+
+        fn proven_repo() -> (Repo, Queue, i64) {
+            let r = Repo::new(&[("a", "1\n")], &[("a", "2\n")]);
+            let mut q = Queue::open(&r.place.conyard_home).unwrap();
+            let id = proven_in(&r.root, &r.base, &mut q, "t", Some(&r.patch));
+            (r, q, id)
+        }
+
+        #[test]
+        fn an_unmoved_main_branch_needs_no_second_check() {
+            let (r, mut q, id) = proven_repo();
+            let (why, ran) = try_publish(&r, &mut q, id, |_| report(false));
+            assert!(why.contains("git push"), "{why}");
+            assert_eq!(ran, 0);
+            assert!(q.publication(id).unwrap().is_some());
+        }
+
+        #[test]
+        fn a_change_that_holds_is_committed_on_the_newest_code() {
+            let (r, mut q, id) = proven_repo();
+            let newest = r.move_main(&[("a", "1\n"), ("c", "new\n")]);
+            let (why, ran) = try_publish(&r, &mut q, id, |files| {
+                assert_eq!(fs::read_to_string(files.join("a")).unwrap(), "2\n");
+                assert_eq!(fs::read_to_string(files.join("c")).unwrap(), "new\n");
+                report(true)
+            });
+            assert!(why.contains("git push"), "{why}");
+            assert_eq!(ran, 1);
+            let commit = q.publication(id).unwrap().unwrap().commit;
+            let parent = git(&r.root, &["rev-parse", &format!("{commit}^")]).unwrap();
+            assert_eq!(parent.trim(), newest);
+            let tree = git(&r.root, &["rev-parse", &format!("{commit}^{{tree}}")]).unwrap();
+            assert_eq!(tree.trim(), r.tree_of(&[("a", "2\n"), ("c", "new\n")]));
+            let name = format!("joined-{}.patch", &newest[..12]);
+            assert!(q.patch(id).unwrap().unwrap().ends_with(&name));
+        }
+
+        #[test]
+        fn a_change_that_fails_on_the_newest_code_waits_until_that_moves_again() {
+            let (r, mut q, id) = proven_repo();
+            r.move_main(&[("a", "1\n"), ("c", "new\n")]);
+            let before = objects(&r.root);
+            let (why, ran) = try_publish(&r, &mut q, id, |_| report(false));
+            assert!(
+                why.contains("with the newest code the checks fail"),
+                "{why}"
+            );
+            assert_eq!(ran, 1);
+            let commits = |all: Vec<String>| all.iter().filter(|o| o.contains(" commit ")).count();
+            assert_eq!(commits(objects(&r.root)), commits(before));
+            assert!(q.publication(id).unwrap().is_none());
+            let task = q.task(id).unwrap();
+            assert_eq!(task.state, State::Review);
+            assert_eq!(task.reason.as_deref(), Some(why.as_str()));
+
+            assert_eq!(try_publish(&r, &mut q, id, |_| report(true)), (why, 0));
+
+            r.move_main(&[("a", "1\n"), ("c", "newer\n")]);
+            let (why, ran) = try_publish(&r, &mut q, id, |_| report(true));
+            assert!(why.contains("git push"), "{why}");
+            assert_eq!(ran, 1);
+            assert_eq!(q.task(id).unwrap().reason, None);
+        }
+
+        #[test]
+        fn work_that_the_newest_code_holds_already_is_not_published() {
+            let (r, mut q, id) = proven_repo();
+            r.move_main(&[("a", "2\n")]);
+            let (why, ran) = try_publish(&r, &mut q, id, |_| report(true));
+            assert!(why.contains("holds this work already"), "{why}");
+            assert_eq!(ran, 0);
+            assert!(q.publication(id).unwrap().is_none());
+        }
+
+        #[test]
+        fn a_check_that_cannot_run_stores_nothing() {
+            let (r, mut q, id) = proven_repo();
+            let newest = r.move_main(&[("a", "1\n"), ("c", "new\n")]);
+            let (why, ran) = try_publish(&r, &mut q, id, |_| Err("no lock".into()));
+            assert_eq!((why.as_str(), ran), ("no lock", 1));
+            assert_eq!(q.base(id).unwrap(), r.base);
+            assert_eq!(q.patch(id).unwrap().as_deref(), Some(r.patch.as_str()));
+            assert_eq!(q.task(id).unwrap().reason, None);
+            assert_eq!(q.held_at(id, &newest).unwrap(), None);
+            assert!(q.publication(id).unwrap().is_none());
         }
 
         /// `tool` uses the settings of the person on purpose, and a lock does not show them.
