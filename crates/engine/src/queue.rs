@@ -39,7 +39,7 @@ const CLAIM_TRIES: usize = 3;
 const ANYWAY_MAX: usize = 500;
 
 /// One step per version. Never change a step that was released; add a new one.
-const MIGRATIONS: [&str; 17] = [
+pub(crate) const MIGRATIONS: [&str; 18] = [
     "
 CREATE TABLE projects (
     id INTEGER PRIMARY KEY,
@@ -207,11 +207,16 @@ CREATE TABLE publications (
         UNIQUE (task_id, commit_sha)
     );
     ",
+    "
+    ALTER TABLE worker_limits ADD COLUMN on_since INTEGER;
+    ",
 ];
 
 const READING_SINCE: i64 = 14;
 /// The version of the database that knows what GitHub's checks said.
 const CI_SINCE: i64 = 16;
+/// The version of the database that brought the column `on_since` of `worker_limits`.
+pub(crate) const ON_SINCE_SINCE: i64 = 18;
 /// The version of the database that knows which commit the code review read.
 const CODE_REVIEW_SINCE: i64 = 12;
 /// The version of the database that brought the table `broken_bases`.
@@ -521,7 +526,7 @@ fn labels(raw: &str) -> Vec<String> {
     serde_json::from_str(raw).unwrap_or_default()
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
     since.unwrap_or_default().as_secs() as i64
 }
@@ -1798,7 +1803,7 @@ fn backup_path(home: &Path, version: usize) -> PathBuf {
     ))
 }
 
-fn migrate(db: &mut Connection, steps: &[&str], home: &Path) -> Result<(), String> {
+pub(crate) fn migrate(db: &mut Connection, steps: &[&str], home: &Path) -> Result<(), String> {
     let version = |db: &Connection| -> Result<usize, String> {
         let v: i64 = db
             .pragma_query_value(None, "user_version", |r| r.get(0))
@@ -1866,7 +1871,7 @@ fn select(db: &Connection, rest: &str, with: impl rusqlite::Params) -> Result<Ve
     Ok(tasks)
 }
 
-fn version(db: &Connection) -> Result<i64, String> {
+pub(crate) fn version(db: &Connection) -> Result<i64, String> {
     db.pragma_query_value(None, "user_version", |r| r.get(0))
         .map_err(text)
 }

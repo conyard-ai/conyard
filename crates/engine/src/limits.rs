@@ -2,7 +2,11 @@
 //! and its budget (PLAN section 6). Nothing here chooses a worker; the pure `may_start` only says
 //! whether a worker may start a task now, and `used_in_meter` reads the recorded use.
 
-use crate::{meter, queue::Queue, usage::Total};
+use crate::{
+    meter,
+    queue::{self, ON_SINCE_SINCE, Queue},
+    usage::Total,
+};
 use rusqlite::{OptionalExtension, Row, params, types::Value};
 use std::path::Path;
 
@@ -179,9 +183,18 @@ impl Queue {
         self.set(worker, "off_why", Value::Text(why.into()))
     }
 
-    /// Turns a worker back on.
+    /// Turns a worker back on and marks when its failures start anew.
+    /// A worker that is not off, or has no row, is left alone.
     pub fn clear_off(&self, worker: &str) -> Result<(), String> {
-        self.set(worker, "off_why", Value::Null)
+        check_name(worker)?;
+        self.db
+            .execute(
+                "UPDATE worker_limits SET off_why = NULL, on_since = ?1
+                 WHERE name = ?2 AND off_why IS NOT NULL",
+                params![queue::now(), worker],
+            )
+            .map_err(text)?;
+        Ok(())
     }
 
     /// Sets the time after which the worker ends.
@@ -237,26 +250,33 @@ impl Queue {
         self.set(worker, "budget_tokens", Value::Null)
     }
 
-    /// How many different tasks of `worker` failed in a row from `since` on.
-    /// A `needs_you` or a failed repair (`review` with `data`) on an ended attempt is a
-    /// failure; a proven result (`review` with empty `data`) starts the count again.
+    /// How many different tasks of `worker` failed in a row from the later of `since` and
+    /// the time it was switched back on. A `needs_you` or a failed repair (`review` with
+    /// `data`) on an ended attempt is a failure; a proven result (`review` with empty
+    /// `data`) starts the count again.
     pub fn failed_in_a_row(&self, worker: &str, since: i64) -> Result<u64, String> {
         check_name(worker)?;
+        // The board only reads. Right after an update it may see a database that no other
+        // program has changed yet, and must not fail because the column is not there yet.
+        let from = if queue::version(&self.db)? >= ON_SINCE_SINCE {
+            "MAX(?2, COALESCE((SELECT on_since FROM worker_limits WHERE name = ?1), ?2))"
+        } else {
+            "?2"
+        };
+        let sql = format!(
+            "SELECT COUNT(DISTINCT e.task_id)
+             FROM events e JOIN attempts a ON a.id = e.attempt_id
+             WHERE a.worker = ?1 AND a.state = 'ended' AND e.at >= {from}
+               AND e.id > COALESCE((SELECT MAX(p.id) FROM events p
+                   JOIN attempts pa ON pa.id = p.attempt_id
+                   WHERE pa.worker = ?1 AND pa.state = 'ended'
+                     AND p.kind = 'review' AND p.data = ''), 0)
+               AND (e.kind = 'needs_you'
+                    OR (e.kind = 'review' AND e.data <> ''))"
+        );
         let count: i64 = self
             .db
-            .query_row(
-                "SELECT COUNT(DISTINCT e.task_id)
-                 FROM events e JOIN attempts a ON a.id = e.attempt_id
-                 WHERE a.worker = ?1 AND a.state = 'ended' AND e.at >= ?2
-                   AND e.id > COALESCE((SELECT MAX(p.id) FROM events p
-                       JOIN attempts pa ON pa.id = p.attempt_id
-                       WHERE pa.worker = ?1 AND pa.state = 'ended'
-                         AND p.kind = 'review' AND p.data = ''), 0)
-                   AND (e.kind = 'needs_you'
-                        OR (e.kind = 'review' AND e.data <> ''))",
-                params![worker, since],
-                |r| r.get(0),
-            )
+            .query_row(&sql, params![worker, since], |r| r.get(0))
             .map_err(text)?;
         Ok(count as u64)
     }
@@ -730,5 +750,79 @@ mod tests {
         log(&q, "a", "w", "ended", 110, "needs_you", "bad");
         log(&q, "b", "w", "ended", 120, "needs_you", "bad");
         assert_eq!(q.failed_in_a_row("w", 100).unwrap(), 2);
+    }
+
+    #[test]
+    fn switching_on_again_starts_the_failure_count_anew() {
+        let (_home, q) = open();
+        let t = queue::now();
+        log(&q, "a", "w", "ended", t - 30, "needs_you", "bad");
+        log(&q, "b", "w", "ended", t - 20, "needs_you", "bad");
+        q.set_off("w", "paused").unwrap();
+        q.clear_off("w").unwrap();
+        assert_eq!(q.limits("w").unwrap().off_why, None);
+        let on_since: i64 =
+            q.db.query_row(
+                "SELECT on_since FROM worker_limits WHERE name = 'w'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!((t..=queue::now()).contains(&on_since));
+        assert_eq!(q.failed_in_a_row("w", t - 30).unwrap(), 0);
+        log(&q, "c", "w", "ended", t + 10, "needs_you", "bad");
+        assert_eq!(q.failed_in_a_row("w", t - 30).unwrap(), 1);
+        assert_eq!(q.failed_in_a_row("w", t + 10).unwrap(), 1);
+        assert_eq!(q.failed_in_a_row("w", t + 11).unwrap(), 0);
+    }
+
+    #[test]
+    fn switching_on_a_worker_that_was_not_off_keeps_the_count() {
+        let (_home, q) = open();
+        let t = queue::now();
+        log(&q, "a", "w", "ended", t - 20, "needs_you", "bad");
+        log(&q, "b", "w", "ended", t - 10, "needs_you", "bad");
+        q.set_budget_requests("w", 10).unwrap();
+        q.clear_off("w").unwrap();
+        let on_since: Option<i64> =
+            q.db.query_row(
+                "SELECT on_since FROM worker_limits WHERE name = 'w'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(on_since, None, "clearing off made a switch time");
+        assert_eq!(q.limits("w").unwrap().budget_requests, Some(10));
+        assert_eq!(q.failed_in_a_row("w", t - 20).unwrap(), 2);
+        log(&q, "c", "w", "ended", t + 10, "needs_you", "bad");
+        assert_eq!(q.failed_in_a_row("w", t - 20).unwrap(), 3);
+        q.clear_off("nobody").unwrap();
+        assert_eq!(q.all_limits().unwrap().len(), 1, "clearing made a row");
+    }
+
+    #[test]
+    fn an_older_database_read_only_gives_the_count_without_an_error() {
+        let home = tempfile::tempdir().unwrap();
+        let mut db = rusqlite::Connection::open(home.path().join("conyard.db")).unwrap();
+        queue::migrate(
+            &mut db,
+            &queue::MIGRATIONS[..ON_SINCE_SINCE as usize - 1],
+            home.path(),
+        )
+        .unwrap();
+        db.execute_batch(
+            "INSERT INTO projects (id, path) VALUES (1, '/p');
+             INSERT INTO tasks (project_id, source, source_key, contract_json, state, priority, created_at)
+             VALUES (1, 'test', 'a', '{}', 'queued', 0, 100);
+             INSERT INTO attempts (task_id, n, worker, base_sha, state, lease_token,
+                     lease_until, owner_pid, owner_started, started_at)
+             VALUES (1, 1, 'w', 'sha', 'ended', 't', 0, 1, 'x', 100);
+             INSERT INTO events (task_id, attempt_id, at, kind, data)
+             VALUES (1, 1, 100, 'needs_you', 'bad');",
+        )
+        .unwrap();
+        drop(db);
+        let q = Queue::open_read_only(home.path()).unwrap();
+        assert_eq!(q.failed_in_a_row("w", 100).unwrap(), 1);
     }
 }
