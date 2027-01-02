@@ -2,9 +2,12 @@
 //! its worker with the proof, or ask a person. Only plain facts count, never the word of a model.
 
 use crate::{
-    ci::{self, FailedCheck},
+    ci::{self, Ci, FailedCheck},
     leaks,
-    queue::repairs::Proof,
+    queue::{
+        Queue,
+        repairs::{Proof, Repair},
+    },
     sources::{GitHub, Repeat},
 };
 
@@ -37,6 +40,48 @@ pub enum Next {
     Ask(String),
 }
 
+/// What a sync does after it read the checks of the pull request of a task in review. `head` is
+/// the newest commit there, `rounds` how many repairs are allowed, and `main` gives the newest
+/// commit of the main branch. Returns the round of a repair that started.
+pub fn act(
+    queue: &mut Queue,
+    id: i64,
+    head: &str,
+    said: &Ci,
+    rounds: i64,
+    main: &dyn Fn() -> Result<String, String>,
+    github: &dyn Answers,
+) -> Result<Option<i64>, String> {
+    let failed = match said {
+        Ci::Failed(failed) => failed,
+        Ci::Passed => return queue.repair_settled(id).map(|()| None),
+        _ => return Ok(None),
+    };
+    // Only our own commit goes back to a worker; what was said about it is no word about another.
+    if queue.publication(id)?.is_none_or(|p| p.commit != head) {
+        return queue.repair_settled(id).map(|()| None);
+    }
+    // A commit that was repaired already is either not pushed yet, or its repair failed and a
+    // person reads the reason.
+    if rounds < 1 || queue.repair(id)?.is_some() {
+        return Ok(None);
+    }
+    let why = match look(failed, &main()?, github)? {
+        Next::Wait => return Ok(None),
+        Next::Ask(why) => why,
+        Next::Repair(proof) => match queue.start_repair(id, head, &proof, rounds)? {
+            Repair::Started(round) => return Ok(Some(round)),
+            Repair::Known => return Ok(None),
+            Repair::Limit => format!(
+                "{} still fails, and the limit of repairs is {rounds}",
+                proof.check
+            ),
+        },
+    };
+    queue.repair_asks(id, &why)?;
+    Ok(None)
+}
+
 /// Looks at the failed checks in their order; the first one that is clear decides. `main` is the
 /// newest commit of the main branch. An error says only that GitHub did not answer.
 pub fn look(failed: &[FailedCheck], main: &str, github: &dyn Answers) -> Result<Next, String> {
@@ -51,7 +96,7 @@ pub fn look(failed: &[FailedCheck], main: &str, github: &dyn Answers) -> Result<
             Some(Repeat::Started) => return Ok(Next::Wait),
             Some(Repeat::Already) => {}
             None => {
-                skip("belongs to a service that Conyard cannot read");
+                skip("is no failed job that Conyard can read");
                 continue;
             }
         }
@@ -177,7 +222,7 @@ mod tests {
         );
         let mut github = fake();
         github.repeat = |_| Ok(None);
-        assert!(reason(look(&checks(&["test"]), "m1", &github)).contains("cannot read"));
+        assert!(reason(look(&checks(&["test"]), "m1", &github)).contains("can read"));
         let mut github = fake();
         github.log = None;
         assert_eq!(
@@ -223,5 +268,153 @@ mod tests {
         };
         assert!(!proof.output.contains(&key), "{}", proof.output);
         assert!(proof.output.contains("the end"));
+    }
+
+    /// A published result with its commit `c1`, and a GitHub where the change is to blame.
+    fn published() -> (tempfile::TempDir, Queue, i64, Fake) {
+        use crate::{intake::Contract, queue::New};
+        let home = tempfile::tempdir().unwrap();
+        let mut q = Queue::open(home.path()).unwrap();
+        let contract =
+            Contract::parse("goal='g'\ndone_when='d'\nkind='code'\npaths=['a']").unwrap();
+        let new = New {
+            project: std::path::Path::new("/p"),
+            source: "test",
+            source_key: "t",
+            contract: &contract,
+            worker: None,
+            priority: 0,
+        };
+        let id = q.add(&new).unwrap().0;
+        prove(&mut q, id);
+        q.reserve(id, "b", "c1").unwrap();
+        q.record_pull_request(id, "https://x/1").unwrap();
+        let github = Fake {
+            repeat: |_| Ok(Some(Repeat::Already)),
+            main: |_| Ok(Some(false)),
+            log: Some(LOG.into()),
+            asked: RefCell::default(),
+        };
+        (home, q, id, github)
+    }
+
+    /// One attempt that ends in review.
+    fn prove(q: &mut Queue, id: i64) {
+        use crate::queue::{Ending, Owner, State};
+        let owner = Owner {
+            pid: 1,
+            started: "x".into(),
+        };
+        let c = q
+            .claim(Some(id), &owner, |_| Ok(("w".into(), "base".into())))
+            .unwrap()
+            .unwrap();
+        q.step(&c, State::Checking).unwrap();
+        let end = Ending {
+            state: State::Review,
+            reason: None,
+            session: None,
+            patch: None,
+            tokens_in: 0,
+            tokens_out: 0,
+        };
+        q.finish(&c, &end).unwrap();
+    }
+
+    fn red() -> Ci {
+        Ci::Failed(checks(&["test"]))
+    }
+
+    fn main() -> Result<String, String> {
+        Ok("m1".into())
+    }
+
+    fn state_of(q: &Queue, id: i64) -> (&'static str, Option<String>) {
+        let task = q.task(id).unwrap();
+        (task.state.name(), task.reason)
+    }
+
+    #[test]
+    fn a_project_without_repairs_asks_github_nothing() {
+        let (_home, mut q, id, github) = published();
+        assert_eq!(act(&mut q, id, "c1", &red(), 0, &main, &github), Ok(None));
+        assert_eq!(state_of(&q, id), ("review", None));
+        assert!(github.asked.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_failed_check_goes_back_to_work_once_and_at_the_limit_to_a_person() {
+        let (home, mut q, id, github) = published();
+        assert_eq!(
+            act(&mut q, id, "c1", &red(), 1, &main, &github),
+            Ok(Some(1))
+        );
+        assert_eq!(state_of(&q, id).0, "queued");
+        prove(&mut q, id);
+        // Proven, but not pushed yet: the old commit still fails on GitHub.
+        assert_eq!(act(&mut q, id, "c1", &red(), 1, &main, &github), Ok(None));
+        assert_eq!(state_of(&q, id), ("review", None));
+        // Its new commit, as publishing records it. A restart forgets no round.
+        q.record_newest_commit(id, "c2").unwrap();
+        q.db.execute("UPDATE publications SET commit_sha = 'c2'", [])
+            .unwrap();
+        drop(q);
+        let mut q = Queue::open(home.path()).unwrap();
+        for _ in 0..2 {
+            assert_eq!(act(&mut q, id, "c2", &red(), 1, &main, &github), Ok(None));
+        }
+        let why = "test still fails, and the limit of repairs is 1";
+        assert_eq!(state_of(&q, id), ("review", Some(why.into())));
+        let told = |q: &Queue| {
+            let events = q.events(id).unwrap();
+            events.iter().filter(|e| e.1 == "no_repair").count()
+        };
+        assert_eq!(told(&q), 1, "the history says it once");
+        // Somebody repairs it by hand.
+        assert_eq!(act(&mut q, id, "c3", &red(), 1, &main, &github), Ok(None));
+        assert_eq!(state_of(&q, id), ("review", None));
+    }
+
+    #[test]
+    fn a_check_that_fails_on_main_too_is_for_a_person_until_it_passes() {
+        let (_home, mut q, id, mut github) = published();
+        github.main = |_| Ok(Some(true));
+        assert_eq!(act(&mut q, id, "c1", &red(), 2, &main, &github), Ok(None));
+        let why = "test fails on the main branch too";
+        assert_eq!(state_of(&q, id), ("review", Some(why.into())));
+        // Running and unknown, as after a cancelled check, decide nothing.
+        for said in [Ci::Running, Ci::Unknown, Ci::Nothing] {
+            assert_eq!(act(&mut q, id, "c1", &said, 2, &main, &github), Ok(None));
+            assert_eq!(state_of(&q, id), ("review", Some(why.into())));
+        }
+        assert_eq!(
+            act(&mut q, id, "c1", &Ci::Passed, 2, &main, &github),
+            Ok(None)
+        );
+        assert_eq!(state_of(&q, id), ("review", None));
+    }
+
+    #[test]
+    fn a_repeated_check_or_a_silent_github_changes_nothing() {
+        let (_home, mut q, id, mut github) = published();
+        github.repeat = |_| Ok(Some(Repeat::Started));
+        assert_eq!(act(&mut q, id, "c1", &red(), 2, &main, &github), Ok(None));
+        github.repeat = |_| Err("offline".into());
+        assert!(act(&mut q, id, "c1", &red(), 2, &main, &github).is_err());
+        let fails = || Err("no fetch".to_string());
+        assert!(act(&mut q, id, "c1", &red(), 2, &fails, &github).is_err());
+        assert_eq!(state_of(&q, id), ("review", None));
+    }
+
+    #[test]
+    fn a_commit_of_somebody_else_is_not_sent_back() {
+        let (_home, mut q, id, github) = published();
+        q.record_newest_commit(id, "theirs").unwrap();
+        assert_eq!(
+            act(&mut q, id, "theirs", &red(), 2, &main, &github),
+            Ok(None)
+        );
+        assert_eq!(state_of(&q, id).0, "review");
+        assert!(github.asked.borrow().is_empty());
     }
 }
