@@ -20,7 +20,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-mod at_work;
+pub mod at_work;
 mod ci;
 pub mod joined;
 pub mod repairs;
