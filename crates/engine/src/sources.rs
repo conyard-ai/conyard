@@ -212,12 +212,10 @@ fn said_about(json: &str, check: &str) -> Result<Option<bool>, String> {
         .map(|r| r["conclusion"].as_str())
         .collect();
     Ok(
-        if conclusions.iter().any(|c| {
-            matches!(
-                c,
-                Some("failure" | "timed_out" | "startup_failure" | "action_required")
-            )
-        }) {
+        if conclusions
+            .iter()
+            .any(|c| matches!(c, Some("failure" | "timed_out" | "startup_failure")))
+        {
             Some(true)
         } else if v["total_count"]
             .as_u64()
@@ -571,7 +569,7 @@ mod tests {
 
     #[test]
     fn said_about_finds_a_failed_check() {
-        for conclusion in ["failure", "timed_out", "startup_failure", "action_required"] {
+        for conclusion in ["failure", "timed_out", "startup_failure"] {
             let json = check_runs(&[
                 ("lint", Some("success")),
                 ("test", Some("success")),
@@ -602,6 +600,8 @@ mod tests {
             check_runs(&[("lint", Some("failure"))]),
             check_runs(&[("test", None)]),
             check_runs(&[("test", Some("cancelled"))]),
+            // It waits for a person, so it did not fail.
+            check_runs(&[("test", Some("action_required"))]),
             check_runs(&[("test", Some("success")), ("test", None)]),
             check_runs(&[("test", Some("success")), ("test", Some("cancelled"))]),
         ] {
