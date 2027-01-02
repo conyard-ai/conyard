@@ -2,7 +2,10 @@
 
 use crate::{intake::Contract, publish};
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 
 const GITHUB: &str = "github";
 
@@ -34,7 +37,7 @@ pub struct Found {
 pub enum Repeat {
     /// It runs again now, or did so since this link was made. The newest link says how it ended.
     Started,
-    /// This link is to the second run of the job, so its failure counts.
+    /// This link is to a later run of the job, so its failure counts.
     Already,
 }
 
@@ -86,22 +89,17 @@ impl GitHub {
         let Some((repo, job)) = job_of(link) else {
             return Ok(None);
         };
-        let ask = |path: &str| publish::tool("gh", &["api", path], &self.dir);
-        let found = ask(&format!("repos/{repo}/actions/jobs/{job}"))?;
-        let run = format!(
-            "repos/{repo}/actions/runs/{}",
-            field(&found, "run_id", Value::as_u64)?
-        );
-        let began = ask(&run)?;
-        let path = format!("{run}/jobs?filter=latest&per_page=100");
+        let path = format!("repos/{repo}/actions/jobs/{job}");
+        let found = publish::tool("gh", &["api", &path], &self.dir)?;
+        let run = field(&found, "run_id", Value::as_u64)?.to_string();
+        let path = format!("repos/{repo}/actions/runs/{run}/jobs?filter=all&per_page=100");
         // One job in each line, from all pages. An answer without jobs is an error of `gh`.
-        let line = ".jobs[] | \"\\(.id) \\(.started_at) \\(.name)\"";
+        let line = ".jobs[] | \"\\(.started_at) \\(.name)\"";
         let words = ["api", "--paginate", &path, "--jq", line];
-        let newest = publish::tool("gh", &words, &self.dir)?;
-        let next = next_step(&job, &found, &began, &newest)?;
+        let all = publish::tool("gh", &words, &self.dir)?;
+        let next = next_step(&found, &all)?;
         if next == Next::Repeat {
-            let run = run.rsplit('/').next().unwrap_or_default();
-            let words = ["run", "rerun", run, "--repo", &repo, "--failed"];
+            let words = ["run", "rerun", &run, "--repo", &repo, "--failed"];
             publish::tool("gh", &words, &self.dir)?;
         }
         Ok(Some(match next {
@@ -181,40 +179,40 @@ enum Next {
     Repeat,
     /// The job ran again, and another link says how that ended.
     Newer,
-    /// This is the second run of the job, so its failure counts.
+    /// The job ran again, and this is its newest run, so its failure counts.
     Counts,
 }
 
-/// Decides from GitHub's answers about the job, its run and the newest jobs of that run, each
-/// as `id start name`. A new attempt lists every job again with a new number. One that did not
-/// run again keeps its old start, so it began before the attempt did.
-fn next_step(job: &str, found: &str, run: &str, newest: &str) -> Result<Next, String> {
+/// Decides from GitHub's answer about the job and from the jobs of all attempts of its run, each
+/// as `start name`. A new attempt lists every job again, and one that did not run again keeps
+/// its old start. So a job ran as often as it has different starts.
+fn next_step(found: &str, all: &str) -> Result<Next, String> {
     let text = |v: &Value| v.as_str().map(str::to_string);
-    let name = field(found, "name", text)?;
-    let began = field(run, "run_started_at", text)?;
-    if field(run, "run_attempt", Value::as_u64)? == 1 {
-        return Ok(Next::Repeat);
-    }
-    let (id, start) = newest
+    let (name, began) = (
+        field(found, "name", text)?,
+        field(found, "started_at", text)?,
+    );
+    let starts: BTreeSet<&str> = all
         .lines()
-        .filter_map(|line| {
-            let (id, rest) = line.split_once(' ')?;
-            let (start, this) = rest.split_once(' ')?;
-            (this == name).then_some((id, start))
-        })
-        .next()
-        .ok_or_else(|| format!("GitHub does not list the job {name:?} any more"))?;
-    // Both are times like 2027-01-02T13:36:02Z, so their order is the one of the letters.
-    Ok(if start < began.as_str() {
+        .filter_map(|line| line.split_once(' '))
+        .filter(|(_, this)| *this == name)
+        .map(|(start, _)| start)
+        .collect();
+    if !starts.contains(began.as_str()) {
+        return Err(format!("GitHub does not list the job {name:?}"));
+    }
+    // Times like 2027-01-02T13:36:02Z, so their order is the one of the letters. A job that
+    // still waits has `null`, which comes after all of them.
+    Ok(if starts.len() == 1 {
         Next::Repeat
-    } else if id == job {
+    } else if starts.last() == Some(&began.as_str()) {
         Next::Counts
     } else {
         Next::Newer
     })
 }
 
-/// One field of GitHub's answer about a job or a run.
+/// One field of GitHub's answer about a job.
 fn field<T>(json: &str, name: &str, read: impl Fn(&Value) -> Option<T>) -> Result<T, String> {
     let v: Value =
         serde_json::from_str(json).map_err(|_| "GitHub's answer is not readable".to_string())?;
@@ -445,37 +443,40 @@ mod tests {
 
     #[test]
     fn a_failed_job_is_repeated_once_and_then_counts() {
-        let job = r#"{"name": "test (linux)", "run_id": 1}"#;
-        let run =
-            |n: u64| format!(r#"{{"run_attempt": {n}, "run_started_at": "2027-01-02T10:00:00Z"}}"#);
-        let newest = "7 2027-01-02T10:00:05Z lint\n8 2027-01-02T10:00:04Z test (linux)\n";
-        let next = |id: &str, n: u64, newest: &str| next_step(id, job, &run(n), newest);
-        assert_eq!(next("8", 1, newest), Ok(Next::Repeat));
-        assert_eq!(next("3", 2, newest), Ok(Next::Newer), "the link is old");
-        assert_eq!(next("8", 2, newest), Ok(Next::Counts));
-        // A person repeated only `lint`: this job has a new number, but never ran again.
-        let only_lint = "7 2027-01-02T10:00:05Z lint\n8 2027-01-02T09:00:04Z test (linux)\n";
-        for id in ["3", "8"] {
-            assert_eq!(next(id, 2, only_lint), Ok(Next::Repeat), "{id}");
-        }
+        let next = |start: &str, all: &[&str]| {
+            let job = format!(r#"{{"name": "test (linux)", "started_at": "{start}"}}"#);
+            next_step(&job, &all.join("\n"))
+        };
+        let (first, second) = ("2027-01-02T09:00:04Z", "2027-01-02T10:00:04Z");
+        let (one, two) = (
+            format!("{first} test (linux)"),
+            format!("{second} test (linux)"),
+        );
+        let lint = "2027-01-02T10:00:05Z lint";
+        assert_eq!(next(first, &[&one, lint]), Ok(Next::Repeat));
+        assert_eq!(next(first, &[&one, lint, &two]), Ok(Next::Newer));
+        assert_eq!(next(second, &[&one, lint, &two]), Ok(Next::Counts));
+        // A person repeated only `lint`, before or after: this job is listed again each time.
+        assert_eq!(next(first, &[&one, lint, &one]), Ok(Next::Repeat));
+        assert_eq!(next(second, &[&one, &two, lint, &two]), Ok(Next::Counts));
+        // Its second run still waits for a machine.
+        assert_eq!(next(first, &[&one, "null test (linux)"]), Ok(Next::Newer));
     }
 
     #[test]
     fn an_answer_that_is_not_complete_repeats_nothing() {
-        let job = r#"{"name": "test"}"#;
-        let run = r#"{"run_attempt": 2, "run_started_at": "2027-01-02T10:00:00Z"}"#;
-        for (job, run, newest) in [
-            ("", run, "8 2027-01-02T10:00:04Z test"),
-            ("{}", run, "8 2027-01-02T10:00:04Z test"),
-            (job, "{}", "8 2027-01-02T10:00:04Z test"),
-            (job, r#"{"run_attempt": "1", "run_started_at": "x"}"#, ""),
-            (job, run, ""),
-            (job, run, "8 2027-01-02T10:00:04Z other"),
+        let job = r#"{"name": "test", "started_at": "2027-01-02T09:00:04Z"}"#;
+        for (job, all) in [
+            ("", "2027-01-02T09:00:04Z test"),
+            (r#"{"name": "test"}"#, "2027-01-02T09:00:04Z test"),
+            (
+                r#"{"started_at": "2027-01-02T09:00:04Z"}"#,
+                "2027-01-02T09:00:04Z test",
+            ),
+            (job, ""),
+            (job, "2027-01-02T09:00:04Z other"),
         ] {
-            assert!(
-                next_step("8", job, run, newest).is_err(),
-                "{job} {run} {newest}"
-            );
+            assert!(next_step(job, all).is_err(), "{job} {all}");
         }
     }
 
