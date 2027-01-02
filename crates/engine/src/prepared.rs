@@ -52,6 +52,25 @@ pub fn stops(
     Ok(problems)
 }
 
+/// One problem for each entry of `paths` without a pattern sign that a protected entry
+/// matches, even when the file does not exist yet. An entry with a pattern sign is no
+/// problem here: `missing_hints` tells which protected files it covers.
+pub fn protected_paths(
+    contract: &Contract,
+    protected: &[String],
+    always: &[&str],
+) -> Result<Vec<String>, String> {
+    let mut entries = protected.to_vec();
+    entries.extend(always.iter().map(|p| (*p).to_string()));
+    let globs = globs(&entries)?;
+    Ok(contract
+        .paths
+        .iter()
+        .filter(|p| plain(p) && globs.is_match(p))
+        .map(|p| format!("{p} is protected, so no task may change it. Take it out of the paths."))
+        .collect())
+}
+
 /// The names that the checks leave out: each word that stands after `--skip` or
 /// `--deselect`, and the part after the sign in `--skip=WORD` and
 /// `--deselect=WORD`, in the order they stand, each only once. A sign without a
@@ -112,7 +131,7 @@ fn keep(names: &mut Vec<String>, word: &str) {
 }
 
 /// Whether the path has none of the signs that make it a pattern.
-fn plain(path: &str) -> bool {
+pub(crate) fn plain(path: &str) -> bool {
     !path.chars().any(|c| matches!(c, '*' | '?' | '[' | '{'))
 }
 
@@ -319,5 +338,35 @@ mod tests {
         assert!(skipped(&other_sign).is_empty());
         assert!(skipped(&words(&["cargo test --offline"])).is_empty());
         assert!(skipped(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_protected_file_is_a_problem_even_when_it_does_not_exist_yet() {
+        let c = contract(&["AGENTS.md", "src/new.rs"], "a new file", "It works.");
+        let protected = words(&["AGENTS.md"]);
+        assert_eq!(
+            protected_paths(&c, &protected, &crate::agent::edit::ALWAYS_PROTECTED).unwrap(),
+            ["AGENTS.md is protected, so no task may change it. Take it out of the paths."]
+        );
+    }
+
+    #[test]
+    fn a_protected_pattern_covers_a_file_below_it_but_its_own_entry_has_no_problem() {
+        let c = contract(
+            &[
+                ".conyard/project.toml",
+                ".conyard/**",
+                "src/a.rs",
+                "crates/*/Cargo.toml",
+            ],
+            "g",
+            "d",
+        );
+        assert_eq!(
+            protected_paths(&c, &[], &crate::agent::edit::ALWAYS_PROTECTED).unwrap(),
+            [
+                ".conyard/project.toml is protected, so no task may change it. Take it out of the paths."
+            ]
+        );
     }
 }

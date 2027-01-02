@@ -7,6 +7,9 @@ use crate::{
 use globset::GlobSet;
 use std::{fs, path::Path};
 
+/// Entries that no task may change, whatever the task or project says.
+pub const ALWAYS_PROTECTED: [&str; 3] = [".conyard", ".conyard/**", "opencode.json"];
+
 /// Where a tool may change files, built from the task and the project.
 pub struct Rules {
     /// Paths the task allows.
@@ -21,14 +24,10 @@ pub struct Rules {
 
 impl Rules {
     /// `allowed` is `contract.paths`, `protected` is `config.protected`, `tests` is `config.tests`.
-    /// `.conyard` and `opencode.json` are protected whatever the task or project says.
+    /// `ALWAYS_PROTECTED` holds whatever the task or project says.
     pub fn new(allowed: &[String], protected: &[String], tests: &[String]) -> Result<Self, String> {
         let mut always = protected.to_vec();
-        always.extend([
-            ".conyard".into(),
-            ".conyard/**".into(),
-            "opencode.json".into(),
-        ]);
+        always.extend(ALWAYS_PROTECTED.iter().map(|p| (*p).into()));
         Ok(Self {
             allowed: globs(allowed)?,
             protected: globs(&always)?,

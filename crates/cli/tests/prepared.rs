@@ -327,3 +327,44 @@ fn adding_a_known_task_again_does_not_repeat_the_reason_of_anyway() {
     assert_eq!(reasons.len(), 1, "{events:?}");
     assert_eq!(reasons[0].2, "it is on another branch");
 }
+
+#[test]
+fn a_protected_file_is_refused_and_anyway_adds_it() {
+    let home = Home::new();
+    let (root, task) = setup(&home);
+    fs::write(
+        &task,
+        "goal='g'\ndone_when='d'\nkind='code'\npaths=['.conyard/project.toml']\n",
+    )
+    .unwrap();
+    let mut args = vec![
+        "add",
+        task.to_str().unwrap(),
+        "--project",
+        root.to_str().unwrap(),
+    ];
+    let out = home.call(&args);
+    assert_eq!(out.status.code(), Some(2));
+    let text = Home::text(&out);
+    assert!(
+        text.contains("The task was not added:\n")
+            && text.contains(
+                "- .conyard/project.toml is protected, so no task may change it. \
+                 Take it out of the paths.\n"
+            )
+            && text.contains("Correct it, or add it with --anyway \"REASON\"."),
+        "{text}"
+    );
+    assert!(home.queue().tasks().unwrap().is_empty());
+
+    args.extend(["--anyway", "a rule change"]);
+    let out = home.call(&args);
+    assert!(out.status.success(), "{}", Home::text(&out));
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.contains("Task 1 is queued")
+            && text.contains("Added anyway: .conyard/project.toml is protected"),
+        "{text}"
+    );
+    assert_eq!(home.queue().tasks().unwrap().len(), 1);
+}
