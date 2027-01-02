@@ -149,7 +149,7 @@ fn real_check(place: &Place, root: &Path, work: &Path, tmp: &Path) -> Result<Rep
     let project = run::open_enabled(root, &place.conyard_home)?;
     let slots = place.slots(&|| crate::work::stopping());
     let mut report = crate::check::run(&project.config, &place.home, work, tmp, &slots)?;
-    if !report.passed {
+    if !report.passed && !crate::work::stopping() {
         report = crate::check::run(&project.config, &place.home, work, tmp, &slots)?;
     }
     if crate::work::stopping() {
