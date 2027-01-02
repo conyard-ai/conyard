@@ -217,6 +217,12 @@ fn said_about(json: &str, check: &str) -> Result<Option<bool>, String> {
             )
         }) {
             Some(true)
+        } else if v["total_count"]
+            .as_u64()
+            .is_none_or(|all| all > runs.len() as u64)
+        {
+            // A run of this check may stand on a page that was not read.
+            None
         } else if !conclusions.is_empty()
             && conclusions
                 .iter()
@@ -558,7 +564,7 @@ mod tests {
             .iter()
             .map(|(name, conclusion)| serde_json::json!({"name": name, "conclusion": conclusion}))
             .collect();
-        serde_json::json!({"check_runs": runs}).to_string()
+        serde_json::json!({"total_count": runs.len(), "check_runs": runs}).to_string()
     }
 
     #[test]
@@ -599,6 +605,12 @@ mod tests {
         ] {
             assert_eq!(said_about(&json, "test"), Ok(None), "{json}");
         }
+        // More runs than the answer lists: only a failure is certain.
+        let more = |json: String| json.replace("\"total_count\":1", "\"total_count\":101");
+        let json = more(check_runs(&[("test", Some("success"))]));
+        assert_eq!(said_about(&json, "test"), Ok(None), "{json}");
+        let json = more(check_runs(&[("test", Some("failure"))]));
+        assert_eq!(said_about(&json, "test"), Ok(Some(true)), "{json}");
     }
 
     #[test]
@@ -632,17 +644,11 @@ mod tests {
     fn failed_on_refuses_a_wrong_commit() {
         // A missing directory makes a stray `gh` call fail without running it.
         let source = GitHub::new(Path::new("no-such-folder-for-conyard-tests"));
-        let mut short = "0123456789abcdef".repeat(2);
-        short.pop();
-        let long = format!("{}0", "0123456789abcdef".repeat(2));
-        for commit in [
-            "",
-            "abc123",
-            &short,
-            &long,
-            "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF",
-            "0123456789abcdef0123456789abcdef0123456789abcdeg",
-        ] {
+        let good = "0123456789".repeat(4);
+        assert!(commit_sha(&good) && commit_sha(&good.replace('9', "f")));
+        let (short, long) = (&good[1..], format!("{good}0"));
+        let (upper, other) = (good.replace('9', "A"), good.replace('9', "g"));
+        for commit in ["", short, &long, &upper, &other] {
             let err = source.failed_on(LINK, "test", commit).unwrap_err();
             assert!(err.contains("commit"), "{commit}: {err}");
         }
