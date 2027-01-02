@@ -81,6 +81,23 @@ impl GitHub {
         publish::tool("gh", &words, &self.dir).map(Some)
     }
 
+    /// Whether a check with the same name failed on `commit` in the repository of a failed
+    /// check's job link. `None` when the link is unknown or the answer says nothing conclusive
+    /// about that check on that commit.
+    pub fn failed_on(&self, link: &str, check: &str, commit: &str) -> Result<Option<bool>, String> {
+        let Some((repo, _)) = job_of(link) else {
+            return Ok(None);
+        };
+        if !commit_sha(commit) {
+            return Err(format!(
+                "the commit {commit:?} is not 40 hexadecimal characters"
+            ));
+        }
+        let path = format!("repos/{repo}/commits/{commit}/check-runs?per_page=100");
+        let found = publish::tool("gh", &["api", &path], &self.dir)?;
+        said_about(&found, check)
+    }
+
     /// Runs the failed jobs of a GitHub Actions run once more, unless this job already did.
     pub fn repeat_once(&self, link: &str) -> Result<Option<Repeat>, String> {
         let Some((repo, job)) = job_of(link) else {
@@ -169,6 +186,47 @@ fn job_of(link: &str) -> Option<(String, String)> {
 /// Digits only, and not empty.
 fn digits(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// A full git object name: 40 lowercase hexadecimal characters.
+fn commit_sha(s: &str) -> bool {
+    s.len() == 40
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// What GitHub's `check-runs` answer says about one check's conclusion. `Some(true)` for a
+/// failed run, `Some(false)` when every run of that check passed, `None` when it says nothing
+/// conclusive about this check.
+fn said_about(json: &str, check: &str) -> Result<Option<bool>, String> {
+    let v: Value =
+        serde_json::from_str(json).map_err(|_| "GitHub's answer is not readable".to_string())?;
+    let Some(runs) = v["check_runs"].as_array() else {
+        return Err("GitHub's answer has no check_runs".into());
+    };
+    let conclusions: Vec<Option<&str>> = runs
+        .iter()
+        .filter(|r| r["name"].as_str() == Some(check))
+        .map(|r| r["conclusion"].as_str())
+        .collect();
+    Ok(
+        if conclusions.iter().any(|c| {
+            matches!(
+                c,
+                Some("failure" | "timed_out" | "startup_failure" | "action_required")
+            )
+        }) {
+            Some(true)
+        } else if !conclusions.is_empty()
+            && conclusions
+                .iter()
+                .all(|c| matches!(c, Some("success" | "neutral" | "skipped")))
+        {
+            Some(false)
+        } else {
+            None
+        },
+    )
 }
 
 /// What a link to a failed job asks for.
@@ -490,6 +548,118 @@ mod tests {
         assert_eq!(
             source
                 .repeat_once("https://gitlab.com/acme/conyard/-/jobs/456")
+                .unwrap(),
+            None
+        );
+    }
+
+    fn check_runs(runs: &[(&str, Option<&str>)]) -> String {
+        let runs: Vec<Value> = runs
+            .iter()
+            .map(|(name, conclusion)| serde_json::json!({"name": name, "conclusion": conclusion}))
+            .collect();
+        serde_json::json!({"check_runs": runs}).to_string()
+    }
+
+    #[test]
+    fn said_about_finds_a_failed_check() {
+        for conclusion in ["failure", "timed_out", "startup_failure", "action_required"] {
+            let json = check_runs(&[
+                ("lint", Some("success")),
+                ("test", Some("success")),
+                ("test", Some(conclusion)),
+            ]);
+            assert_eq!(said_about(&json, "test"), Ok(Some(true)), "{conclusion}");
+        }
+    }
+
+    #[test]
+    fn said_about_finds_a_passed_check() {
+        for conclusion in ["success", "neutral", "skipped"] {
+            let json = check_runs(&[("test", Some(conclusion))]);
+            assert_eq!(said_about(&json, "test"), Ok(Some(false)), "{conclusion}");
+        }
+        let json = check_runs(&[
+            ("test", Some("success")),
+            ("test", Some("neutral")),
+            ("test", Some("skipped")),
+        ]);
+        assert_eq!(said_about(&json, "test"), Ok(Some(false)));
+    }
+
+    #[test]
+    fn said_about_is_unclear_for_missing_running_or_cancelled_checks() {
+        for json in [
+            check_runs(&[]),
+            check_runs(&[("lint", Some("failure"))]),
+            check_runs(&[("test", None)]),
+            check_runs(&[("test", Some("cancelled"))]),
+            check_runs(&[("test", Some("success")), ("test", None)]),
+            check_runs(&[("test", Some("success")), ("test", Some("cancelled"))]),
+        ] {
+            assert_eq!(said_about(&json, "test"), Ok(None), "{json}");
+        }
+    }
+
+    #[test]
+    fn said_about_looks_only_at_the_named_check() {
+        let json = check_runs(&[
+            ("lint", Some("failure")),
+            ("test (linux)", Some("failure")),
+            ("test", Some("success")),
+        ]);
+        assert_eq!(said_about(&json, "test"), Ok(Some(false)));
+        assert_eq!(said_about(&json, "lint"), Ok(Some(true)));
+        let json = check_runs(&[("lint", Some("failure")), ("test", None)]);
+        assert_eq!(said_about(&json, "test"), Ok(None));
+    }
+
+    #[test]
+    fn said_about_errors_on_bad_answers() {
+        for json in [
+            "",
+            "not json",
+            "{}",
+            r#"{"check_runs": null}"#,
+            r#"{"check_runs": "test"}"#,
+        ] {
+            assert!(said_about(json, "test").is_err(), "{json}");
+        }
+    }
+
+    /// A wrong commit ends before `gh` is called.
+    #[test]
+    fn failed_on_refuses_a_wrong_commit() {
+        // A missing directory makes a stray `gh` call fail without running it.
+        let source = GitHub::new(Path::new("no-such-folder-for-conyard-tests"));
+        let mut short = "0123456789abcdef".repeat(2);
+        short.pop();
+        let long = format!("{}0", "0123456789abcdef".repeat(2));
+        for commit in [
+            "",
+            "abc123",
+            &short,
+            &long,
+            "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF",
+            "0123456789abcdef0123456789abcdef0123456789abcdeg",
+        ] {
+            let err = source.failed_on(LINK, "test", commit).unwrap_err();
+            assert!(err.contains("commit"), "{commit}: {err}");
+        }
+    }
+
+    /// A link of another service ends before `gh` is called.
+    #[test]
+    fn failed_on_skips_a_link_of_another_service() {
+        // A missing directory makes a stray `gh` call fail without running it.
+        let source = GitHub::new(Path::new("no-such-folder-for-conyard-tests"));
+        assert_eq!(
+            source
+                .failed_on(
+                    "https://gitlab.com/acme/conyard/-/jobs/456",
+                    "test",
+                    &"0123456789abcdef".repeat(2)
+                )
                 .unwrap(),
             None
         );
