@@ -610,12 +610,13 @@ fn bug_not_shown(report: &Report, new_tests: &[&String]) -> Option<(String, Stri
     }
 }
 
-/// The first line of an output that names an error, cut to what fits in a reason.
+/// The first line of an output that is an error, cut to what fits in a reason: it starts with
+/// the word, or names a kind of error such as `ImportError: `. Names and warnings do not count.
 fn first_error(output: &str) -> Option<String> {
-    let line = output
-        .lines()
-        .map(str::trim)
-        .find(|l| l.to_lowercase().contains("error"))?;
+    let line = output.lines().map(str::trim).find(|l| {
+        let l = l.to_lowercase();
+        l.starts_with("error") || (l.contains("error: ") && !l.starts_with("warning"))
+    })?;
     Some(line.chars().filter(|c| !c.is_control()).take(200).collect())
 }
 
@@ -933,7 +934,7 @@ mod tests {
         let new = "test_new".to_string();
         let mut old = report(false, &[]);
         old.output =
-            "   Compiling x\nerror[E0425]: cannot find function `add_all`\n --> a\n".into();
+            "   Compiling thiserror v1\nwarning: unused `last_error`\nerror[E0425]: cannot find function `add_all`\n --> a\n".into();
         let (reason, _) = bug_not_shown(&old, &[&new]).unwrap();
         assert!(
             reason
