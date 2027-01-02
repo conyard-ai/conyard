@@ -2,12 +2,15 @@
 //! Agents never reach this code and never see a GitHub login.
 
 use crate::{
+    check::Report,
     ci::{self, Ci},
+    fresh,
     intake::Contract,
     process,
     queue::{Queue, Review, Reviewer, State},
-    run::Place,
-    workspace::{git, git_index},
+    recheck::{self, Recheck},
+    run::{self, Place},
+    workspace::{git, git_index, main_ref},
 };
 use serde_json::Value;
 use std::{
@@ -16,7 +19,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 /// Runs `git` or `gh` with the user's own settings and login, but without git hooks.
@@ -133,6 +136,35 @@ fn take_lock(place: &Place, id: i64) -> Result<Option<fs::File>, String> {
 
 /// Opens a pull request for a proven task. Each step can be repeated after a crash.
 pub fn publish(place: &Place, queue: &mut Queue, id: i64) -> Result<Published, String> {
+    let root = queue.task(id)?.project.clone();
+    publish_with(place, queue, id, &|work, tmp| {
+        real_check(place, Path::new(&root), work, tmp)
+    })
+}
+
+/// The check of the real world: the project's own checks on the joined copy, in the
+/// check lock and with the places of this computer.
+fn real_check(place: &Place, root: &Path, work: &Path, tmp: &Path) -> Result<Report, String> {
+    place.locks_hold()?;
+    let project = run::open_enabled(root, &place.conyard_home)?;
+    let slots = place.slots(&|| crate::work::stopping());
+    let mut report = crate::check::run(&project.config, &place.home, work, tmp, &slots)?;
+    if !report.passed && !crate::work::stopping() {
+        report = crate::check::run(&project.config, &place.home, work, tmp, &slots)?;
+    }
+    if crate::work::stopping() {
+        return Err("Conyard was told to stop".into());
+    }
+    Ok(report)
+}
+
+/// `publish` with the check of the joined code given as a closure, so tests need no lock.
+fn publish_with(
+    place: &Place,
+    queue: &mut Queue,
+    id: i64,
+    check: &dyn Fn(&Path, &Path) -> Result<Report, String>,
+) -> Result<Published, String> {
     // Held until the pull request is recorded, so no second Conyard opens one.
     let Some(lock) = take_lock(place, id)? else {
         return Ok(Published::Busy);
@@ -155,6 +187,37 @@ pub fn publish(place: &Place, queue: &mut Queue, id: i64) -> Result<Published, S
             // No commit before there is room for its pull request. `reserve` asks again
             // in its transaction, which makes the final decision.
             queue.has_room(id)?;
+            let patch = queue.patch(id)?.ok_or("the patch is gone")?;
+            let patch = PathBuf::from(patch);
+            // Only proven work without a publication is joined with the newest code.
+            fresh::fetch(root, SystemTime::now())?;
+            let main = main_ref(root)?;
+            let newest = git(root, &["rev-parse", &format!("{main}^{{commit}}")])?
+                .trim()
+                .to_string();
+            if let Some(why) = queue.held_at(id, &newest)? {
+                return Err(why);
+            }
+            let base = queue.base(id)?;
+            if newest != base {
+                let (outcome, out) =
+                    joined_check(place, root, &main, &base, &newest, &patch, check)?;
+                match outcome {
+                    Recheck::Same => {}
+                    Recheck::Holds => {
+                        queue.rejoined(id, &newest, &out.display().to_string())?;
+                    }
+                    Recheck::Broken(why) => {
+                        queue.held_back(id, &newest, &why)?;
+                        return Err(why);
+                    }
+                    Recheck::Done => {
+                        let why = "The newest code holds this work already. Is it still needed?";
+                        queue.held_back(id, &newest, why)?;
+                        return Err(why.into());
+                    }
+                }
+            }
             let commit = commit(place, queue, id, root, &title)?;
             queue.reserve(id, &branch(queue, id, &title)?, &commit)?
         }
@@ -394,6 +457,33 @@ fn checked_commit(
         return Err("the commit does not match the proven change, so nothing was published".into());
     }
     Ok(commit)
+}
+
+/// Joins the proven patch with the newest commit of `main` in a work folder of its own below
+/// `work` in the Conyard folder, and checks it there. The folder is gone afterwards.
+fn joined_check(
+    place: &Place,
+    root: &Path,
+    main: &str,
+    base: &str,
+    newest: &str,
+    patch: &Path,
+    check: &dyn Fn(&Path, &Path) -> Result<Report, String>,
+) -> Result<(Recheck, PathBuf), String> {
+    let work = place.conyard_home.join("work").join(format!(
+        "join-{}-{}",
+        std::process::id(),
+        crate::run::new_id()
+    ));
+    let out = patch.with_file_name(format!(
+        "joined-{}.patch",
+        newest.get(..12).unwrap_or(newest)
+    ));
+    let result = recheck::recheck(&work, root, main, base, newest, patch, &out, |_, files| {
+        check(files, &work.join("tmp"))
+    });
+    let _ = fs::remove_dir_all(&work);
+    Ok((result?, out))
 }
 
 fn slug(title: &str) -> String {
@@ -1426,6 +1516,7 @@ mod tests {
             };
             let first = new.tree_of(before);
             new.base = tool("git", &["commit-tree", &first, "-m", "base"], &new.root).unwrap();
+            git(&new.root, &["update-ref", "refs/heads/main", &new.base]).unwrap();
             let after = new.tree_of(after);
             let file = new.place.conyard_home.join("changes.patch");
             let out = format!("--output={}", file.display());
@@ -1467,6 +1558,15 @@ mod tests {
             }
             let tree = git_index(&self.root, &["write-tree"], &index).unwrap();
             tree.trim().into()
+        }
+
+        /// A newer commit of the main branch with exactly these files.
+        fn move_main(&self, files: Files) -> String {
+            let tree = self.tree_of(files);
+            let args = ["commit-tree", &tree, "-p", "refs/heads/main", "-m", "newer"];
+            let newest = tool("git", &args, &self.root).unwrap();
+            git(&self.root, &["update-ref", "refs/heads/main", &newest]).unwrap();
+            newest
         }
 
         fn commit(&self, tree: &str) -> Result<String, String> {
@@ -1675,6 +1775,124 @@ mod tests {
             assert!(err.contains("git push"), "{err}");
             assert_ne!(objects(&r.root), before, "no commit was made with room");
             assert!(q.publication(sixth).unwrap().is_some());
+        }
+
+        fn report(passed: bool) -> Result<Report, String> {
+            Ok(Report {
+                passed,
+                tests: Default::default(),
+                output: String::new(),
+                ms: 0,
+                doubt: None,
+                steps: Vec::new(),
+                touched: Vec::new(),
+            })
+        }
+
+        /// The error of `publish_with`, and how often the check ran. Even a good result ends in
+        /// an error here, because the repository has no remote to push to.
+        fn try_publish(
+            r: &Repo,
+            q: &mut Queue,
+            id: i64,
+            check: impl Fn(&Path) -> Result<Report, String>,
+        ) -> (String, usize) {
+            let ran = std::cell::Cell::new(0);
+            let why = publish_with(&r.place, q, id, &|files, _| {
+                ran.set(ran.get() + 1);
+                check(files)
+            })
+            .unwrap_err();
+            let work = r.place.conyard_home.join("work");
+            let left = fs::read_dir(work).map_or(0, |found| found.count());
+            assert_eq!(left, 0, "a work folder is left behind");
+            (why, ran.get())
+        }
+
+        fn proven_repo() -> (Repo, Queue, i64) {
+            let r = Repo::new(&[("a", "1\n")], &[("a", "2\n")]);
+            let mut q = Queue::open(&r.place.conyard_home).unwrap();
+            let id = proven_in(&r.root, &r.base, &mut q, "t", Some(&r.patch));
+            (r, q, id)
+        }
+
+        #[test]
+        fn an_unmoved_main_branch_needs_no_second_check() {
+            let (r, mut q, id) = proven_repo();
+            let (why, ran) = try_publish(&r, &mut q, id, |_| report(false));
+            assert!(why.contains("git push"), "{why}");
+            assert_eq!(ran, 0);
+            assert!(q.publication(id).unwrap().is_some());
+        }
+
+        #[test]
+        fn a_change_that_holds_is_committed_on_the_newest_code() {
+            let (r, mut q, id) = proven_repo();
+            let newest = r.move_main(&[("a", "1\n"), ("c", "new\n")]);
+            let (why, ran) = try_publish(&r, &mut q, id, |files| {
+                assert_eq!(fs::read_to_string(files.join("a")).unwrap(), "2\n");
+                assert_eq!(fs::read_to_string(files.join("c")).unwrap(), "new\n");
+                report(true)
+            });
+            assert!(why.contains("git push"), "{why}");
+            assert_eq!(ran, 1);
+            let commit = q.publication(id).unwrap().unwrap().commit;
+            let parent = git(&r.root, &["rev-parse", &format!("{commit}^")]).unwrap();
+            assert_eq!(parent.trim(), newest);
+            let tree = git(&r.root, &["rev-parse", &format!("{commit}^{{tree}}")]).unwrap();
+            assert_eq!(tree.trim(), r.tree_of(&[("a", "2\n"), ("c", "new\n")]));
+            let name = format!("joined-{}.patch", &newest[..12]);
+            assert!(q.patch(id).unwrap().unwrap().ends_with(&name));
+        }
+
+        #[test]
+        fn a_change_that_fails_on_the_newest_code_waits_until_that_moves_again() {
+            let (r, mut q, id) = proven_repo();
+            r.move_main(&[("a", "1\n"), ("c", "new\n")]);
+            let before = objects(&r.root);
+            let (why, ran) = try_publish(&r, &mut q, id, |_| report(false));
+            assert!(
+                why.contains("with the newest code the checks fail"),
+                "{why}"
+            );
+            assert_eq!(ran, 1);
+            let commits = |all: Vec<String>| all.iter().filter(|o| o.contains(" commit ")).count();
+            assert_eq!(commits(objects(&r.root)), commits(before));
+            assert!(q.publication(id).unwrap().is_none());
+            let task = q.task(id).unwrap();
+            assert_eq!(task.state, State::Review);
+            assert_eq!(task.reason.as_deref(), Some(why.as_str()));
+
+            assert_eq!(try_publish(&r, &mut q, id, |_| report(true)), (why, 0));
+
+            r.move_main(&[("a", "1\n"), ("c", "newer\n")]);
+            let (why, ran) = try_publish(&r, &mut q, id, |_| report(true));
+            assert!(why.contains("git push"), "{why}");
+            assert_eq!(ran, 1);
+            assert_eq!(q.task(id).unwrap().reason, None);
+        }
+
+        #[test]
+        fn work_that_the_newest_code_holds_already_is_not_published() {
+            let (r, mut q, id) = proven_repo();
+            r.move_main(&[("a", "2\n")]);
+            let (why, ran) = try_publish(&r, &mut q, id, |_| report(true));
+            assert!(why.contains("holds this work already"), "{why}");
+            assert_eq!(ran, 0);
+            assert!(q.publication(id).unwrap().is_none());
+        }
+
+        #[test]
+        fn a_check_that_cannot_run_stores_nothing() {
+            let (r, mut q, id) = proven_repo();
+            let newest = r.move_main(&[("a", "1\n"), ("c", "new\n")]);
+            let (why, ran) = try_publish(&r, &mut q, id, |_| Err("no lock".into()));
+            assert_eq!((why.as_str(), ran), ("no lock", 1));
+            assert_eq!(q.base(id).unwrap(), r.base);
+            assert_eq!(q.patch(id).unwrap().as_deref(), Some(r.patch.as_str()));
+            assert_eq!(q.task(id).unwrap().reason, None);
+            assert_eq!(q.held_at(id, &newest).unwrap(), None);
+            assert!(q.publication(id).unwrap().is_none());
         }
 
         /// `tool` uses the settings of the person on purpose, and a lock does not show them.
