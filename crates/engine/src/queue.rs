@@ -21,6 +21,7 @@ use std::{
 };
 
 mod ci;
+pub mod joined;
 pub mod repairs;
 pub mod reviews;
 
