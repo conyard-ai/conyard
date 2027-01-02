@@ -91,7 +91,9 @@ impl GitHub {
         let run = field(&found, "run_id", Value::as_u64)?.to_string();
         let path = format!("repos/{repo}/actions/runs/{run}/jobs?filter=all&per_page=100");
         // One job in each line, from all pages. An answer without jobs is an error of `gh`.
-        let line = ".jobs[] | \"\\(.run_attempt) \\(.started_at) \\(.name)\"";
+        // A job that was skipped or cancelled says nothing about the change.
+        let line = ".jobs[] | select(.conclusion != \"skipped\" and .conclusion != \"cancelled\") \
+                    | \"\\(.run_attempt) \\(.started_at) \\(.name)\"";
         let words = ["api", "--paginate", &path, "--jq", line];
         let all = publish::tool("gh", &words, &self.dir)?;
         let next = next_step(&found, &all)?;
@@ -181,29 +183,30 @@ enum Next {
 }
 
 /// Decides from GitHub's answer about the job and from the jobs of all attempts of its run, each
-/// as `attempt start name`. A new attempt lists every job again, and one that did not run again
-/// keeps its old start. So the first attempt with this start ran the job, and when the newest
-/// attempt has it no more, the job ran again since.
+/// as `attempt start name`. A new attempt may list a job that did not run again once more, with
+/// its old start. So the same start is the same run of the job, and only a job of this name in an
+/// attempt before or after those is another run of it.
 fn next_step(found: &str, all: &str) -> Result<Next, String> {
     let text = |v: &Value| v.as_str().map(str::to_string);
     let name = field(found, "name", text)?;
-    let this = format!("{} {name}", field(found, "started_at", text)?);
-    let jobs: Vec<(u64, &str)> = all
+    let start = field(found, "started_at", text)?;
+    let runs: Vec<(u64, &str)> = all
         .lines()
         .filter_map(|line| line.split_once(' '))
-        .filter_map(|(attempt, job)| Some((attempt.parse().ok()?, job)))
+        .filter_map(|(attempt, job)| Some((attempt.parse().ok()?, job.split_once(' ')?)))
+        .filter(|(_, (_, this))| *this == name)
+        .map(|(attempt, (start, _))| (attempt, start))
         .collect();
-    let newest = jobs.iter().map(|(attempt, _)| *attempt).max();
-    let listed = || jobs.iter().filter(|(_, job)| *job == this).map(|j| j.0);
-    let Some(ran) = listed().min() else {
+    let this = || runs.iter().filter(|run| run.1 == start).map(|run| run.0);
+    let (Some(first), Some(last)) = (this().min(), this().max()) else {
         return Err(format!("GitHub does not list the job {name:?}"));
     };
-    Ok(if listed().max() != newest {
+    Ok(if runs.iter().any(|run| run.0 > last) {
         Next::Newer
-    } else if ran == 1 {
-        Next::Repeat
-    } else {
+    } else if runs.iter().any(|run| run.0 < first) {
         Next::Counts
+    } else {
+        Next::Repeat
     })
 }
 
@@ -453,6 +456,9 @@ mod tests {
         assert_eq!(next("09:00", &[one, lint, copy]), Ok(Next::Repeat));
         let copy = "3 10:00 test (linux)";
         assert_eq!(next("10:00", &[one, two, copy]), Ok(Next::Counts));
+        // Also when GitHub would not list it again, and when it never ran in the first attempt.
+        assert_eq!(next("09:00", &[one, lint]), Ok(Next::Repeat));
+        assert_eq!(next("10:00", &["1 09:00 lint", two]), Ok(Next::Repeat));
         // Two jobs of the run have the same name.
         let other = "1 09:05 test (linux)";
         assert_eq!(next("09:00", &[one, other]), Ok(Next::Repeat));
