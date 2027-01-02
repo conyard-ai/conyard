@@ -55,6 +55,7 @@ impl Kind {
             Kind::Check => &[
                 ".config/gh/hosts.yml",
                 ".cargo/credentials.toml",
+                ".cargo/credentials",
                 ".claude.json",
                 ".local/share/opencode/auth.json",
                 "Library/Keychains/login.keychain-db",
@@ -319,6 +320,40 @@ mod needs_lock {
             let name = kind.name();
             assert_eq!(try_without(kind, strict, None), Ok(()), "{name}, {strict}");
         }
+    }
+
+    #[test]
+    fn a_check_reads_only_what_a_build_needs_of_the_cargo_folder() {
+        let home = fake_home();
+        let real = home.path().canonicalize().unwrap();
+        let open = ["bin/tool", "registry/a", "git/a", "config.toml", "config"];
+        let closed = ["credentials.toml", "credentials", "other", "more/a"];
+        for file in open.iter().chain(&closed) {
+            let path = real.join(".cargo").join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "text").unwrap();
+        }
+        let work = real.join("scratch");
+        let lock = Lock {
+            kind: Kind::Check,
+            home: real.clone(),
+            work: work.clone(),
+            tmp: work.clone(),
+            bin: work.clone(),
+            program: "/usr/bin/true".into(),
+        };
+        let reads = |file: &str| {
+            let path = quote(&real.join(".cargo").join(file));
+            let args = lock.wrap(&[
+                "/bin/sh",
+                "-c",
+                &format!("read -r x < {path}; [ -n \"$x\" ]"),
+            ]);
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            process::run(SANDBOX, &args, &work, LIMIT).unwrap().code == Some(0)
+        };
+        assert_eq!(open.map(reads), [true; 5]);
+        assert_eq!(closed.map(reads), [false; 4]);
     }
 
     #[test]

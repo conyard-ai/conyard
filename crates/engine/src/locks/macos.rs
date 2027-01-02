@@ -64,7 +64,9 @@ pub const CLIPBOARD: Option<&str> = Some("/usr/bin/pbpaste -pboard find > /dev/n
 #[cfg(test)]
 pub fn deny_rules(kind: Kind, strict: bool) -> Vec<usize> {
     let rules = rules(kind, strict);
-    (0..rules.iter().filter(|l| l.starts_with("(deny")).count()).collect()
+    let count = rules.iter().filter(|l| l.starts_with("(deny")).count();
+    // The last one of the check lock is a second barrier: what it names is closed already.
+    (0..count - usize::from(kind == Kind::Check)).collect()
 }
 
 /// The arguments that run `command` in the lock, without the deny rule `skip`.

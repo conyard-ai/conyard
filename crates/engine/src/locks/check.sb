@@ -9,6 +9,6 @@
 (allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo") (global-name "com.apple.system.opendirectoryd.membership") (global-name "com.apple.bsd.dirhelper") (global-name "com.apple.system.notification_center") (global-name "com.apple.system.logger") (global-name "com.apple.logd"))
 (deny process-exec (literal "/usr/bin/security") (literal "/usr/bin/osascript") (literal "/usr/bin/open") (literal "/bin/launchctl"))
 (allow file-read-metadata)
-(allow file-read* (subpath (param "WORK")) (subpath (param "TMP")) (subpath (string-append (param "HOME") "/.cargo")) (subpath (string-append (param "HOME") "/.rustup")) (subpath (string-append (param "HOME") "/.nvm")))
-(deny file-read* (literal (string-append (param "HOME") "/.cargo/credentials.toml")))
+(allow file-read* (subpath (param "WORK")) (subpath (param "TMP")) (subpath (string-append (param "HOME") "/.cargo/bin")) (subpath (string-append (param "HOME") "/.cargo/registry")) (subpath (string-append (param "HOME") "/.cargo/git")) (literal (string-append (param "HOME") "/.cargo/config.toml")) (literal (string-append (param "HOME") "/.cargo/config")) (subpath (string-append (param "HOME") "/.rustup")) (subpath (string-append (param "HOME") "/.nvm")))
+(deny file-read* (literal (string-append (param "HOME") "/.cargo/credentials.toml")) (literal (string-append (param "HOME") "/.cargo/credentials")))
 (allow file-write* (subpath (param "WORK")) (subpath (param "TMP")) (literal "/dev/null") (literal "/dev/tty"))

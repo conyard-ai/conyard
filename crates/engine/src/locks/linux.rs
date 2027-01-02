@@ -49,6 +49,8 @@ pub fn deny_rules(kind: Kind, strict: bool) -> Vec<usize> {
     match (kind, strict) {
         // Rule 2 of the agent exists only in the strict form.
         (Kind::Agent, false) => vec![0, 1, 3],
+        // Rule 2 of the check is a second barrier: what it names is closed already.
+        (Kind::Check, _) => vec![0, 1, 3],
         _ => vec![0, 1, 2, 3],
     }
 }
@@ -115,13 +117,24 @@ pub fn wrap(lock: &Lock, skip: Option<usize>, command: &[&str]) -> Vec<String> {
             read(&mut add, home(".local/share/opencode/bin"));
         }
         Kind::Check => {
-            for tools in [".cargo", ".rustup", ".nvm"] {
+            // Of the folder of Cargo only what a build needs.
+            for tools in [
+                ".cargo/bin",
+                ".cargo/registry",
+                ".cargo/git",
+                ".cargo/config.toml",
+                ".cargo/config",
+                ".rustup",
+                ".nvm",
+            ] {
                 read(&mut add, home(tools));
             }
-            // Rule 2: but not the login for publishing packages.
-            let login = home(".cargo/credentials.toml");
-            if skip != Some(2) && login.exists() {
-                add(&["--ro-bind", "/dev/null", &text(&login)]);
+            // Rule 2: but not the login for publishing packages, under both of its names.
+            for name in [".cargo/credentials.toml", ".cargo/credentials"] {
+                let login = home(name);
+                if skip != Some(2) && login.exists() {
+                    add(&["--ro-bind", "/dev/null", &text(&login)]);
+                }
             }
         }
     }
