@@ -29,6 +29,13 @@ pub struct Found {
     pub ready: Result<Contract, String>,
 }
 
+/// What happened when a failed job was offered one more run.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Repeat {
+    Started,
+    Already,
+}
+
 /// Open GitHub issues for one project folder.
 pub struct GitHub {
     dir: PathBuf,
@@ -70,6 +77,30 @@ impl GitHub {
             "--log-failed",
         ];
         publish::tool("gh", &words, &self.dir).map(Some)
+    }
+
+    /// Runs a failed GitHub Actions job once more, unless that already happened.
+    pub fn repeat_once(&self, link: &str) -> Result<Option<Repeat>, String> {
+        let Some((repo, job)) = job_of(link) else {
+            return Ok(None);
+        };
+        let path = format!("repos/{repo}/actions/jobs/{job}");
+        let json = publish::tool("gh", &["api", &path], &self.dir)?;
+        match attempt_of(&json)? {
+            1 => {
+                let words = [
+                    "run",
+                    "rerun",
+                    "--repo",
+                    repo.as_str(),
+                    "--job",
+                    job.as_str(),
+                ];
+                publish::tool("gh", &words, &self.dir)?;
+                Ok(Some(Repeat::Started))
+            }
+            _ => Ok(Some(Repeat::Already)),
+        }
     }
 
     /// One call of `gh issue list` with the extra words and the limit.
@@ -134,6 +165,16 @@ fn job_of(link: &str) -> Option<(String, String)> {
 /// Digits only, and not empty.
 fn digits(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The attempt number of a GitHub Actions job, starting at 1.
+fn attempt_of(json: &str) -> Result<u64, String> {
+    let v: Value =
+        serde_json::from_str(json).map_err(|_| "GitHub's answer is not readable".to_string())?;
+    match v["run_attempt"].as_u64() {
+        Some(n) if n >= 1 => Ok(n),
+        _ => Err("GitHub's answer has no run attempt".into()),
+    }
 }
 
 /// A GitHub owner or repository name: letters, digits, `-`, `_` and `.`, not starting with `-`.
@@ -353,6 +394,41 @@ mod tests {
         assert_eq!(
             source
                 .failed_log("https://gitlab.com/acme/conyard/-/jobs/456")
+                .unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn attempt_of_reads_the_run_attempt() {
+        assert_eq!(attempt_of(r#"{"run_attempt": 1}"#), Ok(1));
+        assert_eq!(attempt_of(r#"{"run_attempt": 2}"#), Ok(2));
+    }
+
+    #[test]
+    fn attempt_of_refuses_a_missing_or_bad_number() {
+        for json in [
+            r#"{"run_attempt": 0}"#,
+            r#"{"id": 456}"#,
+            r#"{"run_attempt": "1"}"#,
+            r#"{"run_attempt": 1.5}"#,
+            r#"{"run_attempt": -1}"#,
+            "",
+            "{",
+            "{}",
+        ] {
+            assert!(attempt_of(json).is_err(), "unexpected attempt for {json:?}");
+        }
+    }
+
+    /// A link of another service ends before `gh` is called.
+    #[test]
+    fn repeat_once_skips_a_link_of_another_service() {
+        // A missing directory makes a stray `gh` call fail without running it.
+        let source = GitHub::new(Path::new("no-such-folder-for-conyard-tests"));
+        assert_eq!(
+            source
+                .repeat_once("https://gitlab.com/acme/conyard/-/jobs/456")
                 .unwrap(),
             None
         );
