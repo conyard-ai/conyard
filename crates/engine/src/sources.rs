@@ -94,7 +94,7 @@ impl GitHub {
         let run = field(&found, "run_id", Value::as_u64)?.to_string();
         let path = format!("repos/{repo}/actions/runs/{run}/jobs?filter=all&per_page=100");
         // One job in each line, from all pages. An answer without jobs is an error of `gh`.
-        let line = ".jobs[] | \"\\(.started_at) \\(.name)\"";
+        let line = ".jobs[] | \"\\(.run_attempt) \\(.started_at) \\(.name)\"";
         let words = ["api", "--paginate", &path, "--jq", line];
         let all = publish::tool("gh", &words, &self.dir)?;
         let next = next_step(&found, &all)?;
@@ -184,7 +184,7 @@ enum Next {
 }
 
 /// Decides from GitHub's answer about the job and from the jobs of all attempts of its run, each
-/// as `start name`. A new attempt lists every job again, and one that did not run again keeps
+/// as `attempt start name`. A new attempt lists every job again, and one that did not run again keeps
 /// its old start. So a job ran as often as it has different starts.
 fn next_step(found: &str, all: &str) -> Result<Next, String> {
     let text = |v: &Value| v.as_str().map(str::to_string);
@@ -192,12 +192,18 @@ fn next_step(found: &str, all: &str) -> Result<Next, String> {
         field(found, "name", text)?,
         field(found, "started_at", text)?,
     );
-    let starts: BTreeSet<&str> = all
-        .lines()
-        .filter_map(|line| line.split_once(' '))
-        .filter(|(_, this)| *this == name)
-        .map(|(start, _)| start)
-        .collect();
+    let (mut attempts, mut starts) = (BTreeSet::new(), BTreeSet::new());
+    for line in all.lines() {
+        let mut parts = line.splitn(3, ' ');
+        if let (Some(attempt), Some(start), Some(this)) = (parts.next(), parts.next(), parts.next())
+            && this == name
+        {
+            if !attempts.insert(attempt) {
+                return Err(format!("two jobs of one run are called {name:?}"));
+            }
+            starts.insert(start);
+        }
+    }
     if !starts.contains(began.as_str()) {
         return Err(format!("GitHub does not list the job {name:?}"));
     }
@@ -448,33 +454,33 @@ mod tests {
             next_step(&job, &all.join("\n"))
         };
         let (first, second) = ("2027-01-02T09:00:04Z", "2027-01-02T10:00:04Z");
-        let (one, two) = (
-            format!("{first} test (linux)"),
-            format!("{second} test (linux)"),
-        );
-        let lint = "2027-01-02T10:00:05Z lint";
-        assert_eq!(next(first, &[&one, lint]), Ok(Next::Repeat));
+        let job = |attempt: u8, start: &str| format!("{attempt} {start} test (linux)");
+        let (one, two) = (job(1, first), job(2, second));
+        let lint = "2 2027-01-02T10:00:05Z lint";
+        assert_eq!(next(first, &[&one]), Ok(Next::Repeat));
         assert_eq!(next(first, &[&one, lint, &two]), Ok(Next::Newer));
         assert_eq!(next(second, &[&one, lint, &two]), Ok(Next::Counts));
         // A person repeated only `lint`, before or after: this job is listed again each time.
-        assert_eq!(next(first, &[&one, lint, &one]), Ok(Next::Repeat));
-        assert_eq!(next(second, &[&one, &two, lint, &two]), Ok(Next::Counts));
+        assert_eq!(next(first, &[&one, lint, &job(2, first)]), Ok(Next::Repeat));
+        let third = job(3, second);
+        assert_eq!(next(second, &[&one, &two, &third]), Ok(Next::Counts));
         // Its second run still waits for a machine.
-        assert_eq!(next(first, &[&one, "null test (linux)"]), Ok(Next::Newer));
+        assert_eq!(next(first, &[&one, &job(2, "null")]), Ok(Next::Newer));
     }
 
     #[test]
-    fn an_answer_that_is_not_complete_repeats_nothing() {
+    fn an_answer_that_is_not_clear_repeats_nothing() {
         let job = r#"{"name": "test", "started_at": "2027-01-02T09:00:04Z"}"#;
+        let one = "1 2027-01-02T09:00:04Z test";
+        let twice = format!("{one}\n1 2027-01-02T09:00:09Z test");
         for (job, all) in [
-            ("", "2027-01-02T09:00:04Z test"),
-            (r#"{"name": "test"}"#, "2027-01-02T09:00:04Z test"),
-            (
-                r#"{"started_at": "2027-01-02T09:00:04Z"}"#,
-                "2027-01-02T09:00:04Z test",
-            ),
+            ("", one),
+            (r#"{"name": "test"}"#, one),
+            (r#"{"started_at": "2027-01-02T09:00:04Z"}"#, one),
             (job, ""),
-            (job, "2027-01-02T09:00:04Z other"),
+            (job, "1 2027-01-02T09:00:04Z other"),
+            (job, "1 2027-01-02T09:00:09Z test"),
+            (job, twice.as_str()),
         ] {
             assert!(next_step(job, all).is_err(), "{job} {all}");
         }
