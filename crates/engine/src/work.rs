@@ -1080,9 +1080,13 @@ fn base_of<'a>(
     if let Err(why) = fresh::fetch(Path::new(&task.project), SystemTime::now()) {
         eprintln!("{}", origin_error_line(task.id, &why));
     }
-    let project = run::open_enabled(Path::new(&task.project), &place.conyard_home)?;
-    let broken = Queue::open_read_only(&place.conyard_home)
-        .map_err(Blocked::Ask)?
+    let mut project = run::open_enabled(Path::new(&task.project), &place.conyard_home)?;
+    let queue = Queue::open_read_only(&place.conyard_home).map_err(Blocked::Ask)?;
+    if queue.repair(task.id).map_err(Blocked::Ask)?.is_some() {
+        // The earlier change fits exactly there, and its pull request rests on it.
+        project.base_sha = queue.base(task.id).map_err(Blocked::Ask)?;
+    }
+    let broken = queue
         .broken(&task.project, &project.base_sha)
         .map_err(Blocked::Ask)?;
     if broken.is_some_and(|b| still_broken(&b, now)) {
@@ -1149,11 +1153,12 @@ fn next(
                 outcome: Err(Halt::Ask(question)),
                 progress: runner::Progress::default(),
             }),
-            Ok(None) => {
+            Ok(None) => earlier_of(queue, claim.task.id).and_then(|earlier| {
                 let steps = RefCell::new(&mut *queue);
                 let step = |to: State| steps.borrow_mut().step(&claim, to);
-                run::execute(place, &project, &claim, worker, &step, &told)
-            }
+                let earlier = earlier.as_ref();
+                run::execute(place, &project, &claim, worker, &step, &told, earlier)
+            }),
             Err(why) => Err(why),
         };
         done.store(true, Ordering::Relaxed);
@@ -1169,6 +1174,19 @@ fn next(
         return Err(Blocked::Ask(UPDATED.into()));
     }
     Ok(true)
+}
+
+/// The result that this task's repair goes on from, or nothing when it has no repair. A repair
+/// is a further attempt of the same task, so the earlier change is the last one kept for it.
+fn earlier_of(queue: &Queue, id: i64) -> Result<Option<run::Earlier>, String> {
+    let Some((_, _, proof)) = queue.repair(id)? else {
+        return Ok(None);
+    };
+    let patch = queue.patch(id)?.ok_or("the earlier change is gone")?;
+    Ok(Some(run::Earlier {
+        patch: patch.into(),
+        proof,
+    }))
 }
 
 /// Ends a claimed task after an attempt. True when an error came from a database
