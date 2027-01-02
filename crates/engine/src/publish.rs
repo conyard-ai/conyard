@@ -2,12 +2,15 @@
 //! Agents never reach this code and never see a GitHub login.
 
 use crate::{
+    check::Report,
     ci::{self, Ci},
+    fresh,
     intake::Contract,
     process,
     queue::{Queue, Review, Reviewer, State},
-    run::Place,
-    workspace::{git, git_index},
+    recheck::{self, Recheck},
+    run::{self, Place},
+    workspace::{git, git_index, main_ref},
 };
 use serde_json::Value;
 use std::{
@@ -16,7 +19,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 /// Runs `git` or `gh` with the user's own settings and login, but without git hooks.
@@ -133,6 +136,35 @@ fn take_lock(place: &Place, id: i64) -> Result<Option<fs::File>, String> {
 
 /// Opens a pull request for a proven task. Each step can be repeated after a crash.
 pub fn publish(place: &Place, queue: &mut Queue, id: i64) -> Result<Published, String> {
+    let root = queue.task(id)?.project.clone();
+    publish_with(place, queue, id, &|work, tmp| {
+        real_check(place, Path::new(&root), work, tmp)
+    })
+}
+
+/// The check of the real world: the project's own checks on the joined copy, in the
+/// check lock and with the places of this computer.
+fn real_check(place: &Place, root: &Path, work: &Path, tmp: &Path) -> Result<Report, String> {
+    place.locks_hold()?;
+    let project = run::open_enabled(root, &place.conyard_home)?;
+    let slots = place.slots(&|| crate::work::stopping());
+    let mut report = crate::check::run(&project.config, &place.home, work, tmp, &slots)?;
+    if !report.passed {
+        report = crate::check::run(&project.config, &place.home, work, tmp, &slots)?;
+    }
+    if crate::work::stopping() {
+        return Err("Conyard was told to stop".into());
+    }
+    Ok(report)
+}
+
+/// `publish` with the check of the joined code given as a closure, so tests need no lock.
+fn publish_with(
+    place: &Place,
+    queue: &mut Queue,
+    id: i64,
+    check: &dyn Fn(&Path, &Path) -> Result<Report, String>,
+) -> Result<Published, String> {
     // Held until the pull request is recorded, so no second Conyard opens one.
     let Some(lock) = take_lock(place, id)? else {
         return Ok(Published::Busy);
@@ -155,6 +187,37 @@ pub fn publish(place: &Place, queue: &mut Queue, id: i64) -> Result<Published, S
             // No commit before there is room for its pull request. `reserve` asks again
             // in its transaction, which makes the final decision.
             queue.has_room(id)?;
+            let patch = queue.patch(id)?.ok_or("the patch is gone")?;
+            let patch = PathBuf::from(patch);
+            // Only proven work without a publication is joined with the newest code.
+            fresh::fetch(root, SystemTime::now())?;
+            let main = main_ref(root)?;
+            let newest = git(root, &["rev-parse", &format!("{main}^{{commit}}")])?
+                .trim()
+                .to_string();
+            if let Some(why) = queue.held_at(id, &newest)? {
+                return Err(why);
+            }
+            let base = queue.base(id)?;
+            if newest != base {
+                let (outcome, out) =
+                    joined_check(place, root, &main, &base, &newest, &patch, check)?;
+                match outcome {
+                    Recheck::Same => {}
+                    Recheck::Holds => {
+                        queue.rejoined(id, &newest, &out.display().to_string())?;
+                    }
+                    Recheck::Broken(why) => {
+                        queue.held_back(id, &newest, &why)?;
+                        return Err(why);
+                    }
+                    Recheck::Done => {
+                        let why = "The newest code holds this work already. Is it still needed?";
+                        queue.held_back(id, &newest, why)?;
+                        return Err(why.into());
+                    }
+                }
+            }
             let commit = commit(place, queue, id, root, &title)?;
             queue.reserve(id, &branch(queue, id, &title)?, &commit)?
         }
@@ -394,6 +457,33 @@ fn checked_commit(
         return Err("the commit does not match the proven change, so nothing was published".into());
     }
     Ok(commit)
+}
+
+/// Joins the proven patch with the newest commit of `main` in a work folder of its own below
+/// `work` in the Conyard folder, and checks it there. The folder is gone afterwards.
+fn joined_check(
+    place: &Place,
+    root: &Path,
+    main: &str,
+    base: &str,
+    newest: &str,
+    patch: &Path,
+    check: &dyn Fn(&Path, &Path) -> Result<Report, String>,
+) -> Result<(Recheck, PathBuf), String> {
+    let work = place.conyard_home.join("work").join(format!(
+        "join-{}-{}",
+        std::process::id(),
+        crate::run::new_id()
+    ));
+    let out = patch.with_file_name(format!(
+        "joined-{}.patch",
+        newest.get(..12).unwrap_or(newest)
+    ));
+    let result = recheck::recheck(&work, root, main, base, newest, patch, &out, |_, files| {
+        check(files, &work.join("tmp"))
+    });
+    let _ = fs::remove_dir_all(&work);
+    Ok((result?, out))
 }
 
 fn slug(title: &str) -> String {
