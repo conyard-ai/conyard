@@ -29,6 +29,15 @@ pub struct Found {
     pub ready: Result<Contract, String>,
 }
 
+/// What happened when a failed job was offered one more run.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Repeat {
+    /// It runs again now, or did so since this link was made. The newest link says how it ended.
+    Started,
+    /// This link is to a later run of the job, so its failure counts.
+    Already,
+}
+
 /// Open GitHub issues for one project folder.
 pub struct GitHub {
     dir: PathBuf,
@@ -70,6 +79,32 @@ impl GitHub {
             "--log-failed",
         ];
         publish::tool("gh", &words, &self.dir).map(Some)
+    }
+
+    /// Runs the failed jobs of a GitHub Actions run once more, unless this job already did.
+    pub fn repeat_once(&self, link: &str) -> Result<Option<Repeat>, String> {
+        let Some((repo, job)) = job_of(link) else {
+            return Ok(None);
+        };
+        let path = format!("repos/{repo}/actions/jobs/{job}");
+        let found = publish::tool("gh", &["api", &path], &self.dir)?;
+        let run = field(&found, "run_id", Value::as_u64)?.to_string();
+        let path = format!("repos/{repo}/actions/runs/{run}/jobs?filter=all&per_page=100");
+        // One job in each line, from all pages. An answer without jobs is an error of `gh`.
+        // A job that was skipped or cancelled says nothing about the change.
+        let line = ".jobs[] | select(.conclusion != \"skipped\" and .conclusion != \"cancelled\") \
+                    | \"\\(.run_attempt) \\(.started_at) \\(.name)\"";
+        let words = ["api", "--paginate", &path, "--jq", line];
+        let all = publish::tool("gh", &words, &self.dir)?;
+        let next = next_step(&found, &all)?;
+        if next == Next::Repeat {
+            let words = ["run", "rerun", &run, "--repo", &repo, "--failed"];
+            publish::tool("gh", &words, &self.dir)?;
+        }
+        Ok(Some(match next {
+            Next::Counts => Repeat::Already,
+            Next::Repeat | Next::Newer => Repeat::Started,
+        }))
     }
 
     /// One call of `gh issue list` with the extra words and the limit.
@@ -134,6 +169,52 @@ fn job_of(link: &str) -> Option<(String, String)> {
 /// Digits only, and not empty.
 fn digits(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// What a link to a failed job asks for.
+#[derive(Debug, PartialEq, Eq)]
+enum Next {
+    /// The job ran only once so far.
+    Repeat,
+    /// The job ran again since this link was made, and another link says how that ended.
+    Newer,
+    /// The job ran again, and this is its newest run, so its failure counts.
+    Counts,
+}
+
+/// Decides from GitHub's answer about the job and from the jobs of all attempts of its run, each
+/// as `attempt start name`. A new attempt may list a job that did not run again once more, with
+/// its old start. So the same start is the same run of the job, and only a job of this name in an
+/// attempt before or after those is another run of it.
+fn next_step(found: &str, all: &str) -> Result<Next, String> {
+    let text = |v: &Value| v.as_str().map(str::to_string);
+    let name = field(found, "name", text)?;
+    let start = field(found, "started_at", text)?;
+    let runs: Vec<(u64, &str)> = all
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .filter_map(|(attempt, job)| Some((attempt.parse().ok()?, job.split_once(' ')?)))
+        .filter(|(_, (_, this))| *this == name)
+        .map(|(attempt, (start, _))| (attempt, start))
+        .collect();
+    let this = || runs.iter().filter(|run| run.1 == start).map(|run| run.0);
+    let (Some(first), Some(last)) = (this().min(), this().max()) else {
+        return Err(format!("GitHub does not list the job {name:?}"));
+    };
+    Ok(if runs.iter().any(|run| run.0 > last) {
+        Next::Newer
+    } else if runs.iter().any(|run| run.0 < first) {
+        Next::Counts
+    } else {
+        Next::Repeat
+    })
+}
+
+/// One field of GitHub's answer about a job.
+fn field<T>(json: &str, name: &str, read: impl Fn(&Value) -> Option<T>) -> Result<T, String> {
+    let v: Value =
+        serde_json::from_str(json).map_err(|_| "GitHub's answer is not readable".to_string())?;
+    read(&v[name]).ok_or_else(|| format!("GitHub's answer has no {name}"))
 }
 
 /// A GitHub owner or repository name: letters, digits, `-`, `_` and `.`, not starting with `-`.
@@ -353,6 +434,62 @@ mod tests {
         assert_eq!(
             source
                 .failed_log("https://gitlab.com/acme/conyard/-/jobs/456")
+                .unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn a_failed_job_is_repeated_once_and_then_counts() {
+        let next = |start: &str, all: &[&str]| {
+            let job = format!(r#"{{"name": "test (linux)", "started_at": "{start}"}}"#);
+            next_step(&job, &all.join("\n"))
+        };
+        let one = "1 09:00 test (linux)";
+        let two = "2 10:00 test (linux)";
+        let lint = "2 10:01 lint";
+        assert_eq!(next("09:00", &[one]), Ok(Next::Repeat));
+        assert_eq!(next("09:00", &[one, lint, two]), Ok(Next::Newer));
+        assert_eq!(next("10:00", &[one, lint, two]), Ok(Next::Counts));
+        // A person repeated only `lint`, before or after: this job is listed again each time.
+        let copy = "2 09:00 test (linux)";
+        assert_eq!(next("09:00", &[one, lint, copy]), Ok(Next::Repeat));
+        let copy = "3 10:00 test (linux)";
+        assert_eq!(next("10:00", &[one, two, copy]), Ok(Next::Counts));
+        // Also when GitHub would not list it again, and when it never ran in the first attempt.
+        assert_eq!(next("09:00", &[one, lint]), Ok(Next::Repeat));
+        assert_eq!(next("10:00", &["1 09:00 lint", two]), Ok(Next::Repeat));
+        // Two jobs of the run have the same name.
+        let other = "1 09:05 test (linux)";
+        assert_eq!(next("09:00", &[one, other]), Ok(Next::Repeat));
+        let copy = "2 09:05 test (linux)";
+        assert_eq!(next("10:00", &[one, other, two, copy]), Ok(Next::Counts));
+        assert_eq!(next("09:05", &[one, other, two, copy]), Ok(Next::Repeat));
+    }
+
+    #[test]
+    fn an_answer_that_is_not_complete_repeats_nothing() {
+        let job = r#"{"name": "test", "started_at": "09:00"}"#;
+        for (job, all) in [
+            ("", "1 09:00 test"),
+            (r#"{"name": "test"}"#, "1 09:00 test"),
+            (r#"{"started_at": "09:00"}"#, "1 09:00 test"),
+            (job, ""),
+            (job, "1 09:00 other"),
+            (job, "1 09:05 test"),
+        ] {
+            assert!(next_step(job, all).is_err(), "{job} {all}");
+        }
+    }
+
+    /// A link of another service ends before `gh` is called.
+    #[test]
+    fn repeat_once_skips_a_link_of_another_service() {
+        // A missing directory makes a stray `gh` call fail without running it.
+        let source = GitHub::new(Path::new("no-such-folder-for-conyard-tests"));
+        assert_eq!(
+            source
+                .repeat_once("https://gitlab.com/acme/conyard/-/jobs/456")
                 .unwrap(),
             None
         );
