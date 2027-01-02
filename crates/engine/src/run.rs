@@ -575,7 +575,7 @@ fn same_as_earlier(job: &Job) -> Result<bool, String> {
 fn lost_tests(
     earlier: Option<&Earlier>,
     format: TestFormat,
-    after: &check::Tests,
+    after: &str,
 ) -> Result<Option<String>, String> {
     // Without a format no names are read from the checks, so there is nothing to compare.
     let Some(earlier) = earlier.filter(|_| format != TestFormat::None) else {
@@ -584,7 +584,8 @@ fn lost_tests(
     let log = earlier.patch.with_file_name("check-result.log");
     let before = fs::read_to_string(&log)
         .map_err(|e| format!("cannot read the checks of the earlier change: {e}"))?;
-    let lost = check::compare(&check::parse_tests(&before), after);
+    // Both are read as one text, so the same test has the same name in both.
+    let lost = check::compare(&check::parse_tests(&before), &check::parse_tests(after));
     Ok((!lost.is_empty())
         .then(|| format!("tests of the earlier change changed: {}", lost.join("; "))))
 }
@@ -823,7 +824,7 @@ fn turns(
         (job.step)(State::Checking)?;
         let verdict = match verifier.verify()? {
             Verdict::Accepted(accepted) => {
-                match lost_tests(job.earlier, job.config.test_format, &accepted.report.tests)? {
+                match lost_tests(job.earlier, job.config.test_format, &accepted.report.output)? {
                     Some(lost) => Verdict::Rejected(lost, String::new()),
                     None => Verdict::Accepted(accepted),
                 }
@@ -1754,25 +1755,29 @@ mod tests {
                 output: String::new(),
             },
         };
-        let (a, b) = (
-            "test_a (m.C.test_a) ... ok\n",
-            "test_b (m.C.test_b) ... ok\n",
-        );
-        let both = check::parse_tests(&format!("{a}{b}"));
-        let lost = |format, after: &_| lost_tests(Some(&earlier), format, after);
-        assert!(
-            lost(TestFormat::Unittest, &both).is_err(),
-            "no log, no proof"
-        );
-        fs::write(dir.path().join("check-result.log"), format!("{a}{b}")).unwrap();
-        assert_eq!(lost(TestFormat::Unittest, &both), Ok(None));
-        let less = check::parse_tests(a);
-        let why = lost(TestFormat::Unittest, &less).unwrap().unwrap();
-        assert!(why.contains("test_b (m.C.test_b) disappeared"), "{why}");
+        // Two commands in one log, as a report keeps them.
+        let cargo = "$ cargo test\n     Running unittests src/lib.rs (target/debug/deps/a-1)\n\
+                     test one ... ok\ntest two ... ok\n[exit code 0]\n";
+        let python = "$ python3 -m unittest -v\ntest_a (m.C.test_a) ... ok\n[exit code 0]\n";
+        let both = format!("{cargo}{python}");
+        let lost = |format, after: &str| lost_tests(Some(&earlier), format, after);
+        assert!(lost(TestFormat::Cargo, &both).is_err(), "no log, no proof");
+        fs::write(dir.path().join("check-result.log"), &both).unwrap();
+        assert_eq!(lost(TestFormat::Cargo, &both), Ok(None));
+        for line in ["test two ... ok\n", "test_a (m.C.test_a) ... ok\n"] {
+            let why = lost(TestFormat::Cargo, &both.replace(line, ""));
+            let why = why.unwrap().unwrap();
+            let name = line
+                .trim_start_matches("test ")
+                .split(" ... ")
+                .next()
+                .unwrap();
+            assert!(why.contains(&format!("{name} disappeared")), "{why}");
+            assert_eq!(why.matches("disappeared").count(), 1, "{why}");
+        }
         // Here the names were never read, so none of them can be missed.
-        let none = check::parse_tests("");
-        assert_eq!(lost(TestFormat::None, &none), Ok(None));
-        assert_eq!(lost_tests(None, TestFormat::Unittest, &less), Ok(None));
+        assert_eq!(lost(TestFormat::None, ""), Ok(None));
+        assert_eq!(lost_tests(None, TestFormat::Cargo, ""), Ok(None));
     }
 
     #[test]
