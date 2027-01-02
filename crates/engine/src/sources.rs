@@ -34,7 +34,7 @@ pub struct Found {
 pub enum Repeat {
     /// It runs again now, or did so since this link was made. The newest link says how it ended.
     Started,
-    /// This link is to the repeated job, so it failed twice.
+    /// This link is to the newest job of a run that was repeated, so the failure counts.
     Already,
 }
 
@@ -82,23 +82,28 @@ impl GitHub {
     }
 
     /// Runs the failed jobs of a GitHub Actions run once more, unless that already happened.
-    /// The job of a link keeps its first attempt for good, so the run says whether a newer one
-    /// exists. `Already` only for a link to a repeated job: its failure is the one that counts.
+    /// A job keeps its number and its attempt for good, and a repeat makes a new job. So only a
+    /// job that is still among the newest of its run says how things stand.
     pub fn repeat_once(&self, link: &str) -> Result<Option<Repeat>, String> {
         let Some((repo, job)) = job_of(link) else {
             return Ok(None);
         };
         let ask = |path: String| publish::tool("gh", &["api", &path], &self.dir);
-        let job = ask(format!("repos/{repo}/actions/jobs/{job}"))?;
-        if number(&job, "run_attempt")? > 1 {
+        let found = ask(format!("repos/{repo}/actions/jobs/{job}"))?;
+        let (run, attempt) = (number(&found, "run_id")?, number(&found, "run_attempt")?);
+        let run = run.to_string();
+        // shortcut: the first 100 jobs, read more pages when a project has larger runs.
+        let newest = ask(format!(
+            "repos/{repo}/actions/runs/{run}/jobs?filter=latest&per_page=100"
+        ))?;
+        if !is_among(&newest, &job)? {
+            return Ok(Some(Repeat::Started));
+        }
+        if attempt > 1 {
             return Ok(Some(Repeat::Already));
         }
-        let run = number(&job, "run_id")?.to_string();
-        let newest = ask(format!("repos/{repo}/actions/runs/{run}"))?;
-        if number(&newest, "run_attempt")? == 1 {
-            let words = ["run", "rerun", &run, "--repo", &repo, "--failed"];
-            publish::tool("gh", &words, &self.dir)?;
-        }
+        let words = ["run", "rerun", &run, "--repo", &repo, "--failed"];
+        publish::tool("gh", &words, &self.dir)?;
         Ok(Some(Repeat::Started))
     }
 
@@ -174,6 +179,16 @@ fn number(json: &str, name: &str) -> Result<u64, String> {
         Some(n) if n >= 1 => Ok(n),
         _ => Err(format!("GitHub's answer has no {name}")),
     }
+}
+
+/// Whether GitHub's list of jobs has the one with this number.
+fn is_among(json: &str, job: &str) -> Result<bool, String> {
+    let v: Value =
+        serde_json::from_str(json).map_err(|_| "GitHub's answer is not readable".to_string())?;
+    let jobs = v["jobs"].as_array().ok_or("GitHub's answer has no jobs")?;
+    Ok(jobs
+        .iter()
+        .any(|j| j["id"].as_u64().is_some_and(|id| id.to_string() == job)))
 }
 
 /// A GitHub owner or repository name: letters, digits, `-`, `_` and `.`, not starting with `-`.
@@ -420,6 +435,17 @@ mod tests {
                 number(json, "run_attempt").is_err(),
                 "unexpected attempt for {json:?}"
             );
+        }
+    }
+
+    #[test]
+    fn is_among_finds_only_a_job_of_the_newest_attempt() {
+        let newest = r#"{"jobs": [{"id": 7, "run_attempt": 1}, {"id": 456, "run_attempt": 2}]}"#;
+        assert_eq!(is_among(newest, "456"), Ok(true));
+        assert_eq!(is_among(newest, "45"), Ok(false));
+        assert_eq!(is_among(r#"{"jobs": []}"#, "456"), Ok(false));
+        for json in ["", "{}", r#"{"jobs": 1}"#] {
+            assert!(is_among(json, "456").is_err(), "{json:?}");
         }
     }
 
