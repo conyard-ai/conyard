@@ -182,6 +182,12 @@ const REASONS: &[(&str, &str, &str, &str)] = &[
         "Put the test into a new test file of its own, then run `conyard retry ID`.",
     ),
     (
+        "the new test did not run on the old code",
+        "The new test could not run on the old code.",
+        "Nobody saw it fail there, so it does not show the bug.",
+        "Write a test that uses only what was there before the fix, then run `conyard retry ID`.",
+    ),
+    (
         "the new test also passes on the old code",
         "The new test does not show the bug.",
         "It passed on the old code, so it does not prove the fix.",
@@ -1234,6 +1240,11 @@ mod tests {
             (
                 "the new test also passes on the old code, so it does not show the bug",
                 "The new test does not show the bug.",
+                Some("conyard retry ID"),
+            ),
+            (
+                "the new test did not run on the old code, so it does not show the bug",
+                "The new test could not run on the old code.",
                 Some("conyard retry ID"),
             ),
             (
