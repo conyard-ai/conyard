@@ -804,6 +804,9 @@ fn turns(
         (job.step)(State::Checking)?;
         match verifier.verify()? {
             Verdict::Accepted(_) if same_as_earlier(job)? => {
+                if (job.told_to_stop)() {
+                    return Ok(Err(Halt::Told));
+                }
                 return ask("the repair changed nothing".into());
             }
             Verdict::Accepted(accepted) => return Ok(Ok(accepted)),

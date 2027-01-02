@@ -1176,7 +1176,8 @@ fn next(
     Ok(true)
 }
 
-/// The result that this task's repair goes on from, or nothing when it has no repair.
+/// The result that this task's repair goes on from, or nothing when it has no repair. A repair
+/// is a further attempt of the same task, so the earlier change is the last one kept for it.
 fn earlier_of(queue: &Queue, id: i64) -> Result<Option<run::Earlier>, String> {
     let Some((_, _, proof)) = queue.repair(id)? else {
         return Ok(None);
