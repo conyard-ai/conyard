@@ -81,9 +81,9 @@ impl GitHub {
         publish::tool("gh", &words, &self.dir).map(Some)
     }
 
-    /// Whether the newest run of a check with the same name failed on `commit` in the repository
-    /// of a failed check's job link. `None` when the link is unknown or the answer says nothing conclusive
-    /// about that check on that commit.
+    /// Whether a check with this name failed on `commit`, in the repository of the link of a
+    /// failed check. A failure that passed when it was repeated does not count. `None` when the
+    /// link is unknown or GitHub's answer does not settle it.
     pub fn failed_on(&self, link: &str, check: &str, commit: &str) -> Result<Option<bool>, String> {
         let Some((repo, _)) = job_of(link) else {
             return Ok(None);
@@ -93,8 +93,8 @@ impl GitHub {
                 "the commit {commit:?} is not 40 hexadecimal characters"
             ));
         }
-        // Only the newest run of each check: a failure that passed when it was repeated was
-        // chance, and says nothing against the commit.
+        // With `latest`, GitHub leaves out every run that was repeated. So each workflow has
+        // one entry for a name, and two entries are checks of two workflows.
         let path = format!("repos/{repo}/commits/{commit}/check-runs?filter=latest&per_page=100");
         let found = publish::tool("gh", &["api", &path], &self.dir)?;
         said_about(&found, check)
@@ -197,9 +197,9 @@ fn commit_sha(s: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// What GitHub's `check-runs` answer says about one check's conclusion. `Some(true)` for a
-/// failed run, `Some(false)` when every run of that check passed, `None` when it says nothing
-/// conclusive about this check.
+/// What GitHub's `check-runs` answer says about the checks with this name. They can belong to
+/// several workflows: `Some(true)` when one of them failed, `Some(false)` when all of them are
+/// listed and passed, else `None`.
 fn said_about(json: &str, check: &str) -> Result<Option<bool>, String> {
     let v: Value =
         serde_json::from_str(json).map_err(|_| "GitHub's answer is not readable".to_string())?;
