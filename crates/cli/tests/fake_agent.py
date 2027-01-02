@@ -116,7 +116,7 @@ elif behaviour.startswith("go_on"):
     with open("calc.py") as f:
         assert "a + b" in f.read(), "the earlier change is missing"
     assert os.path.exists("tests/test_new.py")
-    assert ("tests of the earlier change changed" if resumed else "failed on GitHub: ci/test") in args[-1]
+    assert ("tests of the earlier change changed" if resumed else "Failed check: ci/test") in args[-1]
     if behaviour == "go_on":
         write("calc.py", GOOD + "\n\ndef double(a):\n    return add(a, a)\n")
     elif behaviour == "go_on_less":
