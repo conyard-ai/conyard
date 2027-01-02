@@ -18,6 +18,7 @@ Conyard writes the first time it starts. The first worker in the list is tried f
 | `providers` | Where a model is asked directly, when Conyard talks to it itself. | no provider listed | `[[providers]]` below |
 | `reviews` | How models read pull requests. | the usual values below | `[reviews]` below |
 | `work` | How much runs at once on this computer. | the usual value below | `[work]` below |
+| `repairs` | For which projects a failed check on GitHub goes back to its worker. | off | `[repairs]` below |
 | `board` | How the board can be reached from your own other devices. | empty | see below |
 
 ### `[[workers]]`
